@@ -387,6 +387,8 @@ struct HostShared {
     rejected: AtomicU64,
     /// Pending `SetMode`: `1 << 16 | allow_444 << 8 | mode`, 0 = none.
     mode_req: AtomicU32,
+    /// `Tune` values (value + 1; 0 = none), by key.
+    tune: [AtomicU32; crate::protocol::TUNE_KEYS as usize],
     /// Clipboard and files, both ways (M5c).
     clip: Arc<crate::clipboard::ClipLink>,
     /// The viewer's packet loss, parts per million (M4: sizes the FEC).
@@ -691,6 +693,7 @@ impl HostListener {
             input: Mutex::new(InputCounters::default()),
             rejected: AtomicU64::new(0),
             mode_req: AtomicU32::new(0),
+            tune: Default::default(),
             clip: Arc::new(crate::clipboard::ClipLink::new(Some(frame_writer(
                 ch.writer.clone(),
             )))),
@@ -838,6 +841,11 @@ impl HostListener {
                         Message::Control(Control::SetMode { mode, allow_444 }) => {
                             let v = 1 << 16 | (allow_444 as u32) << 8 | mode as u32;
                             sh.mode_req.store(v, Ordering::Relaxed);
+                        }
+                        Message::Control(Control::Tune { key, value }) => {
+                            if let Some(t) = sh.tune.get(key as usize) {
+                                t.store(value.saturating_add(1), Ordering::Relaxed);
+                            }
                         }
                         Message::Control(Control::VideoRate { bits_per_s }) => {
                             sh.video_rate
@@ -1088,6 +1096,15 @@ impl HostSession {
     }
 
     /// A view-mode change the viewer asked for: `(mode, allow_444)`.
+    /// The viewer's trial value for `TUNE_*` `key`, if it sent one (the host
+    /// uses it only in a scorecard session).
+    pub fn tuned(&self, key: u8) -> Option<u32> {
+        match self.shared.tune.get(key as usize)?.load(Ordering::Relaxed) {
+            0 => None,
+            v => Some(v - 1),
+        }
+    }
+
     pub fn take_mode_request(&self) -> Option<(u8, bool)> {
         let v = self.shared.mode_req.swap(0, Ordering::Relaxed);
         (v != 0).then_some((v as u8, (v >> 8) & 1 != 0))
@@ -2105,6 +2122,11 @@ impl Client {
     /// can't change; a PC host always shows its own screen).
     pub fn set_mode(&self, mode: u8, allow_444: bool) {
         let _ = send_control(&self.ctl, Control::SetMode { mode, allow_444 });
+    }
+
+    /// A trial value for the host (`TUNE_*`; scorecard sessions only).
+    pub fn send_tune(&self, key: u8, value: u32) {
+        let _ = send_control(&self.ctl, Control::Tune { key, value });
     }
 
     pub fn host(&self) -> SocketAddrV4 {

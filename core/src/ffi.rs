@@ -1095,6 +1095,15 @@ pub unsafe extern "C" fn glass_scene_fill(
     }
 }
 
+/// The viewer's trial value for `TUNE_*` `key` (a scorecard session), or -1.
+///
+/// # Safety
+/// `s` from `glass_host_accept`.
+#[no_mangle]
+pub unsafe extern "C" fn glass_session_tuned(s: *const HostSession, key: u8) -> i64 {
+    (*s).tuned(key).map_or(-1, |v| v as i64)
+}
+
 /// The viewer's screen, decode capabilities and wanted view mode (`Hello`).
 ///
 /// # Safety

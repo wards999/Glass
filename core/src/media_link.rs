@@ -40,6 +40,11 @@ pub enum ToHelper {
     Stop,
     /// The viewer's video limit (bits/s, 0 = none), M5 rate control.
     Bitrate(u32),
+    /// A scorecard session's trial value (`TUNE_*`).
+    Tune {
+        key: u8,
+        value: u32,
+    },
 }
 
 /// Helper → broker. Borrowed from the read buffer.
@@ -78,6 +83,7 @@ const INPUT: u8 = 4;
 const INPUT_SEQ: u8 = 5;
 const STOP: u8 = 6;
 const BITRATE: u8 = 8;
+const TUNE: u8 = 9;
 /// Broker → clipboard helper: a clipboard control message from the viewer.
 pub const CLIP_TO_HELPER: u8 = 7;
 
@@ -182,6 +188,11 @@ impl ToHelper {
                 begin(out, BITRATE);
                 out.extend_from_slice(&b.to_le_bytes());
             }
+            ToHelper::Tune { key, value } => {
+                begin(out, TUNE);
+                out.push(*key);
+                out.extend_from_slice(&value.to_le_bytes());
+            }
         }
         finish(out);
     }
@@ -228,6 +239,10 @@ impl ToHelper {
             INPUT_SEQ => ToHelper::InputSeq(b.u32()?),
             STOP => ToHelper::Stop,
             BITRATE => ToHelper::Bitrate(b.u32()?),
+            TUNE => ToHelper::Tune {
+                key: b.u8()?,
+                value: b.u32()?,
+            },
             _ => return None,
         })
     }
@@ -392,6 +407,7 @@ mod tests {
                 peer: "QUIETPC22 ✓".into(),
             },
             ToHelper::Keyframe,
+            ToHelper::Tune { key: 1, value: 16 },
             ToHelper::SetMode {
                 mode: 2,
                 allow_444: true,

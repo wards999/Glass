@@ -56,3 +56,14 @@ so both hosts draw the same pixels and any viewer scores them the same way.
   when encoding takes over 80 % of the gap for 0.3 s, and the scorecard
   judges smoothness at the steady rate reached, which its line states.
 - The Mac viewer's present margin adapts (3–8 ms) to presents that miss.
+
+## Trial values in one run (m5-test43, protocol v18)
+Tuning by one build per guess doesn't end. A scorecard session can carry
+trial values (`Tune`: the quality frame's QP, its waits after a change and
+after input, the frame-rate lever's threshold), honoured only in scorecard
+sessions. `glass connect HOST --scorecard --try "qp=14,16 wait=60,100"`
+runs one session per combination (at most 6, about 4 minutes), prints them
+side by side and names the one to keep: the first that passes every line,
+else the one with the fewest fails. That one becomes the default in one
+build; SPEC §0's "Good enough" (three passes in a row) closes the area.
+Loopback check: QP 14 put all 6 changes at 45 dB, QP 18 only 2.

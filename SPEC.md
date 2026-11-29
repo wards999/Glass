@@ -94,6 +94,34 @@ Each result file (`docs/results/Mx.md`) states the network (Wi-Fi band, RTT,
 spike count) and the numbers above for whichever use case the milestone
 touches. "Feels fine" is recorded too, but the numbers decide.
 
+### Good enough (when tuning stops)
+Tuning could go on for ever; these rules say when an area is done.
+
+- **The scorecard decides** (ADR 0033): `glass connect HOST --scorecard`
+  scores a fixed test scene against the targets above, one PASS/FAIL line
+  each (sharpness, smoothness, delay; file transfer once it's added). Feel
+  is recorded too, but a line passes or fails on its numbers.
+- **The reference runs:** the PC viewing the Mac (use case A) and the PC
+  viewing a Windows host (QUIETPC, standing in for the Mac viewing a PC until
+  the Mac viewer scores too), each in 4:2:0 and 4:4:4, on the home Wi-Fi.
+- **Good enough = PASS in three runs in a row** for that line on the
+  reference runs. Then that area is done: no more tweaks to it, unless a
+  later change makes it fail (a regression, fixed first) or the user hits a
+  problem the scorecard doesn't measure, which is added to the scorecard
+  before it's fixed.
+- **A target this hardware can't meet** is changed on purpose, never by
+  drifting: after measured attempts, an ADR records what was tried, the
+  numbers, and the new target. Example: no encoder here makes a full-screen
+  2560x1440 change 165 times a second, so smoothness is judged at the steady
+  rate the host reaches, which the scorecard states, as long as it's an
+  even fraction of the viewer's refresh.
+- **When two targets pull apart**, the two overriding rules order them:
+  sharp before smooth before the last few ms of delay on a desktop stream;
+  smooth and responsive first on a game stream.
+- **Tuning values are tried, not shipped one by one:** the scorecard can try
+  several values in one session (sharpening quality and wait, the frame-rate
+  lever) and reports each, and the best becomes the default in one build.
+
 ## 1. Goal
 
 A **two-way** remote desktop tool between a Windows PC and a Mac on the same LAN. Either machine can be the host, and either can connect to the other (A → B or B → A). Each app contains both roles. It:

@@ -9,7 +9,7 @@
 /// announces new stream parameters mid-session (`StreamChange`).
 /// v4 = M6: mutual TLS 1.3, pinned certificates, PIN pairing, AES-GCM sealed
 /// datagrams. v3 = M3: input, cursor, `HostNotice`.
-pub const PROTOCOL_VERSION: u8 = 17;
+pub const PROTOCOL_VERSION: u8 = 18;
 
 /// Most "seen by" ids a `Hello` carries (no-loop rule).
 pub const MAX_SEEN_BY: usize = 8;
@@ -26,6 +26,19 @@ pub const HOST_CAP_VIEW_MODES: u8 = 1;
 pub const HOST_CAP_444: u8 = 2;
 /// The host can show the scorecard's test scene (v17).
 pub const HOST_CAP_SCORECARD: u8 = 4;
+
+/// `Tune` keys (v18): a scorecard session's trial values, so one run can
+/// compare several without a new build (SPEC section 0, "Good enough").
+/// The still picture's quality frame QP.
+pub const TUNE_STILL_QP: u8 = 1;
+/// Its wait after the last change (ms).
+pub const TUNE_REFINE_AFTER_MS: u8 = 2;
+/// Its wait after the last input (ms).
+pub const TUNE_REFINE_AFTER_INPUT_MS: u8 = 3;
+/// The frame-rate lever: lower when encoding takes this % of the gap.
+pub const TUNE_LOAD_PCT: u8 = 4;
+/// Keys are below this.
+pub const TUNE_KEYS: u8 = 8;
 
 /// Default TCP control port; the host's UDP media socket uses the same number.
 pub const DEFAULT_PORT: u16 = 47800;
@@ -439,6 +452,12 @@ pub enum Control {
     VideoRate {
         bits_per_s: u32,
     },
+    /// Client -> host (v18), scorecard sessions only (a host ignores it in
+    /// any other): use `value` for `TUNE_*` `key` instead of its own.
+    Tune {
+        key: u8,
+        value: u32,
+    },
 }
 
 /// Largest encoded control message (including the 2-byte length).
@@ -468,6 +487,7 @@ impl Control {
             Control::StreamChange { .. } => 16,
             Control::ReceiverReport { .. } => 22,
             Control::VideoRate { .. } => 23,
+            Control::Tune { .. } => 25,
         }
     }
 
@@ -507,6 +527,10 @@ impl Control {
                 put(&missing.to_be_bytes());
             }
             Control::VideoRate { bits_per_s } => put(&bits_per_s.to_be_bytes()),
+            Control::Tune { key, value } => {
+                put(&[key]);
+                put(&value.to_be_bytes());
+            }
             Control::StreamChange { info } => {
                 put(&[info.codec, info.chroma, info.mode, 0]);
                 put(&info.width.to_be_bytes());
@@ -596,6 +620,7 @@ impl Control {
             16 => 10,
             22 => 8,
             23 => 4,
+            25 => 5,
             _ => return Err(ControlError::Malformed),
         };
         if b.len() != want {
@@ -650,6 +675,10 @@ impl Control {
             },
             23 => Control::VideoRate {
                 bits_per_s: u32_at(0),
+            },
+            25 => Control::Tune {
+                key: b[0],
+                value: u32_at(1),
             },
             _ => Control::Bye,
         };
@@ -994,6 +1023,10 @@ mod tests {
             },
             Control::VideoRate {
                 bits_per_s: 42_000_000,
+            },
+            Control::Tune {
+                key: TUNE_STILL_QP,
+                value: 16,
             },
             Control::StreamChange {
                 info: StreamInfo {

@@ -695,6 +695,10 @@ pub fn broker_cli(args: &[String]) -> Res<()> {
     )
 }
 
+use glass_core::protocol::{
+    TUNE_LOAD_PCT, TUNE_REFINE_AFTER_INPUT_MS, TUNE_REFINE_AFTER_MS, TUNE_STILL_QP,
+};
+
 /// What a host session's capture, encoding and input talk to: the viewer's
 /// connection itself (the in-app host), or the broker over a pipe (the
 /// service's screen helper, ADR 0017).
@@ -707,6 +711,9 @@ pub(crate) trait ViewerLink {
     /// The viewer's video limit (bits/s, 0 = none), once each time it
     /// sends one (M5 rate control).
     fn take_video_rate(&self) -> Option<u32>;
+    /// The viewer's trial value for `TUNE_*` `key` (used in scorecard
+    /// sessions only).
+    fn tuned(&self, key: u8) -> Option<u32>;
     fn send_stream_change(&mut self, info: StreamInfo) -> std::io::Result<()>;
     fn input_seq(&self) -> u32;
     fn send_frame(&mut self, f: &OutFrame, data: &[u8]) -> std::io::Result<bool>;
@@ -743,6 +750,9 @@ impl ViewerLink for HostSession {
     }
     fn take_video_rate(&self) -> Option<u32> {
         HostSession::take_video_rate(self)
+    }
+    fn tuned(&self, key: u8) -> Option<u32> {
+        HostSession::tuned(self, key)
     }
     fn send_stream_change(&mut self, info: StreamInfo) -> std::io::Result<()> {
         HostSession::send_stream_change(self, info)
@@ -1410,6 +1420,16 @@ fn run_session<V: ViewerLink>(
             .chroma444
             .unwrap_or(v.caps & glass_core::protocol::CAP_PREFER_420 == 0);
     let mut next_view: Option<(u8, bool)> = None;
+    // A scorecard session's trial values (SPEC section 0, "Good enough"):
+    // one run compares several without a new build. Ignored otherwise.
+    let trials = v.caps & glass_core::protocol::CAP_SCORECARD != 0;
+    let tuned = |session: &V, key: u8, default: u64| -> u64 {
+        if trials {
+            session.tuned(key).map_or(default, |v| v as u64)
+        } else {
+            default
+        }
+    };
     if chroma444 != a.chroma444 || resized || session.announce_stream() {
         session.send_stream_change(info(chroma444))?;
     }
@@ -1579,8 +1599,9 @@ fn run_session<V: ViewerLink>(
             // The encoder's lever (above), checked against the average.
             let gap = |i: usize| 1e6 / load_steps[i] as f64;
             let avg = run.enc_avg_us;
+            let load = tuned(session, TUNE_LOAD_PCT, 80) as f64 / 100.0;
             if avg > 0.0 {
-                let over = load_level + 1 < load_steps.len() && avg > gap(load_level) * 0.8;
+                let over = load_level + 1 < load_steps.len() && avg > gap(load_level) * load;
                 if !over {
                     load_over_since = None;
                 } else if load_over_since.is_none() {
@@ -1784,8 +1805,14 @@ fn run_session<V: ViewerLink>(
                 seen_input = seq;
                 last_input_us = now;
             }
-            if now.saturating_sub(last_change_us) >= REFINE_AFTER_US
-                && now.saturating_sub(last_input_us) >= REFINE_AFTER_INPUT_US
+            let after = tuned(session, TUNE_REFINE_AFTER_MS, REFINE_AFTER_US / 1000) * 1000;
+            let after_input = tuned(
+                session,
+                TUNE_REFINE_AFTER_INPUT_MS,
+                REFINE_AFTER_INPUT_US / 1000,
+            ) * 1000;
+            if now.saturating_sub(last_change_us) >= after
+                && now.saturating_sub(last_input_us) >= after_input
                 && now.saturating_sub(last_refine_us) >= REFINE_EVERY_US
             {
                 refines_left -= 1;
@@ -1797,7 +1824,11 @@ fn run_session<V: ViewerLink>(
                 let mut bytes = 0;
                 // One keyframe of the still picture (the encoder's buffer
                 // lets it be as big as it needs).
-                let qp = nvenc::still_qp(limit.unwrap_or(0));
+                let qp = tuned(
+                    session,
+                    TUNE_STILL_QP,
+                    nvenc::still_qp(limit.unwrap_or(0)) as u64,
+                ) as u32;
                 run.in_quality = true;
                 let r = enc.encode_last_quality(now as i64, qp, |data, key, _| {
                     bytes += data.len();

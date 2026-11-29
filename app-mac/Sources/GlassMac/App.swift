@@ -33,7 +33,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private var addressLink: NSButton!
     private var shareSwitch: NSSwitch?
     private var themeButton: NSButton?
-    private var settingsPanel: NSPanel?
+    /// The main page while Settings is showing in its place.
+    private var settingsSaved: NSView?
     private var settingsMonitor: Any?
     private var gearButton: NSButton?
     private var shareNote: NSTextField?
@@ -250,68 +251,62 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         themeButton?.toolTip = isDark ? "Switch to light" : "Switch to dark"
     }
 
-    // MARK: settings (a panel under the gear, as on Windows)
+    // MARK: settings (a page in place of the main one, as on Windows)
 
     @objc private func showSettings(_ sender: NSButton) {
-        if settingsPanel != nil {
+        if settingsSaved != nil {
             closeSettings()
             return
         }
-        guard let w = connectWindow else { return }
-        let card = Card(settingsView(), inset: 0)
-        let container = NSView()
-        container.addSubview(card)
+        guard let w = connectWindow, let main = w.contentView else { return }
+        let back = NSButton(title: "\u{2039} Back", target: self, action: #selector(closeSettingsTapped))
+        back.bezelStyle = .rounded
+        let page = settingsView()
+        let scroll = NSScrollView()
+        scroll.hasVerticalScroller = true
+        scroll.drawsBackground = false
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        let doc = FlippedView()
+        doc.translatesAutoresizingMaskIntoConstraints = false
+        doc.addSubview(page)
+        scroll.documentView = doc
+        let top = NSStackView(views: [back, NSView()])
+        top.translatesAutoresizingMaskIntoConstraints = false
+        let root = NSView()
+        root.addSubview(top)
+        root.addSubview(scroll)
         NSLayoutConstraint.activate([
-            card.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            card.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            card.topAnchor.constraint(equalTo: container.topAnchor),
-            card.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+            top.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 18),
+            top.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -18),
+            top.topAnchor.constraint(equalTo: root.topAnchor, constant: 14),
+            scroll.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            scroll.topAnchor.constraint(equalTo: top.bottomAnchor, constant: 4),
+            scroll.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+            doc.leadingAnchor.constraint(equalTo: scroll.contentView.leadingAnchor),
+            doc.trailingAnchor.constraint(equalTo: scroll.contentView.trailingAnchor),
+            doc.topAnchor.constraint(equalTo: scroll.contentView.topAnchor),
+            page.topAnchor.constraint(equalTo: doc.topAnchor),
+            page.bottomAnchor.constraint(equalTo: doc.bottomAnchor),
+            page.centerXAnchor.constraint(equalTo: doc.centerXAnchor),
         ])
-        let size = container.fittingSize
-        let panel = NSPanel(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless],
-                            backing: .buffered, defer: false)
-        panel.isOpaque = false
-        panel.backgroundColor = .clear
-        panel.hasShadow = true
-        panel.contentView = container
-        // Right-aligned under the gear, kept on screen.
-        let gear = w.convertToScreen(sender.convert(sender.bounds, to: nil))
-        var origin = NSPoint(x: gear.maxX - size.width, y: gear.minY - 6 - size.height)
-        if let vf = w.screen?.visibleFrame {
-            origin.x = min(max(origin.x, vf.minX + 8), vf.maxX - size.width - 8)
-            origin.y = max(origin.y, vf.minY + 8)
-        }
-        panel.setFrameOrigin(origin)
-        w.addChildWindow(panel, ordered: .above)
-        settingsPanel = panel
-        // A click outside it or Esc closes it (the gear toggles it itself).
-        settingsMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown]) { [weak self] e in
-            guard let self, let p = self.settingsPanel else { return e }
-            if e.type == .keyDown {
-                if e.keyCode == 53 { // Esc
-                    self.closeSettings()
-                    return nil
-                }
-                return e
-            }
-            if e.window === p { return e }
-            if e.window === self.connectWindow, let g = self.gearButton,
-               g.bounds.contains(g.convert(e.locationInWindow, from: nil)) {
-                return e
-            }
+        settingsSaved = main
+        w.contentView = root
+        // Esc returns too.
+        settingsMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { [weak self] e in
+            guard let self, self.settingsSaved != nil, e.keyCode == 53 else { return e }
             self.closeSettings()
-            return e
+            return nil
         }
     }
 
     private func closeSettings() {
         if let m = settingsMonitor { NSEvent.removeMonitor(m) }
         settingsMonitor = nil
-        if let p = settingsPanel {
-            p.parent?.removeChildWindow(p)
-            p.orderOut(nil)
+        if let main = settingsSaved, let w = connectWindow {
+            w.contentView = main
         }
-        settingsPanel = nil
+        settingsSaved = nil
     }
 
     /// The views, as on Windows (generic: any host that can make them).
@@ -360,25 +355,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let resultsButton = NSButton(title: "Last session\u{2019}s results\u{2026}", target: self,
                                      action: #selector(showLastResults))
         resultsButton.bezelStyle = .rounded
-        let cardButton = NSButton(title: "Show the clarity test card", target: self,
-                                  action: #selector(showTestCard))
-        cardButton.bezelStyle = .rounded
-        let cardNote = NSTextField(wrappingLabelWithString: "Fine text, coloured text and 1-pixel lines on this Mac\u{2019}s screen, to compare with what the other device shows while it views this Mac.")
-        cardNote.font = .systemFont(ofSize: 11)
-        cardNote.textColor = .secondaryLabelColor
-        // A visible way out (Esc and a click outside work too).
-        let closeX = NSButton(image: NSImage(systemSymbolName: "xmark.circle.fill", accessibilityDescription: "Close") ?? NSImage(),
-                              target: self, action: #selector(closeSettingsTapped))
-        closeX.isBordered = false
-        closeX.contentTintColor = .tertiaryLabelColor
-        closeX.symbolConfiguration = .init(pointSize: 16, weight: .regular)
-        let titleRow = NSStackView(views: [heading("Settings", 17), NSView(), closeX])
-        var views: [NSView] = [titleRow, heading("Appearance"), theme,
+        // The version, for checking which build this is.
+        let version = NSTextField(wrappingLabelWithString: banner)
+        version.font = .systemFont(ofSize: 11)
+        version.textColor = .secondaryLabelColor
+        var views: [NSView] = [heading("Settings", 20), version, heading("Appearance"), theme,
                                heading("When viewing, start in"), radios,
                                heading("Colour"), colour, note,
                                heading("Clipboard"), clipboard, clipNote,
                                heading("Session results"), resultsButton,
-                               heading("Clarity test card"), cardButton, cardNote,
                                heading("Paired devices")]
         let peers = GlassDevice.shared?.peers ?? []
         if peers.isEmpty {
@@ -425,7 +410,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         stack.edgeInsets = NSEdgeInsets(top: 18, left: 18, bottom: 18, right: 18)
         stack.translatesAutoresizingMaskIntoConstraints = false
         stack.widthAnchor.constraint(equalToConstant: 380).isActive = true
-        for v in views where !(v is NSTextField) || v === note || v === clipNote {
+        for v in views where !(v is NSTextField) || v === note || v === clipNote || v === version {
             v.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -36).isActive = true
         }
         return stack
@@ -445,11 +430,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     @objc private func pickColour(_ sender: NSSegmentedControl) {
         UserDefaults.standard.set(sender.selectedSegment == 1, forKey: "fullColour")
-    }
-
-    @objc private func showTestCard() {
-        closeSettings()
-        TestCardController.shared.show()
     }
 
     @objc private func showLastResults() {

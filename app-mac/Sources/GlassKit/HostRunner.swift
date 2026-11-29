@@ -585,9 +585,15 @@ private final class Pipeline {
                     self.seenInput = seq
                     self.lastInputUs = now
                 }
-                let quietInput = now &- self.lastInputUs >= 300_000
+                // A scorecard session's trial values (SPEC section 0).
+                func tuned(_ key: Int32, _ d: Int) -> Int {
+                    self.run.scorecard ? (self.run.s.tuned(key) ?? d) : d
+                }
+                let afterUs = UInt64(tuned(GLASS_TUNE_REFINE_AFTER_MS, 100) * 1000)
+                let afterInputUs = UInt64(tuned(GLASS_TUNE_REFINE_AFTER_INPUT_MS, 300) * 1000)
+                let quietInput = now &- self.lastInputUs >= afterInputUs
                 let go: Bool = self.lock.withLock {
-                    guard self.refinesLeft > 0, quietInput, now &- last >= 100_000, now &- self.lastRefine >= 500_000 else { return false }
+                    guard self.refinesLeft > 0, quietInput, now &- last >= afterUs, now &- self.lastRefine >= 500_000 else { return false }
                     self.refinesLeft -= 1
                     return true
                 }
@@ -596,7 +602,8 @@ private final class Pipeline {
                     t.refines += 1
                     let ours = self.run.runner.options.mbps * 1_000_000
                     let limit = t.rateNow > 0 && t.rateNow < ours ? t.rateNow : 0
-                    self.encodeAndSend(pb, now, force: false, qualityQP: Int(glass_still_qp(Int64(limit))))
+                    let qp = tuned(GLASS_TUNE_STILL_QP, Int(glass_still_qp(Int64(limit))))
+                    self.encodeAndSend(pb, now, force: false, qualityQP: qp)
                 }
             }
         }

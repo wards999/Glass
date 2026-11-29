@@ -328,6 +328,7 @@ pub fn run(
         // Encoded in the helper -> handed to the network here (the pipe hop).
         let mut hop = StatRing::new();
         let mut seq = 0u32;
+        let mut tuned_sent = [None; glass_core::protocol::TUNE_KEYS as usize];
         let mut helper_report = String::new();
         let mut gap_since: Option<u64> = None;
         let mut gaps = StatRing::new();
@@ -412,6 +413,20 @@ pub fn run(
             }
             if let Some(b) = session.take_video_rate() {
                 send(&screen_out, &ToHelper::Bitrate(b));
+            }
+            // A scorecard session's trial values, as they come.
+            for key in 1..glass_core::protocol::TUNE_KEYS {
+                let v = session.tuned(key);
+                if v.is_some() && v != tuned_sent[key as usize] {
+                    tuned_sent[key as usize] = v;
+                    send(
+                        &screen_out,
+                        &ToHelper::Tune {
+                            key,
+                            value: v.unwrap_or(0),
+                        },
+                    );
+                }
             }
             let now = session.input_seq();
             if now != seq {

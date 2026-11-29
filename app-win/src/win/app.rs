@@ -2030,46 +2030,38 @@ impl GlassApp {
                 let peers: Vec<Peer> = self.device.listed_peers();
                 let mut forget = None;
                 let mut open_results = false;
-                // A panel under the gear (like the Mac's popover), not a
-                // modal: a click outside it or Esc closes it.
-                let anchor = self.gear_rect;
-                let at = anchor.map_or(pos2(ctx.content_rect().right() - 16.0, 64.0), |r| {
-                    pos2(r.right(), r.bottom() + 6.0)
-                });
-                let shown = egui::Area::new(egui::Id::unique("settings-panel"))
+                // A page in place of the main one (Back or Esc returns), not
+                // a panel over it.
+                let page = ctx.content_rect();
+                egui::Area::new(egui::Id::unique("settings-page"))
                     .order(egui::Order::Foreground)
-                    .pivot(Align2::RIGHT_TOP)
-                    .fixed_pos(at)
-                    .constrain(true)
+                    .fixed_pos(page.min)
                     .show(ctx, |ui| {
                         egui::Frame::new()
-                            .fill(p.card)
-                            .stroke(Stroke::new(1.0, p.border))
-                            .corner_radius(CornerRadius::same(14))
-                            .inner_margin(Margin::same(18))
-                            .shadow(egui::Shadow {
-                                offset: [0, 10],
-                                blur: 30,
-                                spread: 0,
-                                color: Color32::from_black_alpha(70),
-                            })
+                            .fill(p.bg)
+                            .inner_margin(Margin::symmetric(24, 18))
                             .show(ui, |ui| {
-                    // Scrolls when it's taller than the window.
-                    let max_h = (ctx.content_rect().bottom() - at.y - 60.0).max(240.0);
+                    ui.set_min_size(page.size() - egui::vec2(48.0, 36.0));
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add(egui::Button::new(
+                                RichText::new("\u{2039} Back").size(14.0).color(p.text),
+                            ))
+                            .clicked()
+                        {
+                            close = true;
+                        }
+                        ui.add_space(12.0);
+                        ui.label(RichText::new("Settings").font(semibold(20.0)).color(p.strong));
+                    });
+                    // The version, for checking which build this is.
+                    ui.label(RichText::new(crate::banner()).size(12.5).color(p.weak));
+                    ui.add_space(8.0);
+                    let max_h = (page.height() - 110.0).max(240.0);
                     // A scroll bar with its own lane, not floating over the text.
                     ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
                     egui::ScrollArea::vertical().max_height(max_h).min_scrolled_height(max_h).show(ui, |ui| {
-                    ui.set_width(380.0);
-                    // A visible way out (Esc and a click outside work too).
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("Settings").font(semibold(18.0)).color(p.strong));
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if icon_button(ui, &ic('\u{E711}', "\u{2715}"), "Close", p).clicked() {
-                                close = true;
-                            }
-                        });
-                    });
-                    ui.add_space(4.0);
+                    ui.set_width((page.width() - 64.0).min(560.0));
 
                     section(ui, "Appearance", p);
                     segmented(
@@ -2264,16 +2256,8 @@ impl GlassApp {
                     );
                     });
                             });
-                    })
-                    .response
-                    .rect;
-                let outside = ctx.input(|i| {
-                    i.pointer.any_pressed()
-                        && i.pointer.interact_pos().is_some_and(|q| {
-                            !shown.contains(q) && !anchor.is_some_and(|a| a.contains(q))
-                        })
-                });
-                if outside || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    });
+                if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
                     close = true;
                 }
                 if s != self.settings {

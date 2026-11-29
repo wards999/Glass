@@ -33,6 +33,8 @@ struct FromBroker {
     mode: Mutex<Option<(u8, bool)>>,
     /// The viewer's video limit, bits/s + 1 (0 = nothing new), M5.
     video_rate: std::sync::atomic::AtomicU64,
+    /// A scorecard session's trial values (`TUNE_*`), by key.
+    tune: Mutex<[Option<u32>; glass_core::protocol::TUNE_KEYS as usize]>,
     input_seq: AtomicU32,
     sink: Mutex<Option<InputSink>>,
 }
@@ -52,6 +54,11 @@ fn read_broker(mut rx: File, st: Arc<FromBroker>) {
             }
             Some(ToHelper::InputSeq(s)) => st.input_seq.store(s, Ordering::Relaxed),
             Some(ToHelper::Bitrate(b)) => st.video_rate.store(b as u64 + 1, Ordering::Relaxed),
+            Some(ToHelper::Tune { key, value }) => {
+                if let Some(t) = lock(&st.tune).get_mut(key as usize) {
+                    *t = Some(value);
+                }
+            }
             Some(ToHelper::Input(a)) => {
                 if let Some(sink) = lock(&st.sink).as_mut() {
                     sink(a);
@@ -103,6 +110,9 @@ impl ViewerLink for PipeViewer {
             0 => None,
             v => Some((v - 1) as u32),
         }
+    }
+    fn tuned(&self, key: u8) -> Option<u32> {
+        lock(&self.st.tune).get(key as usize).copied().flatten()
     }
     fn send_stream_change(&mut self, info: StreamInfo) -> std::io::Result<()> {
         self.send(ToBroker::StreamChange(info))

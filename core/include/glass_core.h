@@ -313,7 +313,7 @@
  * v4 = M6: mutual TLS 1.3, pinned certificates, PIN pairing, AES-GCM sealed
  * datagrams. v3 = M3: input, cursor, `HostNotice`.
  */
-#define GLASS_PROTOCOL_VERSION 17
+#define GLASS_PROTOCOL_VERSION 18
 
 /**
  * Most "seen by" ids a `Hello` carries (no-loop rule).
@@ -344,6 +344,33 @@
  * The host can show the scorecard's test scene (v17).
  */
 #define GLASS_HOST_CAP_SCORECARD 4
+
+/**
+ * `Tune` keys (v18): a scorecard session's trial values, so one run can
+ * compare several without a new build (SPEC section 0, "Good enough").
+ * The still picture's quality frame QP.
+ */
+#define GLASS_TUNE_STILL_QP 1
+
+/**
+ * Its wait after the last change (ms).
+ */
+#define GLASS_TUNE_REFINE_AFTER_MS 2
+
+/**
+ * Its wait after the last input (ms).
+ */
+#define GLASS_TUNE_REFINE_AFTER_INPUT_MS 3
+
+/**
+ * The frame-rate lever: lower when encoding takes this % of the gap.
+ */
+#define GLASS_TUNE_LOAD_PCT 4
+
+/**
+ * Keys are below this.
+ */
+#define GLASS_TUNE_KEYS 8
 
 /**
  * Default TCP control port; the host's UDP media socket uses the same number.
@@ -1881,6 +1908,14 @@ void glass_scene_fill(const GLASS_Scene *s,
                       bool marker,
                       uint8_t *out,
                       size_t stride);
+
+/**
+ * The viewer's trial value for `TUNE_*` `key` (a scorecard session), or -1.
+ *
+ * # Safety
+ * `s` from `glass_host_accept`.
+ */
+int64_t glass_session_tuned(const GLASS_HostSession *s, uint8_t key);
 
 /**
  * The viewer's screen, decode capabilities and wanted view mode (`Hello`).

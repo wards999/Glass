@@ -181,6 +181,12 @@ public final class GlassHostSession {
     public var streaming: Bool { ptr.map { glass_session_streaming($0) } ?? false }
     public func takeKeyframeRequest() -> Bool { ptr.map { glass_session_take_keyframe_request($0) } ?? false }
     public var inputSeq: UInt32 { ptr.map { glass_session_input_seq($0) } ?? 0 }
+    /// The viewer's trial value for `TUNE_*` `key` (scorecard sessions).
+    public func tuned(_ key: Int32) -> Int? {
+        guard let ptr else { return nil }
+        let v = glass_session_tuned(ptr, UInt8(key))
+        return v >= 0 ? Int(v) : nil
+    }
     /// What the viewer said about itself: screen size, refresh, decode caps, wanted mode.
     public var viewer: GLASS_ViewerHello { ptr.map { glass_session_viewer($0) } ?? GLASS_ViewerHello() }
 

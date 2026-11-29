@@ -8,6 +8,15 @@
 //! screen; this viewer scores it against SPEC §0's targets (about 35 s) and
 //! prints the scorecard, which goes into the session log too.
 //!
+//! `--try "qp=14,16 wait=60,100"` (with `--scorecard`, protocol v18): one
+//! scorecard session per combination of trial values (at most 6: about
+//! 4 minutes), then a summary and the one to keep: the first that passes
+//! every line, else the one with the fewest fails. Keys: `qp` (the still
+//! picture's quality frame), `wait` (ms after the last change), `input` (ms
+//! after the last input), `load` (% of the frame gap before the frame rate
+//! steps down). SPEC section 0, "Good enough": tried in one run, not one
+//! build each.
+//!
 //! View modes (M3c): Ctrl+Alt+Shift+R while viewing cycles the host's own
 //! screen and three "fit to this PC" sizes; the last one is remembered per
 //! host address (`view-modes.txt`) and asked for when connecting.
@@ -45,6 +54,7 @@ fn parse_address(s: &str) -> Res<(String, u16)> {
 pub fn connect(args: &[String]) -> Res<()> {
     let (mut addr, mut pin, mut seconds, mut log) = (None, None, None, None);
     let mut view: Option<u8> = None;
+    let mut trials: Vec<Vec<(u8, u32)>> = Vec::new();
     let mut opts = Options {
         windowed: false,
         seconds: None,
@@ -64,6 +74,7 @@ pub fn connect(args: &[String]) -> Res<()> {
             "--log" => log = Some(val()?.clone()),
             "--windowed" => opts.windowed = true,
             "--scorecard" => opts.scorecard = true,
+            "--try" => trials = parse_trials(val()?)?,
             "--no-clipboard" => opts.clipboard = false,
             "--hook-shortcuts" => opts.hook_shortcuts = true,
             "--colour" | "--color" => {
@@ -200,6 +211,9 @@ pub fn connect(args: &[String]) -> Res<()> {
             " Ctrl+Alt+Shift+C: full colour (4:4:4), sharper coloured detail but slower."
         }
     );
+    if !trials.is_empty() {
+        return run_trials(&device, &host, port, mode, &opts, client, prep, &trials);
+    }
     // Like the Glass window: when the connection drops without the host
     // ending it, reconnect for up to 15 s and carry on in the same view.
     let (mut next, mut report, mut last_mode) = (Some((client, prep)), String::new(), mode);
@@ -287,6 +301,133 @@ pub fn debug_keys(args: &[String]) -> Res<()> {
     std::thread::sleep(std::time::Duration::from_secs(2));
     println!("sent 5 F15 presses");
     drop(c);
+    Ok(())
+}
+
+/// `--try "qp=14,16 wait=60,100"`: every combination of the values, as
+/// (`TUNE_*` key, value) lists; at most 6.
+fn parse_trials(spec: &str) -> Res<Vec<Vec<(u8, u32)>>> {
+    use glass_core::protocol::{
+        TUNE_LOAD_PCT, TUNE_REFINE_AFTER_INPUT_MS, TUNE_REFINE_AFTER_MS, TUNE_STILL_QP,
+    };
+    let mut combos: Vec<Vec<(u8, u32)>> = vec![Vec::new()];
+    for part in spec.split_whitespace() {
+        let (k, vs) = part
+            .split_once('=')
+            .ok_or_else(|| format!("--try: {part}: use key=v1,v2"))?;
+        let key = match k {
+            "qp" => TUNE_STILL_QP,
+            "wait" => TUNE_REFINE_AFTER_MS,
+            "input" => TUNE_REFINE_AFTER_INPUT_MS,
+            "load" => TUNE_LOAD_PCT,
+            _ => return Err(format!("--try: {k}: use qp, wait, input or load").into()),
+        };
+        let values: Vec<u32> = vs
+            .split(',')
+            .map(|v| v.trim().parse::<u32>())
+            .collect::<Result<_, _>>()?;
+        combos = combos
+            .iter()
+            .flat_map(|c| {
+                values.iter().map(move |&v| {
+                    let mut c = c.clone();
+                    c.push((key, v));
+                    c
+                })
+            })
+            .collect();
+    }
+    if combos.len() > 6 {
+        return Err(format!(
+            "--try: {} combinations; at most 6 (about 4 minutes), so the run ends in a decision",
+            combos.len()
+        )
+        .into());
+    }
+    Ok(combos.into_iter().filter(|c| !c.is_empty()).collect())
+}
+
+fn trial_name(c: &[(u8, u32)]) -> String {
+    use glass_core::protocol::{
+        TUNE_LOAD_PCT, TUNE_REFINE_AFTER_INPUT_MS, TUNE_REFINE_AFTER_MS, TUNE_STILL_QP,
+    };
+    c.iter()
+        .map(|&(k, v)| {
+            let n = match k {
+                TUNE_STILL_QP => "qp",
+                TUNE_REFINE_AFTER_MS => "wait",
+                TUNE_REFINE_AFTER_INPUT_MS => "input",
+                TUNE_LOAD_PCT => "load",
+                _ => "?",
+            };
+            format!("{n}={v}")
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// One scorecard session per trial (a new connection each: the scene starts
+/// again), then the summary and the one to keep.
+#[allow(clippy::too_many_arguments)]
+fn run_trials(
+    device: &std::sync::Arc<glass_core::identity::Device>,
+    host: &str,
+    port: u16,
+    mode: u8,
+    opts: &Options,
+    first: Client,
+    first_prep: viewer::Prepared,
+    trials: &[Vec<(u8, u32)>],
+) -> Res<()> {
+    let mut results: Vec<(String, String)> = Vec::new();
+    let mut next = Some((first, first_prep));
+    for (i, trial) in trials.iter().enumerate() {
+        let (c, prep) = match next.take() {
+            Some(x) => x,
+            None => {
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                let mut prep = viewer::prepare(mode, opts.full_colour)?;
+                prep.hello.caps |= glass_core::protocol::CAP_SCORECARD;
+                let c = Client::connect_with(device, host, port, prep.hello)
+                    .map_err(|e| format!("{host}:{port}: {e}"))?;
+                (c, prep)
+            }
+        };
+        let name = trial_name(trial);
+        println!("Trial {} of {}: {name}", i + 1, trials.len());
+        for &(k, v) in trial {
+            c.send_tune(k, v);
+        }
+        let (r, _) = viewer::run(c, prep, opts.clone(), &crate::banner())?;
+        let card: String = r
+            .lines()
+            .skip_while(|l| !l.starts_with("scorecard"))
+            .take(4)
+            .map(|l| format!("{l}\n"))
+            .collect();
+        results.push((name, card));
+    }
+    let fails = |card: &str| card.lines().filter(|l| l.ends_with("FAIL")).count();
+    let not_run = |card: &str| card.is_empty() || card.contains("not run");
+    let best = results
+        .iter()
+        .filter(|(_, c)| !not_run(c))
+        .min_by_key(|(_, c)| fails(c));
+    println!("\nTrials ({} sessions):", results.len());
+    for (name, card) in &results {
+        println!("\n[{name}]\n{card}");
+    }
+    match best {
+        Some((name, card)) if fails(card) == 0 => {
+            println!("Keep: {name} (passes every line).")
+        }
+        Some((name, card)) => println!(
+            "Closest: {name} ({} line{} still failing).",
+            fails(card),
+            if fails(card) == 1 { "" } else { "s" }
+        ),
+        None => println!("No trial ran (see each one above)."),
+    }
     Ok(())
 }
 

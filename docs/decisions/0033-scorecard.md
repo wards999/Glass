@@ -109,3 +109,10 @@ PASS, file transfer PASS (34 / 53 MB/s); smoothness at the full 165 fps
 still FAIL (80 per 1000 late with 3 ms encodes: Glass's pacing at full
 rate). After this round's three runs per host, each line is frozen: PASS,
 LIMIT (recorded), or FAIL (a known gap, reopened only if it shows in use).
+
+## m5-test48: the Mac's lever and grid taken out again
+m5-test46's Mac scorecard: sharpness, delay and file transfer PASS (40.5 /
+41.5 MB/s), but smoothness worse with the lever and grid added there in
+m5-test46: 41 fps, 157 late per 1000, sd 18 ms, against m5-test45's 82 fps,
+1.3 per 1000, sd 2.8 ms. The Mac's frame timing is back to m5-test45's (the
+60 ms quality frame and the keyframe fix stay).

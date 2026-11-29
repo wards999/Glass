@@ -26,8 +26,9 @@ use std::ffi::c_void;
 use std::ptr;
 use windows::core::{s, w, Interface};
 use windows::Win32::Graphics::Direct3D11::{
-    ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D, D3D11_BIND_RENDER_TARGET,
-    D3D11_BIND_SHADER_RESOURCE, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT,
+    ID3D11Device, ID3D11DeviceContext, ID3D11Query, ID3D11Texture2D, D3D11_BIND_RENDER_TARGET,
+    D3D11_BIND_SHADER_RESOURCE, D3D11_QUERY_DESC, D3D11_QUERY_EVENT, D3D11_TEXTURE2D_DESC,
+    D3D11_USAGE_DEFAULT,
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
@@ -113,6 +114,9 @@ pub struct Nvenc {
     config: Box<nv::NV_ENC_CONFIG>,
     device: ID3D11Device,
     d3d: ID3D11DeviceContext,
+    /// Signalled once the GPU has done everything before it: NVENC reads
+    /// the input with its own engine, not in the context's order.
+    done: ID3D11Query,
     input: ID3D11Texture2D,
     registered: nv::NV_ENC_REGISTERED_PTR,
     bitstream: nv::NV_ENC_OUTPUT_PTR,
@@ -178,6 +182,15 @@ impl Nvenc {
                 config: Box::new(std::mem::zeroed()),
                 device: device.clone(),
                 d3d: device.GetImmediateContext()?,
+                done: {
+                    let desc = D3D11_QUERY_DESC {
+                        Query: D3D11_QUERY_EVENT,
+                        MiscFlags: 0,
+                    };
+                    let mut q = None;
+                    device.CreateQuery(&desc, Some(&mut q))?;
+                    q.ok_or("no GPU query")?
+                },
                 input: make_texture(device, cfg.width, cfg.height)?,
                 registered: ptr::null_mut(),
                 bitstream: ptr::null_mut(),
@@ -402,12 +415,67 @@ impl Nvenc {
         r.and(back)
     }
 
+    /// A new frame at a fixed high quality (constant QP), then rate control
+    /// as it was: the first frame of a new still picture, sharp at once
+    /// instead of a budget frame and a correction after it.
+    pub fn encode_quality(
+        &mut self,
+        src: &ID3D11Texture2D,
+        pts_us: i64,
+        qp: u32,
+        force_idr: bool,
+        on_packet: impl FnMut(&[u8], bool, i64),
+    ) -> Res<()> {
+        let saved = self.config.rcParams;
+        {
+            let rc = &mut self.config.rcParams;
+            rc.rateControlMode = nv::NV_ENC_PARAMS_RC_CONSTQP;
+            rc.constQP = nv::NV_ENC_QP {
+                qpInterP: qp,
+                qpInterB: qp,
+                qpIntra: qp,
+            };
+        }
+        let r = self
+            .reconfigure()
+            .and_then(|()| self.encode(src, pts_us, force_idr, on_packet));
+        self.config.rcParams = saved;
+        let back = self.reconfigure();
+        r.and(back)
+    }
+
+    /// Waits (at most 50 ms) until the GPU has finished what was asked of it
+    /// so far: the copy into `input` above all. Without it NVENC could read
+    /// a picture still being written, and a frame nothing follows (a new
+    /// picture sent sharp once, m5-test49's first try) showed the one
+    /// before: 9.5 dB on the scorecard.
+    fn gpu_done(&self) {
+        unsafe {
+            self.d3d.End(&self.done);
+            let until = std::time::Instant::now() + std::time::Duration::from_millis(50);
+            loop {
+                let mut v: windows::core::BOOL = false.into();
+                let r = self.d3d.GetData(
+                    &self.done,
+                    Some(&mut v as *mut _ as *mut core::ffi::c_void),
+                    std::mem::size_of::<windows::core::BOOL>() as u32,
+                    0,
+                );
+                if (r.is_ok() && v.as_bool()) || std::time::Instant::now() >= until {
+                    break;
+                }
+                std::thread::yield_now();
+            }
+        }
+    }
+
     fn encode_input(
         &mut self,
         pts_us: i64,
         force_idr: bool,
         mut on_packet: impl FnMut(&[u8], bool, i64),
     ) -> Res<()> {
+        self.gpu_done();
         unsafe {
             let mut map: nv::NV_ENC_MAP_INPUT_RESOURCE = std::mem::zeroed();
             map.version = MAP_INPUT_VER;
@@ -604,6 +672,11 @@ impl Video {
         }
     }
 
+    /// The direct NVENC path (its quality frames are at a fixed QP).
+    pub fn is_direct(&self) -> bool {
+        matches!(self, Video::Direct(_))
+    }
+
     pub fn set_bitrate(&mut self, bps: i64) {
         both!(self, e => e.set_bitrate(bps))
     }
@@ -731,6 +804,36 @@ pub fn self_test(args: &[String]) -> Res<()> {
         out.extend_from_slice(d);
     });
     step("next frame (no keyframe)", r, &mut got)?;
+    // `--new FILE.bgra`: another picture of the same size, sent as a new
+    // still picture at the quality frame's QP (frame 6), then repeated.
+    if let Some(f) = args
+        .iter()
+        .position(|a| a == "--new")
+        .and_then(|i| args.get(i + 1))
+    {
+        let bytes = std::fs::read(f)?;
+        let t2 = make_texture(&gpu.device, w, h)?;
+        unsafe {
+            gpu.device.GetImmediateContext()?.UpdateSubresource(
+                &t2,
+                0,
+                None,
+                bytes.as_ptr() as *const c_void,
+                w * 4,
+                0,
+            );
+        }
+        let r = enc.encode_quality(&t2, 6, still_qp(0), false, |d, k, _| {
+            got.push((d.len(), k));
+            out.extend_from_slice(d);
+        });
+        step("new picture at quality", r, &mut got)?;
+        let r = enc.encode_last(7, false, |d, k, _| {
+            got.push((d.len(), k));
+            out.extend_from_slice(d);
+        });
+        step("the new picture again", r, &mut got)?;
+    }
     if let Some(p) = dump {
         std::fs::write(&p, &out)?;
         println!("written to {p}");

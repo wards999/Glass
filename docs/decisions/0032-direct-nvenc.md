@@ -114,3 +114,23 @@ host didn't count that as a change, so no new quality frame came: the
 screen stayed blurry until something moved (m5-test46's scorecard on
 QUIETPC: one lost frame, 3 of 6 changes never sharp). On both hosts a
 keyframe for a still screen now earns a new quality frame 60 ms later.
+
+## Addendum (m5-test49): a new still picture sharp at once
+StarDesk shows a newly opened picture sharp at once; Glass showed a budget
+frame (11-33 dB on the scorecard on the PC hosts) and the quality frame 60-
+100 ms later, a visible jump. Now a frame that comes after the screen was
+still for 250 ms (a photo opening, a page loading, a window switching) has
+its quality frame right behind it, in the same pass, not after the wait:
+the blur is on screen a refresh at most. Frames closer together (scrolling,
+animation) are as before; m5-test27's floor on every frame stalled them.
+
+First tried: encoding the new frame itself at the quality QP. The encoder
+got it right (the self-test's `--new`: 41.4 dB against the new picture; a
+session's dumped stream had a different picture in each such frame), yet on
+the viewer 4 of 6 changes showed the picture before (9.5 dB on the
+scorecard), cause not found; the quality frame's own path has been reliable
+throughout, so the new picture goes through it. Loopback scorecard after:
+sharpness PASS, 6 of 6 by 82 ms, 4 of them sharp in their first frame shown.
+
+Also: the encoder now waits on a GPU event query before NVENC reads its
+input (the copy into it must be finished; NVENC reads with its own engine).

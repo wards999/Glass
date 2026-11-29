@@ -354,6 +354,13 @@ const REFINE_AFTER_US: u64 = 60_000;
 /// wait behind a big one (m5-test40's scorecard: at 100 ms, input every
 /// 100 ms let quality frames in between; the Mac's p99 rose to 147-279 ms)...
 const REFINE_AFTER_INPUT_US: u64 = 300_000;
+/// A frame that comes after the screen was still this long starts a new
+/// picture (a photo opening, a page loading, a window switching): it goes at
+/// the quality frame's QP at once, sharp with no blur first, as other tools
+/// do (StarDesk: "crystal clear immediately"). Frames closer together
+/// (scrolling, animation) keep the budget; m5-test27's floor on every frame
+/// made scrolling stall.
+const FIRST_SHARP_AFTER_US: u64 = 250_000;
 /// ...after changes worth it (bytes of real changes since the last one)...
 const REFINE_MIN_CHANGE: usize = 100_000;
 /// ...one high-quality keyframe of the last picture (m5-test22: three
@@ -427,6 +434,8 @@ struct HostRun {
     idle_idrs: u32,
     /// Still-picture refinement passes sent, and their bytes.
     refines: u32,
+    /// New pictures (the first frame after stillness) sent sharp at once.
+    first_sharp: u32,
     /// Each encoder started this session: which, in which colour.
     encoder: String,
     refine_bytes: u64,
@@ -547,6 +556,7 @@ impl HostRun {
             idrs: 0,
             idle_idrs: 0,
             refines: 0,
+            first_sharp: 0,
             encoder: String::new(),
             refine_bytes: 0,
             blocked_by: Vec::new(),
@@ -1774,6 +1784,11 @@ fn run_session<V: ViewerLink>(
             cursor::Change::None => {}
         }
         let mut got = false;
+        // The first frame after stillness, sent sharp (see the constant).
+        let mut first_sharp = last_change_us > 0
+            && clock::now_us().saturating_sub(last_change_us) >= FIRST_SHARP_AFTER_US
+            && enc.is_direct();
+        let mut sent_sharp = false;
         cap.note_input(session.input_seq());
         while let Some(frame) = cap.next_frame()? {
             let arrival = clock::now_us();
@@ -1798,6 +1813,7 @@ fn run_session<V: ViewerLink>(
             last_sent = slot(last_sent, arrival, send_hz);
             let idr = std::mem::take(&mut pending_idr);
             let input_seq = session.input_seq();
+            sent_sharp = false;
             enc.encode(&frame.texture, arrival as i64, idr, |data, key, _| {
                 // Real changes count. A keyframe the viewer asked for isn't
                 // new content, but it wipes out the last quality frame, so
@@ -1809,10 +1825,36 @@ fn run_session<V: ViewerLink>(
                 }
                 run.on_packet(session, arrival, input_seq, data, key)
             })?;
+            // A new still picture: its quality frame right behind it, not
+            // after the wait, so the blur is on screen a refresh at most.
+            // (Encoding the new frame itself at that quality showed the
+            // picture before on the viewer in 4 of 6 changes, m5-test49's
+            // first try, though the stream decoded right elsewhere; the
+            // quality frame's own path has been reliable throughout.)
+            if std::mem::take(&mut first_sharp) && enc.has_last() {
+                let qp = tuned(
+                    session,
+                    TUNE_STILL_QP,
+                    nvenc::still_qp(limit.unwrap_or(0)) as u64,
+                ) as u32;
+                let now = clock::now_us();
+                run.in_quality = true;
+                let r = enc.encode_last_quality(now as i64, qp, |data, key, _| {
+                    run.on_packet(session, now, input_seq, data, key)
+                });
+                run.in_quality = false;
+                r?;
+                run.first_sharp += 1;
+                sent_sharp = true;
+            }
         }
         if got {
             last_change_us = clock::now_us();
-            refines_left = REFINE_PASSES;
+            // Sent sharp already (the last frame was): no correction.
+            refines_left = if sent_sharp { 0 } else { REFINE_PASSES };
+            if sent_sharp {
+                changed_bytes = 0;
+            }
         }
         if !got
             && held.is_none()
@@ -1963,7 +2005,7 @@ fn host_report<V: ViewerLink>(
     if let Some(c) = session.counters() {
         let _ = writeln!(
             r,
-            "  frames sent {} ({:.1} fps), IDRs {} (idle re-sends {}), viewer keyframe requests {}, not sent (viewer not ready) {}, skipped {} | still-picture quality frames {} ({:.0} KB) | encoders: {}",
+            "  frames sent {} ({:.1} fps), IDRs {} (idle re-sends {}), viewer keyframe requests {}, not sent (viewer not ready) {}, skipped {} | still-picture quality frames {} ({:.0} KB), new pictures sent sharp {} | encoders: {}",
             c.frames_sent,
             c.frames_sent as f64 / secs,
             run.idrs,
@@ -1973,6 +2015,7 @@ fn host_report<V: ViewerLink>(
             run.skipped,
             run.refines,
             run.refine_bytes as f64 / 1024.0,
+            run.first_sharp,
             run.encoder
         );
         if let Some(m) = run.moments_line() {
@@ -2056,7 +2099,7 @@ fn host_report<V: ViewerLink>(
     } else {
         let _ = writeln!(
             r,
-            "  frames encoded {} ({:.1} fps), IDRs {} (idle re-sends {}), skipped {} | still-picture quality frames {} ({:.0} KB) | encoders: {}",
+            "  frames encoded {} ({:.1} fps), IDRs {} (idle re-sends {}), skipped {} | still-picture quality frames {} ({:.0} KB), new pictures sent sharp {} | encoders: {}",
             run.frame_id,
             run.frame_id as f64 / secs,
             run.idrs,
@@ -2064,6 +2107,7 @@ fn host_report<V: ViewerLink>(
             run.skipped,
             run.refines,
             run.refine_bytes as f64 / 1024.0,
+            run.first_sharp,
             run.encoder
         );
     }

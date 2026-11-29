@@ -19,7 +19,10 @@
 //! The card is grey (R = G = B), so its Y is the same in BT.601 and BT.709
 //! and the viewer can compare decoded luma with the original exactly.
 
+use crate::clipboard::{ClipLink, FetchState};
 use crate::stats::StatRing;
+use std::path::PathBuf;
+use std::sync::{Arc, Weak};
 
 pub const WARMUP_US: u64 = 3_500_000;
 /// The barcode (warm-up only): 16 bits of the scene's age in ms, one
@@ -45,6 +48,115 @@ pub const INPUT_EVERY_US: u64 = 100_000;
 pub const MARKER: u32 = 64;
 /// F24's HID usage: the delay part's key.
 pub const DELAY_KEY: u8 = 0x73;
+/// The file part (after the delay part): this many MB each way through
+/// the clipboard's file path, as a copy and paste would go.
+pub const FILE_MB: u32 = 100;
+/// Proposed target (each way, MB/s); SPEC section 0 to confirm.
+pub const FILE_TARGET_MBPS: f64 = 30.0;
+/// A file transfer that takes longer than this has failed.
+const FILE_TIMEOUT_US: u64 = 120_000_000;
+
+/// A fresh folder in the system's temp folder for one side of the file part.
+fn file_dir(tag: &str) -> PathBuf {
+    std::env::temp_dir().join(format!(
+        "glass-scorecard-{tag}-{}-{}",
+        std::process::id(),
+        crate::clock::now_us()
+    ))
+}
+
+/// A test file of `mb` MB (bytes that don't compress) in a new folder.
+fn write_test_file(dir: &std::path::Path, mb: u32) -> std::io::Result<PathBuf> {
+    use std::io::Write;
+    std::fs::create_dir_all(dir)?;
+    let path = dir.join(format!("glass-scorecard-{mb}MB.bin"));
+    let mut f = std::io::BufWriter::new(std::fs::File::create(&path)?);
+    let mut block = vec![0u8; 1 << 20];
+    let mut z = 0x2545_F491_4F6C_DD1Du64;
+    for _ in 0..mb {
+        for c in block.chunks_mut(8) {
+            z = splitmix(z);
+            c.copy_from_slice(&z.to_le_bytes()[..c.len()]);
+        }
+        f.write_all(&block)?;
+    }
+    f.flush()?;
+    Ok(path)
+}
+
+/// Host: the viewer asked for the file part's download: make the file,
+/// offer it as a copy would, and remove it once it's gone (or in 3 min).
+pub fn host_send_test_file(clip: Arc<ClipLink>, mb: u32) {
+    let _ = std::thread::Builder::new()
+        .name("glass-scorecard-file".into())
+        .spawn(move || {
+            let dir = file_dir("out");
+            if let Ok(path) = write_test_file(&dir, mb.clamp(1, 1024)) {
+                clip.send_files(vec![path]);
+                let until = crate::clock::now_us() + 180_000_000;
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                while crate::clock::now_us() < until {
+                    let p = clip.progress();
+                    if p.out_total > 0 && p.out_done >= p.out_total {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+        });
+}
+
+/// Host, in a scorecard session: take whatever files the viewer offers
+/// (the file part's upload), as a paste would, then delete them. Ends with
+/// the session (or after 15 minutes).
+pub fn host_take_test_files(clip: Weak<ClipLink>) {
+    let _ = std::thread::Builder::new()
+        .name("glass-scorecard-take".into())
+        .spawn(move || {
+            let until = crate::clock::now_us() + 900_000_000;
+            // Set before any offer: one of files is only taken with a folder.
+            let dir = file_dir("in");
+            if let Some(c) = clip.upgrade() {
+                c.set_file_dir(Some(dir.clone()));
+            }
+            while crate::clock::now_us() < until {
+                let Some(c) = clip.upgrade() else { break };
+                if let Some(o) = c.take_offer() {
+                    let _ = c.fetch_wait(o.id, std::time::Duration::from_secs(180));
+                    let _ = std::fs::remove_dir_all(&dir);
+                }
+                drop(c);
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+        });
+}
+
+/// The viewer's side of the file part.
+enum FileStep {
+    /// Not yet (the scene isn't over).
+    Waiting,
+    /// Asked the host for its file at this time (it lands in `dir`: an
+    /// offer of files is only taken with a folder set); waiting for it.
+    Asked {
+        at: u64,
+        dir: PathBuf,
+    },
+    /// Fetching offer `id` into `dir` since `from`.
+    Down {
+        id: u32,
+        from: u64,
+        dir: PathBuf,
+    },
+    /// Offered our file (in `dir`) since `from`; the host takes it.
+    Up {
+        from: u64,
+        dir: PathBuf,
+    },
+    Done,
+}
+
 /// Barcode readings: the start time is the median of the latest `RECENT`;
 /// until `SETTLED` came, every decoded picture is looked at.
 const RECENT: usize = 60;
@@ -377,6 +489,10 @@ pub struct Scorecard {
     latency: StatRing,
     next_input_us: u64,
     flip: bool,
+    file: FileStep,
+    down_us: Option<u64>,
+    up_us: Option<u64>,
+    file_error: Option<&'static str>,
 }
 
 impl Scorecard {
@@ -392,6 +508,10 @@ impl Scorecard {
             latency: StatRing::new(),
             next_input_us: 0,
             flip: false,
+            file: FileStep::Waiting,
+            down_us: None,
+            up_us: None,
+            file_error: None,
         }
     }
 
@@ -507,9 +627,83 @@ impl Scorecard {
         Some(self.flip)
     }
 
-    /// The scene is over (viewer clock now), with time to show the last.
+    /// The file part, once the scene is over: `FILE_MB` down (asked of
+    /// the host with `ask`, which sends `Tune { TUNE_FILE_TEST_MB, MB }`),
+    /// then up, each timed through the session's own clipboard link. Call
+    /// often (it doesn't block, except to write the upload's file).
+    pub fn step_files(&mut self, clip: &Arc<ClipLink>, now_us: u64, ask: &dyn Fn(u32)) {
+        let Some(t0) = self.t0 else { return };
+        let up = |s: &mut Self| match write_test_file(&file_dir("up"), FILE_MB) {
+            Ok(path) => {
+                let dir = path.parent().map(PathBuf::from).unwrap_or_default();
+                clip.send_files(vec![path]);
+                s.file = FileStep::Up { from: now_us, dir };
+            }
+            Err(_) => {
+                s.file_error
+                    .get_or_insert("couldn't write the upload's test file");
+                s.file = FileStep::Done;
+            }
+        };
+        match std::mem::replace(&mut self.file, FileStep::Done) {
+            FileStep::Waiting if now_us >= t0 + END_US + 500_000 => {
+                let dir = file_dir("down");
+                clip.set_file_dir(Some(dir.clone()));
+                ask(FILE_MB);
+                self.file = FileStep::Asked { at: now_us, dir };
+            }
+            FileStep::Asked { at, dir } => {
+                if let Some(o) = clip.take_offer() {
+                    clip.fetch(o.id);
+                    self.file = FileStep::Down {
+                        id: o.id,
+                        from: now_us,
+                        dir,
+                    };
+                } else if now_us.saturating_sub(at) > 30_000_000 {
+                    self.file_error = Some("the host didn't offer its test file");
+                    up(self);
+                } else {
+                    self.file = FileStep::Asked { at, dir };
+                }
+            }
+            FileStep::Down { id, from, dir } => match clip.fetch(id) {
+                FetchState::Done(_) => {
+                    self.down_us = Some(now_us - from);
+                    let _ = std::fs::remove_dir_all(&dir);
+                    up(self);
+                }
+                FetchState::Pending if now_us - from < FILE_TIMEOUT_US => {
+                    self.file = FileStep::Down { id, from, dir }
+                }
+                _ => {
+                    self.file_error
+                        .get_or_insert("the download failed or took over 2 minutes");
+                    let _ = std::fs::remove_dir_all(&dir);
+                    up(self);
+                }
+            },
+            FileStep::Up { from, dir } => {
+                let p = clip.progress();
+                if p.out_total > 0 && p.out_done >= p.out_total {
+                    self.up_us = Some(now_us - from);
+                    let _ = std::fs::remove_dir_all(&dir);
+                } else if now_us - from < FILE_TIMEOUT_US {
+                    self.file = FileStep::Up { from, dir };
+                } else {
+                    self.file_error
+                        .get_or_insert("the upload took over 2 minutes");
+                    let _ = std::fs::remove_dir_all(&dir);
+                }
+            }
+            other => self.file = other,
+        }
+    }
+
+    /// The scene and the file part are over (viewer clock now).
     pub fn finished(&self, now_us: u64) -> bool {
         self.t0.is_some_and(|t0| now_us >= t0 + END_US + 1_000_000)
+            && matches!(self.file, FileStep::Done)
     }
 
     /// The scorecard: one line per target, PASS or FAIL.
@@ -612,6 +806,23 @@ impl Scorecard {
                 if pass { "PASS" } else { "FAIL" }
             ));
         }
+        // File transfer.
+        let mbps = |us: Option<u64>| us.map(|u| FILE_MB as f64 / (u as f64 / 1e6));
+        let (down, up) = (mbps(self.down_us), mbps(self.up_us));
+        let show = |v: Option<f64>, us: Option<u64>| match (v, us) {
+            (Some(v), Some(us)) => format!("{:.1} s ({v:.1} MB/s)", us as f64 / 1e6),
+            _ => "didn't finish".into(),
+        };
+        let pass = down
+            .zip(up)
+            .is_some_and(|(d, u)| d >= FILE_TARGET_MBPS && u >= FILE_TARGET_MBPS);
+        out.push_str(&format!(
+            "  file transfer: {FILE_MB} MB to this side in {}, to the host in {} (target: {FILE_TARGET_MBPS:.0} MB/s each way, proposed){} {}\n",
+            show(down, self.down_us),
+            show(up, self.up_us),
+            self.file_error.map(|e| format!(" | {e}")).unwrap_or_default(),
+            if pass { "PASS" } else { "FAIL" }
+        ));
         out
     }
 }

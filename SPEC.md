@@ -115,6 +115,11 @@ Tuning could go on for ever; these rules say when an area is done.
   2560x1440 change 165 times a second, so smoothness is judged at the steady
   rate the host reaches, which the scorecard states, as long as it's an
   even fraction of the viewer's refresh.
+- **File transfer** (proposed, to confirm): copying a file either way
+  through Glass's clipboard reaches **at least 30 MB/s** on the home Wi-Fi
+  while the picture keeps streaming. The scorecard's file part sends 100 MB
+  each way along the same path a copy and paste uses (offer, request,
+  paced data) and times it.
 - **When two targets pull apart**, the two overriding rules order them:
   sharp before smooth before the last few ms of delay on a desktop stream;
   smooth and responsive first on a game stream.

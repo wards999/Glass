@@ -151,6 +151,11 @@ pub fn connect(args: &[String]) -> Res<()> {
     let modes_file = default_dir().unwrap_or_default().join("view-modes.txt");
     // --view wins; otherwise the view last used with this host.
     let mode = view.unwrap_or_else(|| saved_mode(&modes_file, &addr));
+    if opts.scorecard {
+        // The file part goes through the session's own clipboard link;
+        // this PC's clipboard stays out of it.
+        opts.clipboard = false;
+    }
     let mut prep = viewer::prepare(mode, opts.full_colour)?;
     if opts.scorecard {
         prep.hello.caps |= glass_core::protocol::CAP_SCORECARD;

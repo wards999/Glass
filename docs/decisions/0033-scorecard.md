@@ -67,3 +67,15 @@ side by side and names the one to keep: the first that passes every line,
 else the one with the fewest fails. That one becomes the default in one
 build; SPEC §0's "Good enough" (three passes in a row) closes the area.
 Loopback check: QP 14 put all 6 changes at 45 dB, QP 18 only 2.
+
+## The file part (m5-test44)
+After the delay part, 100 MB each way through the session's own clipboard
+link: the viewer asks for the host's test file (`Tune` key 5, the MB), the
+host writes it to its temp folder and offers it as a copy would, and the
+viewer fetches it as a paste would (down); then the viewer offers its own
+file and the host takes it the same way (up). Timed from the fetch (down)
+and from the offer to the last data sent (up). The apps' own clipboards stay
+out of a scorecard session, and the service hands nothing to its clipboard
+helper then, so nothing else takes the offers. Temp files are deleted after.
+Target (proposed): 30 MB/s each way. Loopback: 21.5 MB/s down (file data
+starts at 7.5 MB/s and ramps while the picture stays perfect), 53.3 up.

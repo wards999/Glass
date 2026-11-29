@@ -1166,6 +1166,10 @@ fn render_loop(
                 if let Some(down) = s.input_due(now) {
                     c.input_key(glass_core::scorecard::DELAY_KEY, down);
                 }
+                let clip = c.clip_link();
+                s.step_files(&clip, now, &|mb| {
+                    c.send_tune(glass_core::protocol::TUNE_FILE_TEST_MB, mb)
+                });
                 let what = format!(
                     "{} from {}",
                     if info.chroma == CHROMA_444 {

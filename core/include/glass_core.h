@@ -368,6 +368,13 @@
 #define GLASS_TUNE_LOAD_PCT 4
 
 /**
+ * The scorecard's file part: send a test file of `value` MB through the
+ * clipboard's file path (not a setting; the host makes the file and
+ * offers it, as if it had been copied).
+ */
+#define GLASS_TUNE_FILE_TEST_MB 5
+
+/**
  * Keys are below this.
  */
 #define GLASS_TUNE_KEYS 8
@@ -670,6 +677,17 @@
  * F24's HID usage: the delay part's key.
  */
 #define GLASS_DELAY_KEY 115
+
+/**
+ * The file part (after the delay part): this many MB each way through
+ * the clipboard's file path, as a copy and paste would go.
+ */
+#define GLASS_FILE_MB 100
+
+/**
+ * Proposed target (each way, MB/s); SPEC section 0 to confirm.
+ */
+#define GLASS_FILE_TARGET_MBPS 30.0
 
 /**
  * Bytes added to each datagram: counter (8) + tag (16).

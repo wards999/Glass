@@ -1446,8 +1446,10 @@ fn run_session<V: ViewerLink>(
     let mut blocked_since = None;
     // The clipboard, both ways (M5c), when this process runs it: a thread
     // of its own, talking to the session's clipboard link.
-    let clip_here = a.clipboard && session.clip_session().is_some();
-    let _clip = session.clip_session().filter(|_| a.clipboard).map(|s| {
+    // Not in a scorecard session: its file part uses the link itself.
+    let share = a.clipboard && v.caps & glass_core::protocol::CAP_SCORECARD == 0;
+    let clip_here = share && session.clip_session().is_some();
+    let _clip = session.clip_session().filter(|_| share).map(|s| {
         s.set_file_dir(Some(clip::file_dir(a.desktops, "host")));
         clip::ClipSync::start(s.clip_link(), false)
     });

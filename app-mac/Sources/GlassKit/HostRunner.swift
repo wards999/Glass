@@ -341,7 +341,8 @@ private final class HostSessionRun {
         // The clipboard, both ways (M5c): pasteboard work on the main
         // thread, session calls on the session queue.
         var clipTimer: DispatchSourceTimer?
-        if runner.options.clipboard {
+        // Not in a scorecard session: its file part uses the link itself.
+        if runner.options.clipboard && !scorecard {
             let dir = ClipboardSync.fileDir(role: "host")
             q.sync { s.setFileDir(dir) }
             let sync = ClipboardSync(sendCurrent: false, endpoint: .init(

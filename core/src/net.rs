@@ -389,6 +389,9 @@ struct HostShared {
     mode_req: AtomicU32,
     /// `Tune` values (value + 1; 0 = none), by key.
     tune: [AtomicU32; crate::protocol::TUNE_KEYS as usize],
+    /// A scorecard session (ADR 0033): file messages stay with this link
+    /// (no app clipboard), for the file part.
+    scorecard: bool,
     /// Clipboard and files, both ways (M5c).
     clip: Arc<crate::clipboard::ClipLink>,
     /// The viewer's packet loss, parts per million (M4: sizes the FEC).
@@ -694,6 +697,7 @@ impl HostListener {
             rejected: AtomicU64::new(0),
             mode_req: AtomicU32::new(0),
             tune: Default::default(),
+            scorecard: viewer.caps & crate::protocol::CAP_SCORECARD != 0,
             clip: Arc::new(crate::clipboard::ClipLink::new(Some(frame_writer(
                 ch.writer.clone(),
             )))),
@@ -712,6 +716,9 @@ impl HostListener {
             hurried: AtomicU64::new(0),
             video_rate: AtomicU64::new(0),
         });
+        if shared.scorecard {
+            crate::scorecard::host_take_test_files(Arc::downgrade(&shared.clip));
+        }
         let mut threads = Vec::new();
         let tx = Arc::new(Mutex::new(VideoTx {
             udp: self.udp.try_clone()?,
@@ -846,6 +853,9 @@ impl HostListener {
                             if let Some(t) = sh.tune.get(key as usize) {
                                 t.store(value.saturating_add(1), Ordering::Relaxed);
                             }
+                            if sh.scorecard && key == crate::protocol::TUNE_FILE_TEST_MB {
+                                crate::scorecard::host_send_test_file(sh.clip.clone(), value);
+                            }
                         }
                         Message::Control(Control::VideoRate { bits_per_s }) => {
                             sh.video_rate
@@ -857,7 +867,7 @@ impl HostListener {
                         | Message::FileRequest(_)
                         | Message::FileRate(_) => {
                             let relay = lock(&sh.clip_relay);
-                            if let Some(to) = relay.as_ref() {
+                            if let Some(to) = relay.as_ref().filter(|_| !sh.scorecard) {
                                 let mut f = Vec::new();
                                 if crate::clipboard::encode_message(&m, &mut f) {
                                     to(&f);

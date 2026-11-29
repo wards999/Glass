@@ -37,6 +37,10 @@ pub const TUNE_REFINE_AFTER_MS: u8 = 2;
 pub const TUNE_REFINE_AFTER_INPUT_MS: u8 = 3;
 /// The frame-rate lever: lower when encoding takes this % of the gap.
 pub const TUNE_LOAD_PCT: u8 = 4;
+/// The scorecard's file part: send a test file of `value` MB through the
+/// clipboard's file path (not a setting; the host makes the file and
+/// offers it, as if it had been copied).
+pub const TUNE_FILE_TEST_MB: u8 = 5;
 /// Keys are below this.
 pub const TUNE_KEYS: u8 = 8;
 

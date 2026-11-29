@@ -134,3 +134,12 @@ sharpness PASS, 6 of 6 by 82 ms, 4 of them sharp in their first frame shown.
 
 Also: the encoder now waits on a GPU event query before NVENC reads its
 input (the copy into it must be finished; NVENC reads with its own engine).
+
+## Addendum (m5-test50): only typing holds the quality frame back
+m5-test49 against StarDesk, scrolling through photos with the wheel (242
+steps): a noticeable wait before each sharpened. The quality frame waited
+300 ms after any input (m5-test42, so typing doesn't stall behind it), and
+wheel steps and clicks counted. Now only keys do: a click or a wheel step
+asks for new content, so its picture sharpens 60 ms after it settles. Both
+hosts record when the viewer last pressed or let go of a key (core
+`HostSession::last_key_us`; the service's helper as it forwards keys).

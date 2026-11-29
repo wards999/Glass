@@ -1095,6 +1095,16 @@ pub unsafe extern "C" fn glass_scene_fill(
     }
 }
 
+/// When the viewer last pressed or let go of a key (µs; 0 never): typing
+/// holds a still picture's quality frame back, clicks and wheel steps don't.
+///
+/// # Safety
+/// `s` from `glass_host_accept`.
+#[no_mangle]
+pub unsafe extern "C" fn glass_session_last_key_us(s: *const HostSession) -> u64 {
+    (*s).last_key_us()
+}
+
 /// The viewer's trial value for `TUNE_*` `key` (a scorecard session), or -1.
 ///
 /// # Safety

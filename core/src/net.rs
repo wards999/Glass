@@ -383,6 +383,10 @@ struct HostShared {
     peer: AtomicU64,
     /// `InputApplier::applied_seq` for `FrameInfo::input_seq`.
     input_seq: AtomicU32,
+    /// When the viewer last pressed or let go of a key (µs, this clock; 0
+    /// none): typing holds a still picture's quality frame back, a click or
+    /// a wheel step doesn't (it asks for new content).
+    last_key_us: AtomicU64,
     input: Mutex<InputCounters>,
     rejected: AtomicU64,
     /// Pending `SetMode`: `1 << 16 | allow_444 << 8 | mode`, 0 = none.
@@ -693,6 +697,7 @@ impl HostListener {
             keyframe_requests: AtomicU32::new(0),
             peer: AtomicU64::new(0),
             input_seq: AtomicU32::new(0),
+            last_key_us: AtomicU64::new(0),
             input: Mutex::new(InputCounters::default()),
             rejected: AtomicU64::new(0),
             mode_req: AtomicU32::new(0),
@@ -914,7 +919,16 @@ impl HostListener {
         udp.set_read_timeout(Some(Duration::from_millis(100)))?;
         let client_ip = peer_tcp.ip();
         let sh = shared.clone();
-        let mut on_input = on_input;
+        let keys_at = shared.clone();
+        let mut sink = on_input;
+        let mut on_input: InputSink = Box::new(move |a| {
+            if matches!(a, InputAction::Key { .. }) {
+                keys_at
+                    .last_key_us
+                    .store(clock::now_us(), Ordering::Relaxed);
+            }
+            sink(a)
+        });
         let vtx = tx.clone();
         threads.push(std::thread::spawn(move || {
             let mut buf = [0u8; WIRE_MAX + 64];
@@ -1127,6 +1141,11 @@ impl HostSession {
     }
 
     /// Latest input packet applied (stamp it on the next captured frame).
+    /// When the viewer last pressed or let go of a key (µs; 0 never).
+    pub fn last_key_us(&self) -> u64 {
+        self.shared.last_key_us.load(Ordering::Relaxed)
+    }
+
     pub fn input_seq(&self) -> u32 {
         self.shared.input_seq.load(Ordering::Acquire)
     }

@@ -724,6 +724,8 @@ pub(crate) trait ViewerLink {
     /// The viewer's trial value for `TUNE_*` `key` (used in scorecard
     /// sessions only).
     fn tuned(&self, key: u8) -> Option<u32>;
+    /// When the viewer last pressed or let go of a key (µs; 0 never).
+    fn last_key_us(&self) -> u64;
     fn send_stream_change(&mut self, info: StreamInfo) -> std::io::Result<()>;
     fn input_seq(&self) -> u32;
     fn send_frame(&mut self, f: &OutFrame, data: &[u8]) -> std::io::Result<bool>;
@@ -763,6 +765,9 @@ impl ViewerLink for HostSession {
     }
     fn tuned(&self, key: u8) -> Option<u32> {
         HostSession::tuned(self, key)
+    }
+    fn last_key_us(&self) -> u64 {
+        HostSession::last_key_us(self)
     }
     fn send_stream_change(&mut self, info: StreamInfo) -> std::io::Result<()> {
         HostSession::send_stream_change(self, info)
@@ -1545,7 +1550,7 @@ fn run_session<V: ViewerLink>(
     // that a squeezed bitrate left out arrives once there's room (an image
     // opened on a weak link sharpens in a moment instead of staying blocky).
     let mut last_change_us = 0u64;
-    let (mut seen_input, mut last_input_us) = (0u32, 0u64);
+
     let mut refines_left = 0u32;
     let mut last_refine_us = 0u64;
     // What the changes since the last one cost: a clock ticking or a pointer
@@ -1865,11 +1870,12 @@ fn run_session<V: ViewerLink>(
             && enc.has_last()
         {
             let now = clock::now_us();
-            let seq = session.input_seq();
-            if seq != seen_input {
-                seen_input = seq;
-                last_input_us = now;
-            }
+            // Typing holds it back (each keystroke's frame mustn't wait
+            // behind a big one); a click or a wheel step doesn't: it asks
+            // for new content (m5-test49: scrolling through photos, each
+            // waited 300 ms after the last wheel step, against StarDesk's
+            // sharp at once).
+            let last_input_us = session.last_key_us();
             let after = tuned(session, TUNE_REFINE_AFTER_MS, REFINE_AFTER_US / 1000) * 1000;
             let after_input = tuned(
                 session,

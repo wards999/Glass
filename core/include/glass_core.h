@@ -1930,6 +1930,15 @@ void glass_scene_fill(const GLASS_Scene *s,
                       size_t stride);
 
 /**
+ * When the viewer last pressed or let go of a key (µs; 0 never): typing
+ * holds a still picture's quality frame back, clicks and wheel steps don't.
+ *
+ * # Safety
+ * `s` from `glass_host_accept`.
+ */
+uint64_t glass_session_last_key_us(const GLASS_HostSession *s);
+
+/**
  * The viewer's trial value for `TUNE_*` `key` (a scorecard session), or -1.
  *
  * # Safety

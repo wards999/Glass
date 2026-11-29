@@ -499,10 +499,6 @@ private final class Pipeline {
     /// current picture (under lock), and when the last went (idle timer).
     var refinesLeft = 0
     private var lastRefine: UInt64 = 0
-    /// The viewer's last input packet with events, and when it came (idle
-    /// timer): no quality frame within 300 ms of input (as the PC host).
-    private var seenInput: UInt32 = 0
-    private var lastInputUs: UInt64 = 0
     var forceKey = true // a new stream starts with an IDR
     var count = 0
     /// Capture runs here; encoding on the session queue. If the encoder is
@@ -587,18 +583,16 @@ private final class Pipeline {
                 // most every 0.5 s (as the PC host, ADR 0032; three passes at
                 // the normal budget never sharpened photos there).
                 let now = GlassClock.nowUs()
-                let seq = self.run.s.inputSeq
-                if seq != self.seenInput {
-                    self.seenInput = seq
-                    self.lastInputUs = now
-                }
+                // Typing holds it back; a click or a wheel step doesn't (it
+                // asks for new content: m5-test49, as the PC host).
+                let lastKey = self.run.s.lastKeyUs
                 // A scorecard session's trial values (SPEC section 0).
                 func tuned(_ key: Int32, _ d: Int) -> Int {
                     self.run.scorecard ? (self.run.s.tuned(key) ?? d) : d
                 }
                 let afterUs = UInt64(tuned(GLASS_TUNE_REFINE_AFTER_MS, 60) * 1000)
                 let afterInputUs = UInt64(tuned(GLASS_TUNE_REFINE_AFTER_INPUT_MS, 300) * 1000)
-                let quietInput = now &- self.lastInputUs >= afterInputUs
+                let quietInput = lastKey == 0 || now &- lastKey >= afterInputUs
                 let go: Bool = self.lock.withLock {
                     guard self.refinesLeft > 0, quietInput, now &- last >= afterUs, now &- self.lastRefine >= 500_000 else { return false }
                     self.refinesLeft -= 1

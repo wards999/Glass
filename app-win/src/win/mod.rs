@@ -349,6 +349,11 @@ impl Drop for FineTimer {
 /// correction; 100 ms for SPEC's 150 ms: the scorecard's changes whose first
 /// frame wasn't sharp took 219-243 ms at 200 ms)...
 const REFINE_AFTER_US: u64 = 100_000;
+/// ...and this long after the last input (keys, clicks, scrolls; a pointer
+/// move alone isn't): while someone types, each keystroke's frame mustn't
+/// wait behind a big one (m5-test40's scorecard: at 100 ms, input every
+/// 100 ms let quality frames in between; the Mac's p99 rose to 147-279 ms)...
+const REFINE_AFTER_INPUT_US: u64 = 300_000;
 /// ...after changes worth it (bytes of real changes since the last one)...
 const REFINE_MIN_CHANGE: usize = 100_000;
 /// ...one high-quality keyframe of the last picture (m5-test22: three
@@ -1489,6 +1494,7 @@ fn run_session<V: ViewerLink>(
     // that a squeezed bitrate left out arrives once there's room (an image
     // opened on a weak link sharpens in a moment instead of staying blocky).
     let mut last_change_us = 0u64;
+    let (mut seen_input, mut last_input_us) = (0u32, 0u64);
     let mut refines_left = 0u32;
     let mut last_refine_us = 0u64;
     // What the changes since the last one cost: a clock ticking or a pointer
@@ -1773,7 +1779,13 @@ fn run_session<V: ViewerLink>(
             && enc.has_last()
         {
             let now = clock::now_us();
+            let seq = session.input_seq();
+            if seq != seen_input {
+                seen_input = seq;
+                last_input_us = now;
+            }
             if now.saturating_sub(last_change_us) >= REFINE_AFTER_US
+                && now.saturating_sub(last_input_us) >= REFINE_AFTER_INPUT_US
                 && now.saturating_sub(last_refine_us) >= REFINE_EVERY_US
             {
                 refines_left -= 1;

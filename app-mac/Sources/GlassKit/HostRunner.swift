@@ -313,12 +313,12 @@ private final class HostSessionRun {
         _ = log.due(started)
         let viewer = q.sync { s.viewer }
         viewerHz = viewer.refresh_hz
-        // 4:2:0 to start with, whatever the viewer prefers; its colour toggle
-        // still asks for 4:4:4. The scorecard (m5-test37): the M4's 4:2:0
-        // encoder (low-latency) passed sharpness and delay, its 4:4:4 one
-        // was blurrier (40.8 dB at best, 46.9 dB for 4:2:0's first frame)
-        // and slower (18.5 ms a frame, 12.6 ms).
-        configure(mode: viewer.mode, allow444: false)
+        // 4:4:4 only if the viewer asks (both viewers start in 4:2:0 unless
+        // the user chose full colour). The scorecard (m5-test37): the M4's
+        // 4:2:0 encoder (low-latency) passed sharpness and delay, its 4:4:4
+        // one was blurrier (40.8 dB at best, 46.9 dB for 4:2:0's first
+        // frame) and slower (18.5 ms a frame, 12.6 ms).
+        configure(mode: viewer.mode, allow444: viewer.caps & UInt8(GLASS_CAP_PREFER_420) == 0)
         // The sound (M4b step 3): its own capture, kept across view changes.
         if !runner.options.testPattern, let out = q.sync(execute: { s.audioOut() }) {
             let a = HostAudio(out: out)
@@ -498,6 +498,10 @@ private final class Pipeline {
     /// current picture (under lock), and when the last went (idle timer).
     var refinesLeft = 0
     private var lastRefine: UInt64 = 0
+    /// The viewer's last input packet with events, and when it came (idle
+    /// timer): no quality frame within 300 ms of input (as the PC host).
+    private var seenInput: UInt32 = 0
+    private var lastInputUs: UInt64 = 0
     var forceKey = true // a new stream starts with an IDR
     var count = 0
     /// Capture runs here; encoding on the session queue. If the encoder is
@@ -576,8 +580,14 @@ private final class Pipeline {
                 // most every 0.5 s (as the PC host, ADR 0032; three passes at
                 // the normal budget never sharpened photos there).
                 let now = GlassClock.nowUs()
+                let seq = self.run.s.inputSeq
+                if seq != self.seenInput {
+                    self.seenInput = seq
+                    self.lastInputUs = now
+                }
+                let quietInput = now &- self.lastInputUs >= 300_000
                 let go: Bool = self.lock.withLock {
-                    guard self.refinesLeft > 0, now &- last >= 100_000, now &- self.lastRefine >= 500_000 else { return false }
+                    guard self.refinesLeft > 0, quietInput, now &- last >= 100_000, now &- self.lastRefine >= 500_000 else { return false }
                     self.refinesLeft -= 1
                     return true
                 }

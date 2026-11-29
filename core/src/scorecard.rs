@@ -45,6 +45,10 @@ pub const INPUT_EVERY_US: u64 = 100_000;
 pub const MARKER: u32 = 64;
 /// F24's HID usage: the delay part's key.
 pub const DELAY_KEY: u8 = 0x73;
+/// Barcode readings: the start time is the median of the latest `RECENT`;
+/// until `SETTLED` came, every decoded picture is looked at.
+const RECENT: usize = 60;
+const SETTLED: usize = 30;
 /// Motion and delay samples skip this much at the start of their part.
 const SETTLE_US: u64 = 500_000;
 
@@ -405,10 +409,15 @@ impl Scorecard {
     /// Whether to look at this decoded picture: the warm-up (its barcode)
     /// and the still cards.
     pub fn wants_picture(&self, capture_us: u64) -> bool {
-        matches!(
-            self.scene_time(capture_us).map(|t| phase_at(t, self.fps)),
-            None | Some(Phase::Still { .. })
-        )
+        // Until enough barcode readings agree, every picture: a start time
+        // from one early reading (the clock sync not settled yet) put the
+        // rest of the warm-up past it, and it was never read again
+        // (m5-test40, QUIETPC 4:2:0: every card at 10.8 dB).
+        self.starts.len() < SETTLED
+            || matches!(
+                self.scene_time(capture_us).map(|t| phase_at(t, self.fps)),
+                None | Some(Phase::Still { .. })
+            )
     }
 
     /// A decoded picture's luma (one `wants_picture` asked for).
@@ -416,15 +425,19 @@ impl Scorecard {
         if capture_us == 0 {
             return;
         }
-        let warming = self.scene_time(capture_us).is_none_or(|t| t < WARMUP_US);
-        if let Some(age) = Scene::read_barcode(y_plane, stride).filter(|_| warming) {
-            if self.starts.len() < 1024 {
-                self.starts
-                    .push(capture_us.saturating_sub(age as u64 * 1000));
-                let mut s = self.starts.clone();
-                s.sort_unstable();
-                self.t0 = Some(s[s.len() / 2]);
+        // The barcode is only in the warm-up, and the inverted row makes a
+        // false reading all but impossible: every reading counts, the latest
+        // ones most (the clock sync settles over the first moments).
+        if let Some(age) = Scene::read_barcode(y_plane, stride) {
+            if self.starts.len() == 1024 {
+                self.starts.remove(0);
             }
+            self.starts
+                .push(capture_us.saturating_sub(age as u64 * 1000));
+            let recent = &self.starts[self.starts.len().saturating_sub(RECENT)..];
+            let mut s = recent.to_vec();
+            s.sort_unstable();
+            self.t0 = Some(s[s.len() / 2]);
             return;
         }
         let Some(t) = self.scene_time(capture_us) else {
@@ -506,7 +519,7 @@ impl Scorecard {
             self.scene.width, self.scene.height, self.fps
         );
         if self.t0.is_none() {
-            out.push_str("  not run: no test scene came (the host may not support it)\n");
+            out.push_str("  not run: no test scene recognised (the host may be on another Glass build: both ends need the same one)\n");
             return out;
         }
         // Sharpness.

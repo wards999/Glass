@@ -308,6 +308,8 @@ struct Report {
     /// The scorecard, once it's done (ADR 0033).
     scorecard: Option<String>,
     decode_errors: u64,
+    /// Decoders started again after taking frames without a picture.
+    decoder_resets: u64,
     last_error: Option<String>,
     /// What was shown, in order ("fit to this PC 2560x1440 4:4:4 (NVDEC)").
     views: Vec<String>,
@@ -653,13 +655,14 @@ fn session_report(sh: &Shared, r: &Report, head: &ReportHead, reason: &str) -> S
     }
     let _ = writeln!(
         out,
-        "  received {} frames ({:.1} fps), presented {} ({:.1} fps), superseded {}, decode errors {}",
+        "  received {} frames ({:.1} fps), presented {} ({:.1} fps), superseded {}, decode errors {}, decoder restarts (stuck without pictures) {}",
         r.frames,
         r.frames as f64 / secs,
         r.presented,
         r.presented as f64 / secs,
         r.superseded,
-        r.decode_errors
+        r.decode_errors,
+        r.decoder_resets
     );
     for (name, m) in [("4:2:0", r.by_mode[0]), ("4:4:4", r.by_mode[1])] {
         if m.decoded > 0 {
@@ -1097,6 +1100,13 @@ fn render_loop(
     let mut dec = make(&info)?;
     r.views.push(view_line(&info, &dec));
     let mut errors_in_row = 0u32;
+    // Frames the decoder took without a picture since its last one: past
+    // `STUCK_FRAMES` it's started again and the host asked for a keyframe
+    // (m5-test50, the Mac in 4:4:4: the decoder stopped returning pictures
+    // after 6144 frames, no error, while frames kept coming and the screen
+    // stood still).
+    let mut no_picture = 0u32;
+    const STUCK_FRAMES: u32 = 60;
     let size = sh.size.load(Ordering::Relaxed);
     let mut pres = Presenter::new(device, hwnd, ((size >> 32) as u32, size as u32))?;
     let mut pending: VecDeque<Pending> = VecDeque::with_capacity(16);
@@ -1260,6 +1270,7 @@ fn render_loop(
                     match res {
                         Ok(Some(pic)) => {
                             errors_in_row = 0;
+                            no_picture = 0;
                             if let Some(s) = sc.as_mut().filter(|s| s.wants_picture(capture)) {
                                 if let Ok(w) = read_luma(device, &pic, &mut staging, &mut luma) {
                                     if w == s.scene.width {
@@ -1274,7 +1285,20 @@ fn render_loop(
                             r.by_mode[(info.chroma == CHROMA_444) as usize].decoded += 1;
                             newest = Some((pic, capture, meta.input_seq));
                         }
-                        Ok(None) => {}
+                        Ok(None) => {
+                            no_picture += 1;
+                            if no_picture >= STUCK_FRAMES {
+                                no_picture = 0;
+                                if let Ok(d) = make(&info) {
+                                    dec = d;
+                                    r.decoder_resets += 1;
+                                    r.last_error = Some(format!(
+                                        "the decoder took {STUCK_FRAMES} frames without a picture: started again"
+                                    ));
+                                    c.request_keyframe();
+                                }
+                            }
+                        }
                         Err(e) => {
                             r.decode_errors += 1;
                             r.last_error = Some(e.to_string());

@@ -143,3 +143,12 @@ wheel steps and clicks counted. Now only keys do: a click or a wheel step
 asks for new content, so its picture sharpens 60 ms after it settles. Both
 hosts record when the viewer last pressed or let go of a key (core
 `HostSession::last_key_us`; the service's helper as it forwards keys).
+
+## Addendum (m5-test51): a stuck decoder is started again
+Viewing the Mac in 4:4:4 (m5-test50), the picture stood still while the
+pointer still moved the Mac's: frames kept arriving (13,263 -> 13,636 in
+12 s) but the viewer's 4:4:4 decoder (FFmpeg's HEVC on NVDEC) had stopped
+returning pictures after exactly 6,144, with no error; a 12.3 s freeze.
+Cause not found. The viewer now starts its decoder again and asks for a
+keyframe when it takes 60 frames in a row without a picture (well under a
+second), whatever the decoder; the results count it ("decoder restarts").

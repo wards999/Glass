@@ -509,6 +509,16 @@ pub unsafe extern "C" fn glass_client_set_mode(c: *const Client, mode: u8, allow
     (*c).set_mode(mode, allow_444)
 }
 
+/// At most `hz` frames a second from the host (0: no cap; v19, the Rate
+/// menu).
+///
+/// # Safety
+/// `c` from `glass_client_connect`.
+#[no_mangle]
+pub unsafe extern "C" fn glass_client_set_frame_cap(c: *const Client, hz: u16) {
+    (*c).set_frame_cap(hz)
+}
+
 /// The connected host's paired name (NUL-terminated into `buf`).
 ///
 /// # Safety
@@ -1093,6 +1103,15 @@ pub unsafe extern "C" fn glass_scene_fill(
         let out = std::slice::from_raw_parts_mut(out, s.height as usize * stride);
         s.fill_video_y(off, m, bar, out, stride);
     }
+}
+
+/// The viewer's frame-rate cap (frames a second; 0 none).
+///
+/// # Safety
+/// `s` from `glass_host_accept`.
+#[no_mangle]
+pub unsafe extern "C" fn glass_session_frame_cap(s: *const HostSession) -> u32 {
+    (*s).frame_cap().unwrap_or(0)
 }
 
 /// When the viewer last pressed or let go of a key (µs; 0 never): typing

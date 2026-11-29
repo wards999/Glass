@@ -9,7 +9,7 @@
 /// announces new stream parameters mid-session (`StreamChange`).
 /// v4 = M6: mutual TLS 1.3, pinned certificates, PIN pairing, AES-GCM sealed
 /// datagrams. v3 = M3: input, cursor, `HostNotice`.
-pub const PROTOCOL_VERSION: u8 = 18;
+pub const PROTOCOL_VERSION: u8 = 19;
 
 /// Most "seen by" ids a `Hello` carries (no-loop rule).
 pub const MAX_SEEN_BY: usize = 8;
@@ -462,6 +462,12 @@ pub enum Control {
         key: u8,
         value: u32,
     },
+    /// Client -> host (v19): send at most `hz` frames a second (0: no cap,
+    /// the host's own choice). The viewer's Rate menu: its screen's
+    /// refresh, half or a third.
+    FrameCap {
+        hz: u16,
+    },
 }
 
 /// Largest encoded control message (including the 2-byte length).
@@ -492,6 +498,7 @@ impl Control {
             Control::ReceiverReport { .. } => 22,
             Control::VideoRate { .. } => 23,
             Control::Tune { .. } => 25,
+            Control::FrameCap { .. } => 26,
         }
     }
 
@@ -535,6 +542,7 @@ impl Control {
                 put(&[key]);
                 put(&value.to_be_bytes());
             }
+            Control::FrameCap { hz } => put(&hz.to_be_bytes()),
             Control::StreamChange { info } => {
                 put(&[info.codec, info.chroma, info.mode, 0]);
                 put(&info.width.to_be_bytes());
@@ -625,6 +633,7 @@ impl Control {
             22 => 8,
             23 => 4,
             25 => 5,
+            26 => 2,
             _ => return Err(ControlError::Malformed),
         };
         if b.len() != want {
@@ -684,6 +693,7 @@ impl Control {
                 key: b[0],
                 value: u32_at(1),
             },
+            26 => Control::FrameCap { hz: u16_at(0) },
             _ => Control::Bye,
         };
         Ok(msg)
@@ -1032,6 +1042,7 @@ mod tests {
                 key: TUNE_STILL_QP,
                 value: 16,
             },
+            Control::FrameCap { hz: 82 },
             Control::StreamChange {
                 info: StreamInfo {
                     codec: 1,

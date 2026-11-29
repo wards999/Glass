@@ -97,8 +97,64 @@ struct Req(&'static mut DNS_SERVICE_REGISTER_REQUEST);
 unsafe impl Send for Req {}
 static REGISTERED: std::sync::Mutex<Option<Req>> = std::sync::Mutex::new(None);
 
+/// What is advertised (name, port, fingerprint; the address goes with it).
+static KEPT: std::sync::Mutex<Option<(String, u16, String)>> = std::sync::Mutex::new(None);
+/// The address the current record carries.
+static KEPT_IP: std::sync::Mutex<Option<Ipv4Addr>> = std::sync::Mutex::new(None);
+
+/// `advertise`, then kept up: every 5 s, if this PC's LAN address changed
+/// or Windows reported the registration failed, it's made again (QUIETPC22,
+/// m5-test46: after its address went from .43 to .53 and the screens were
+/// switched about, the Mac no longer saw it at all).
+pub fn advertise_kept(name: &str, port: u16, fp_short: &str) -> Result<(), String> {
+    let ip = super::netif::lan_ipv4();
+    let first = KEPT.lock().unwrap_or_else(|e| e.into_inner()).is_none()
+        && !WATCHING.swap(true, Ordering::Relaxed);
+    *KEPT.lock().unwrap_or_else(|e| e.into_inner()) =
+        Some((name.to_string(), port, fp_short.to_string()));
+    *KEPT_IP.lock().unwrap_or_else(|e| e.into_inner()) = ip;
+    let r = advertise(name, port, ip, fp_short);
+    if first {
+        let _ = std::thread::Builder::new()
+            .name("glass-mdns-keep".into())
+            .spawn(|| loop {
+                std::thread::sleep(std::time::Duration::from_secs(5));
+                let kept = KEPT.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                let Some((name, port, fp)) = kept else {
+                    continue; // not sharing now
+                };
+                let ip = super::netif::lan_ipv4();
+                let same = *KEPT_IP.lock().unwrap_or_else(|e| e.into_inner()) == ip;
+                if same && registered() != Some(false) {
+                    continue;
+                }
+                unadvertise_record();
+                *KEPT_IP.lock().unwrap_or_else(|e| e.into_inner()) = ip;
+                let _ = advertise(&name, port, ip, &fp);
+            });
+    }
+    r
+}
+
+static WATCHING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// For the window: `Some(address)` if this PC is listed on the network,
+/// `None` if it isn't (failed, still pending, or not sharing).
+pub fn listed_at() -> Option<Option<Ipv4Addr>> {
+    KEPT.lock().unwrap_or_else(|e| e.into_inner()).as_ref()?;
+    match registered() {
+        Some(true) => Some(*KEPT_IP.lock().unwrap_or_else(|e| e.into_inner())),
+        _ => None,
+    }
+}
+
 /// Stops advertising (sharing stopped).
 pub fn unadvertise() {
+    *KEPT.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    unadvertise_record();
+}
+
+fn unadvertise_record() {
     if let Some(Req(req)) = REGISTERED.lock().unwrap_or_else(|e| e.into_inner()).take() {
         unsafe {
             let _ = windows::Win32::NetworkManagement::Dns::DnsServiceDeRegister(req, None);

@@ -181,6 +181,8 @@ public final class GlassHostSession {
     public var streaming: Bool { ptr.map { glass_session_streaming($0) } ?? false }
     public func takeKeyframeRequest() -> Bool { ptr.map { glass_session_take_keyframe_request($0) } ?? false }
     public var inputSeq: UInt32 { ptr.map { glass_session_input_seq($0) } ?? 0 }
+    /// The viewer's frame-rate cap (frames a second; 0 none).
+    public var frameCap: UInt32 { ptr.map { glass_session_frame_cap($0) } ?? 0 }
     /// When the viewer last pressed or let go of a key (µs; 0 never).
     public var lastKeyUs: UInt64 { ptr.map { glass_session_last_key_us($0) } ?? 0 }
     /// The viewer's trial value for `TUNE_*` `key` (scorecard sessions).

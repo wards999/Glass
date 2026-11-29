@@ -391,6 +391,8 @@ struct HostShared {
     rejected: AtomicU64,
     /// Pending `SetMode`: `1 << 16 | allow_444 << 8 | mode`, 0 = none.
     mode_req: AtomicU32,
+    /// The viewer's frame-rate cap (`FrameCap`): hz + 1, 0 = never sent.
+    frame_cap: AtomicU32,
     /// `Tune` values (value + 1; 0 = none), by key.
     tune: [AtomicU32; crate::protocol::TUNE_KEYS as usize],
     /// A scorecard session (ADR 0033): file messages stay with this link
@@ -702,6 +704,7 @@ impl HostListener {
             rejected: AtomicU64::new(0),
             mode_req: AtomicU32::new(0),
             tune: Default::default(),
+            frame_cap: AtomicU32::new(0),
             scorecard: viewer.caps & crate::protocol::CAP_SCORECARD != 0,
             clip: Arc::new(crate::clipboard::ClipLink::new(Some(frame_writer(
                 ch.writer.clone(),
@@ -853,6 +856,9 @@ impl HostListener {
                         Message::Control(Control::SetMode { mode, allow_444 }) => {
                             let v = 1 << 16 | (allow_444 as u32) << 8 | mode as u32;
                             sh.mode_req.store(v, Ordering::Relaxed);
+                        }
+                        Message::Control(Control::FrameCap { hz }) => {
+                            sh.frame_cap.store(hz as u32 + 1, Ordering::Relaxed);
                         }
                         Message::Control(Control::Tune { key, value }) => {
                             if let Some(t) = sh.tune.get(key as usize) {
@@ -1141,6 +1147,14 @@ impl HostSession {
     }
 
     /// Latest input packet applied (stamp it on the next captured frame).
+    /// The viewer's frame-rate cap (frames a second), if it set one.
+    pub fn frame_cap(&self) -> Option<u32> {
+        match self.shared.frame_cap.load(Ordering::Relaxed) {
+            0 | 1 => None,
+            v => Some(v - 1),
+        }
+    }
+
     /// When the viewer last pressed or let go of a key (µs; 0 never).
     pub fn last_key_us(&self) -> u64 {
         self.shared.last_key_us.load(Ordering::Relaxed)
@@ -2151,6 +2165,11 @@ impl Client {
     /// can't change; a PC host always shows its own screen).
     pub fn set_mode(&self, mode: u8, allow_444: bool) {
         let _ = send_control(&self.ctl, Control::SetMode { mode, allow_444 });
+    }
+
+    /// At most `hz` frames a second from the host (0: no cap).
+    pub fn set_frame_cap(&self, hz: u16) {
+        let _ = send_control(&self.ctl, Control::FrameCap { hz });
     }
 
     /// A trial value for the host (`TUNE_*`; scorecard sessions only).

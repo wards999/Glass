@@ -315,7 +315,7 @@
  * v4 = M6: mutual TLS 1.3, pinned certificates, PIN pairing, AES-GCM sealed
  * datagrams. v3 = M3: input, cursor, `HostNotice`.
  */
-#define GLASS_PROTOCOL_VERSION 18
+#define GLASS_PROTOCOL_VERSION 19
 
 /**
  * Most "seen by" ids a `Hello` carries (no-loop rule).
@@ -1655,6 +1655,15 @@ uint32_t glass_client_info_changes(const GLASS_Client *c);
 void glass_client_set_mode(const GLASS_Client *c, uint8_t mode, bool allow_444);
 
 /**
+ * At most `hz` frames a second from the host (0: no cap; v19, the Rate
+ * menu).
+ *
+ * # Safety
+ * `c` from `glass_client_connect`.
+ */
+void glass_client_set_frame_cap(const GLASS_Client *c, uint16_t hz);
+
+/**
  * The connected host's paired name (NUL-terminated into `buf`).
  *
  * # Safety
@@ -1928,6 +1937,14 @@ void glass_scene_fill(const GLASS_Scene *s,
                       bool marker,
                       uint8_t *out,
                       size_t stride);
+
+/**
+ * The viewer's frame-rate cap (frames a second; 0 none).
+ *
+ * # Safety
+ * `s` from `glass_host_accept`.
+ */
+uint32_t glass_session_frame_cap(const GLASS_HostSession *s);
 
 /**
  * When the viewer last pressed or let go of a key (µs; 0 never): typing

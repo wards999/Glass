@@ -618,7 +618,10 @@ private final class Pipeline {
         while true {
             let now = GlassClock.nowUs()
             let since = now &- lastSent
-            let wait = minGapUs > 0 && since < minGapUs ? minGapUs - since : 0
+            // The viewer's Rate menu (v19): at most that many a second.
+            let cap = UInt64(run.s.frameCap)
+            let gap = cap > 0 ? max(minGapUs, 950_000 / cap) : minGapUs
+            let wait = gap > 0 && since < gap ? gap - since : 0
             lock.lock()
             guard let (pb, ts) = pending else {
                 busy = false

@@ -37,6 +37,8 @@ struct FromBroker {
     tune: Mutex<[Option<u32>; glass_core::protocol::TUNE_KEYS as usize]>,
     /// When the viewer last pressed or let go of a key (µs; 0 never).
     last_key_us: std::sync::atomic::AtomicU64,
+    /// The viewer's frame-rate cap, hz + 1 (0 none).
+    frame_cap: AtomicU32,
     input_seq: AtomicU32,
     sink: Mutex<Option<InputSink>>,
 }
@@ -56,6 +58,7 @@ fn read_broker(mut rx: File, st: Arc<FromBroker>) {
             }
             Some(ToHelper::InputSeq(s)) => st.input_seq.store(s, Ordering::Relaxed),
             Some(ToHelper::Bitrate(b)) => st.video_rate.store(b as u64 + 1, Ordering::Relaxed),
+            Some(ToHelper::FrameCap(hz)) => st.frame_cap.store(hz as u32 + 1, Ordering::Relaxed),
             Some(ToHelper::Tune { key, value }) => {
                 if let Some(t) = lock(&st.tune).get_mut(key as usize) {
                     *t = Some(value);
@@ -122,6 +125,12 @@ impl ViewerLink for PipeViewer {
     }
     fn last_key_us(&self) -> u64 {
         self.st.last_key_us.load(Ordering::Relaxed)
+    }
+    fn frame_cap(&self) -> Option<u32> {
+        match self.st.frame_cap.load(Ordering::Relaxed) {
+            0 | 1 => None,
+            v => Some(v - 1),
+        }
     }
     fn send_stream_change(&mut self, info: StreamInfo) -> std::io::Result<()> {
         self.send(ToBroker::StreamChange(info))

@@ -1502,7 +1502,16 @@ impl GlassApp {
                     } else if svc_on {
                         "Open at all times, even when locked".to_string()
                     } else if on {
-                        "Open to your paired devices".to_string()
+                        // Whether the other devices can find this PC by name.
+                        match super::mdns::listed_at() {
+                            Some(Some(ip)) => format!(
+                                "Open to your paired devices \u{00B7} visible on the network at {ip}"
+                            ),
+                            Some(None) => {
+                                "Open to your paired devices \u{00B7} visible on the network".to_string()
+                            }
+                            None => "Open to your paired devices \u{00B7} not listed on the network yet (type this PC's address on the other device)".to_string(),
+                        }
                     } else {
                         "Closed \u{00B7} nobody can connect".to_string()
                     };

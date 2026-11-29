@@ -260,6 +260,11 @@ public final class GlassClient {
         with(()) { glass_client_set_mode($0, mode, allow444) }
     }
 
+    /// At most `hz` frames a second from the host (0: no cap; the Rate menu).
+    public func setFrameCap(_ hz: UInt16) {
+        with(()) { glass_client_set_frame_cap($0, hz) }
+    }
+
     public func requestKeyframe() {
         with(()) { glass_client_request_keyframe($0) }
     }

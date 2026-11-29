@@ -9,6 +9,8 @@ final class ControlBar: NSVisualEffectView {
         case view(UInt8), colour(Bool), fullScreen, stats, pcKeys, testLink, disconnect
         /// HID keys to press in order and release in reverse (the Keys menu).
         case keys([UInt8])
+        /// The Rate menu (v19): at most this many frames a second, 0 none.
+        case rate(UInt16)
     }
 
     var onCommand: (Command) -> Void = { _ in }
@@ -22,6 +24,11 @@ final class ControlBar: NSVisualEffectView {
     /// a click (as on the Windows viewer, ADR 0029).
     private let keysMenu = NSPopUpButton(frame: .zero, pullsDown: true)
     private var keySets: [[UInt8]] = []
+    /// The Rate menu: this screen's refresh, half or a third (even
+    /// fractions: each frame on screen for whole refreshes).
+    private let rateMenu = NSPopUpButton(frame: .zero, pullsDown: true)
+    private var rates: [UInt16] = []
+    private static let rateTag = 200
     private static let shortcutTag = 100
     /// The weak-link test mode (M5), orange while on.
     private let testLink = NSButton()
@@ -105,6 +112,21 @@ final class ControlBar: NSVisualEffectView {
             ? "Shortcuts this Mac keeps for itself, sent to the other Mac."
             : "Windows shortcuts sent to the PC on a click. (Ctrl+Alt+Del comes later: it needs the Glass service on the PC.)"
 
+        let hz = max(UInt16(NSScreen.main?.maximumFramesPerSecond ?? 60), 30)
+        rateMenu.bezelStyle = .rounded
+        rateMenu.addItem(withTitle: "Rate")
+        for d: UInt16 in [1, 2, 3] {
+            let r = hz / d
+            guard r >= 20, !rates.contains(r) else { continue }
+            rateMenu.addItem(withTitle: d == 1 ? "\(r) Hz (this screen)" : "\(r) Hz (1/\(d) of it)")
+            rateMenu.lastItem?.tag = Self.rateTag + rates.count
+            rateMenu.lastItem?.state = d == 1 ? .on : .off
+            rates.append(d == 1 ? 0 : r)
+        }
+        rateMenu.target = self
+        rateMenu.action = #selector(rateChosen)
+        rateMenu.toolTip = "How many frames a second the host sends at most: this screen's refresh, or half or a third of it (less load and bandwidth, still even)."
+
         button(stats, "Stats", #selector(statsTapped), toggle: true)
         button(testLink, "Weak Wi-Fi test", #selector(testLinkTapped), toggle: true)
         testLink.toolTip = "Test mode: what arrives goes through a pretend 15 Mbps link, to try rate control. Logged in the results."
@@ -117,10 +139,10 @@ final class ControlBar: NSVisualEffectView {
         status.lineBreakMode = .byTruncatingTail
         status.setContentCompressionResistancePriority(.init(1), for: .horizontal)
 
-        for c in [views, colour, full, keysMenu, stats, testLink, pin, disconnect] as [NSControl] { c.refusesFirstResponder = true }
+        for c in [views, colour, full, keysMenu, rateMenu, stats, testLink, pin, disconnect] as [NSControl] { c.refusesFirstResponder = true }
         // Only one view to pick (a PC host shares its own screen): no switch.
         views.isHidden = modes.count < 2
-        let buttons = NSStackView(views: [views, colour, full, keysMenu, stats, testLink, pin, disconnect])
+        let buttons = NSStackView(views: [views, colour, full, keysMenu, rateMenu, stats, testLink, pin, disconnect])
         buttons.orientation = .horizontal
         buttons.spacing = 8
         // The status on its own line under the buttons: the bar had grown
@@ -174,6 +196,15 @@ final class ControlBar: NSVisualEffectView {
         guard let tag = keysMenu.selectedItem?.tag else { return }
         let i = tag - Self.shortcutTag
         if i >= 0, i < keySets.count { onCommand(.keys(keySets[i])) }
+    }
+    @objc private func rateChosen() {
+        guard let tag = rateMenu.selectedItem?.tag else { return }
+        let i = tag - Self.rateTag
+        guard i >= 0, i < rates.count else { return }
+        for item in rateMenu.itemArray where item.tag >= Self.rateTag {
+            item.state = item.tag == tag ? .on : .off
+        }
+        onCommand(.rate(rates[i]))
     }
     @objc private func pinTapped() { pinned.toggle() }
     @objc private func disconnectTapped() { onCommand(.disconnect) }

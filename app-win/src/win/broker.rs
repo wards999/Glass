@@ -220,7 +220,8 @@ pub fn run(
             Some(std::net::IpAddr::V4(v4)) => Some(v4),
             _ => None,
         };
-        if let Err(e) = mdns::advertise(&device.name, port, v4, &id) {
+        let _ = v4; // the record's address comes from `netif`, kept up to date
+        if let Err(e) = mdns::advertise_kept(&device.name, port, &id) {
             say(&format!("(Not listed on the network: {e}.)"));
         }
     }
@@ -324,6 +325,7 @@ pub fn run(
         let mut hop = StatRing::new();
         let mut seq = 0u32;
         let mut tuned_sent = [None; glass_core::protocol::TUNE_KEYS as usize];
+        let mut cap_sent: Option<u32> = None;
         let mut helper_report = String::new();
         let mut gap_since: Option<u64> = None;
         let mut gaps = StatRing::new();
@@ -408,6 +410,12 @@ pub fn run(
             }
             if let Some(b) = session.take_video_rate() {
                 send(&screen_out, &ToHelper::Bitrate(b));
+            }
+            // The viewer's frame-rate cap, as it changes.
+            let cap = session.frame_cap();
+            if cap != cap_sent {
+                cap_sent = cap;
+                send(&screen_out, &ToHelper::FrameCap(cap.unwrap_or(0) as u16));
             }
             // A scorecard session's trial values, as they come.
             for key in 1..glass_core::protocol::TUNE_KEYS {

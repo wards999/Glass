@@ -636,6 +636,8 @@ final class LiveViewer: NSObject, NSWindowDelegate {
             wantFullColour = full
             UserDefaults.standard.set(full, forKey: "fullColour")
             client.setMode(client.info.mode, allow444: full)
+        case .rate(let hz):
+            client.setFrameCap(hz)
         case .fullScreen:
             window.toggleFullScreen(nil)
         case .stats:
@@ -863,7 +865,7 @@ final class LiveViewer: NSObject, NSWindowDelegate {
                 ? String(format: "input → screen    p50 %.1f  p99 %.1f ms", Double(inp.p50_us) / 1e3, Double(inp.p99_us) / 1e3)
                 : "input → screen    (move or type to measure)"
             var lines = [
-                "Glass  \(client.hostName) \(client.host)  \(streamDesc)  [\(pcStyleModifiers ? "⌘→Win ⌃→Ctrl" : "⌘→Ctrl ⌃→Win")]",
+                "Glass  \(client.hostName) \(client.host)  \(streamDesc)  up to \(shownInfo.fps) Hz  [\(pcStyleModifiers ? "⌘→Win ⌃→Ctrl" : "⌘→Ctrl ⌃→Win")]",
                 String(format: "shown %.0f fps  received %.0f fps  %.1f Mbps  on time %ld%%", Double(r.presented) / secs, Double(r.frames) / secs, Double(r.bytes) * 8 / secs / 1e6, r.onTime * 100 / max(r.onTime + r.later, 1)),
                 totalLine,
                 inputLine,

@@ -726,6 +726,8 @@ pub(crate) trait ViewerLink {
     fn tuned(&self, key: u8) -> Option<u32>;
     /// When the viewer last pressed or let go of a key (µs; 0 never).
     fn last_key_us(&self) -> u64;
+    /// The viewer's frame-rate cap (frames a second), if it set one.
+    fn frame_cap(&self) -> Option<u32>;
     fn send_stream_change(&mut self, info: StreamInfo) -> std::io::Result<()>;
     fn input_seq(&self) -> u32;
     fn send_frame(&mut self, f: &OutFrame, data: &[u8]) -> std::io::Result<bool>;
@@ -768,6 +770,9 @@ impl ViewerLink for HostSession {
     }
     fn last_key_us(&self) -> u64 {
         HostSession::last_key_us(self)
+    }
+    fn frame_cap(&self) -> Option<u32> {
+        HostSession::frame_cap(self)
     }
     fn send_stream_change(&mut self, info: StreamInfo) -> std::io::Result<()> {
         HostSession::send_stream_change(self, info)
@@ -961,7 +966,8 @@ pub fn host_with(args: &[String], ui: HostUi) -> Res<()> {
             Some(std::net::IpAddr::V4(v4)) => Some(v4),
             _ => None,
         };
-        if let Err(e) = mdns::advertise(&device.name, listener.port(), v4, &id) {
+        let _ = v4; // the record's address comes from `netif`, kept up to date
+        if let Err(e) = mdns::advertise_kept(&device.name, listener.port(), &id) {
             say!("(Not listed on the network: {e}. Type the address on the Mac instead.)");
         }
     }
@@ -1663,6 +1669,10 @@ fn run_session<V: ViewerLink>(
                 }
             }
             let want_hz = want_hz.min(load_steps[load_level]);
+            // The viewer's Rate menu (v19).
+            let want_hz = session
+                .frame_cap()
+                .map_or(want_hz, |c| want_hz.min(c.max(1)));
             if want_hz != send_hz {
                 send_hz = want_hz;
                 min_gap = 900_000 / send_hz.max(1) as u64;

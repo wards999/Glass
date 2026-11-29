@@ -257,6 +257,9 @@ struct Shared {
     keys_sent: AtomicU32,
     /// Scoring the host's test scene (ADR 0033).
     scorecard: bool,
+    /// This screen's refresh (Hz), and the Rate menu's cap (0: none).
+    screen_hz: u32,
+    frame_cap: AtomicU32,
     /// Capture → screen p50 (µs, 0 = not yet), for keeping the sound with
     /// the picture (render thread → UI thread).
     picture_us: AtomicU32,
@@ -531,6 +534,8 @@ pub fn run(client: Client, prep: Prepared, opts: Options, banner: &str) -> Res<(
         clipboard: opts.clipboard,
         hook: opts.hook_shortcuts,
         scorecard: opts.scorecard,
+        screen_hz: hello.refresh_hz as u32,
+        frame_cap: AtomicU32::new(0),
         rule: opts.rule.unwrap_or(if client_os == HOST_OS_MAC {
             PcModifierRule::PcStyle
         } else {
@@ -956,9 +961,10 @@ fn overlay_text(
         lines.push("\u{26A0} The host isn't taking input right now (see the host).".to_string());
     }
     lines.push(format!(
-        "Glass  {}  {}",
+        "Glass  {}  {}  up to {} Hz",
         c.peer().name,
-        view_line(info, dec)
+        view_line(info, dec),
+        info.fps
     ));
     lines.push(format!(
         "shown {:.0} fps  received {:.0} fps  {:.1} Mbps",
@@ -1744,6 +1750,66 @@ impl Ui {
     /// A click on the bar.
     /// The bar's Keys menu: the shortcuts Windows keeps for itself, sent to
     /// the host on a click (no keyboard hook needed).
+    /// The Rate menu (v19): this screen's refresh, half or a third: even
+    /// fractions, so each frame is on screen for whole refreshes (a rate in
+    /// between would judder on a fixed-refresh screen).
+    fn rate_menu(&mut self) {
+        let hz = self.sh.screen_hz.max(30);
+        let mut rates: Vec<u32> = vec![hz];
+        for d in [2, 3] {
+            let r = hz / d;
+            if r >= 20 && !rates.contains(&r) {
+                rates.push(r);
+            }
+        }
+        let now = self.sh.frame_cap.load(Ordering::Relaxed);
+        let chosen = unsafe {
+            let Ok(menu) = CreatePopupMenu() else { return };
+            for (i, &r) in rates.iter().enumerate() {
+                let label = if i == 0 {
+                    format!("{r} Hz (this screen)")
+                } else {
+                    format!("{r} Hz (1/{} of it)", hz / r)
+                };
+                let on = if i == 0 { now == 0 } else { now == r };
+                let w: Vec<u16> = label.encode_utf16().chain(Some(0)).collect();
+                let flags = if on {
+                    MF_STRING | MF_CHECKED
+                } else {
+                    MF_STRING
+                };
+                let _ = AppendMenuW(menu, flags, i + 1, PCWSTR(w.as_ptr()));
+            }
+            let mut p = POINT::default();
+            let _ = GetCursorPos(&mut p);
+            let _ = SetForegroundWindow(self.hwnd);
+            let r = TrackPopupMenu(
+                menu,
+                TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
+                p.x,
+                p.y,
+                None,
+                self.hwnd,
+                None,
+            );
+            let _ = DestroyMenu(menu);
+            r.0 as usize
+        };
+        if let Some(i) = chosen.checked_sub(1).filter(|&i| i < rates.len()) {
+            let cap = if i == 0 { 0 } else { rates[i] };
+            self.sh.frame_cap.store(cap, Ordering::Relaxed);
+            self.sh.client.set_frame_cap(cap as u16);
+            println!(
+                "Rate: {}",
+                if cap == 0 {
+                    format!("{hz} Hz (this screen)")
+                } else {
+                    format!("{cap} Hz")
+                }
+            );
+        }
+    }
+
     fn keys_menu(&mut self) {
         // HID usages: Ctrl, Shift, Alt, GUI (Win / Cmd), and keys.
         const CTRL: u8 = 0xE0;
@@ -1863,6 +1929,7 @@ impl Ui {
                 self.tick_stats();
             }
             bar::ID_KEYS => self.keys_menu(),
+            bar::ID_RATE => self.rate_menu(),
             bar::ID_PIN => {
                 if let Some(b) = &mut self.bar {
                     b.pinned = !b.pinned;

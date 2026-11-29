@@ -45,6 +45,8 @@ pub enum ToHelper {
         key: u8,
         value: u32,
     },
+    /// The viewer's frame-rate cap (0: none).
+    FrameCap(u16),
 }
 
 /// Helper → broker. Borrowed from the read buffer.
@@ -84,6 +86,7 @@ const INPUT_SEQ: u8 = 5;
 const STOP: u8 = 6;
 const BITRATE: u8 = 8;
 const TUNE: u8 = 9;
+const FRAME_CAP: u8 = 10;
 /// Broker → clipboard helper: a clipboard control message from the viewer.
 pub const CLIP_TO_HELPER: u8 = 7;
 
@@ -193,6 +196,10 @@ impl ToHelper {
                 out.push(*key);
                 out.extend_from_slice(&value.to_le_bytes());
             }
+            ToHelper::FrameCap(hz) => {
+                begin(out, FRAME_CAP);
+                out.extend_from_slice(&hz.to_le_bytes());
+            }
         }
         finish(out);
     }
@@ -243,6 +250,7 @@ impl ToHelper {
                 key: b.u8()?,
                 value: b.u32()?,
             },
+            FRAME_CAP => ToHelper::FrameCap(b.u16()?),
             _ => return None,
         })
     }
@@ -408,6 +416,7 @@ mod tests {
             },
             ToHelper::Keyframe,
             ToHelper::Tune { key: 1, value: 16 },
+            ToHelper::FrameCap(82),
             ToHelper::SetMode {
                 mode: 2,
                 allow_444: true,

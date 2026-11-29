@@ -88,3 +88,16 @@ Mac refresh. The host now offers view modes (`HOST_CAP_VIEW_MODES`) when the
 virtual display is installed; switching makes the virtual display again at
 the new size within the session (the PC's monitor comes on for a moment),
 keeping the colour.
+
+## Addendum (m5-test46): no view switching mid-session yet
+m5-test45, the Mac viewing QUIETPC22: each view or colour choice from the
+Mac's menu ended a run and made the virtual display again at the new size.
+The Glass app there, not an administrator, can't restart the driver for a
+size it doesn't have yet, so most rebuilds failed; the rapid switching left
+the virtual display on after the session; and a colour change carries the
+view number, so with the two sides disagreeing about the view it was taken
+for a view change too. Neither choice changed anything. Until the virtual
+display can change size in place, the view is the one asked for when
+connecting (the Mac: Settings, "When viewing, start in"; "Host's own
+screen" for games), the PC host doesn't offer view switching, and colour
+changes work as before.

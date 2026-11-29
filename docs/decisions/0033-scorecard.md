@@ -95,3 +95,17 @@ The viewer records each frame's host encode and network time per part:
 - sharpness: LIMIT only if, on every late change, encoding and sending the
   sharp frame alone took over 150 ms (the wait before it is Glass's);
 - file transfer: PASS or FAIL (the link's capacity isn't measured yet).
+
+## m5-test46: the last tuning round
+From m5-test45's runs (QUIETPC five times, the Mac once): file data starts
+at 20 MB/s and grows 30 % a tick (was 7.5 MB/s and 15 %: most of a 100 MB
+copy went on the ramp); frames held by the frame-rate cap count as changes
+for the quality frame (they didn't, so a held change could miss it); the
+quality frame comes 60 ms after a change (the new per-change timeline showed
+them made at +101-118 ms and shown at 128-189 ms at 100); at a lowered rate,
+frames go on a grid of exact slots (both hosts; the Mac now has the
+encoder's lever too). Loopback after: sharpness PASS (worst 139 ms), delay
+PASS, file transfer PASS (34 / 53 MB/s); smoothness at the full 165 fps
+still FAIL (80 per 1000 late with 3 ms encodes: Glass's pacing at full
+rate). After this round's three runs per host, each line is frozen: PASS,
+LIMIT (recorded), or FAIL (a known gap, reopened only if it shows in use).

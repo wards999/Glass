@@ -346,9 +346,9 @@ impl Drop for FineTimer {
 /// each across QUIETPC's eero mesh hop; input -> screen went from ~35 to
 /// 49 ms p50; 400 ms in m5-test27 felt slow to sharpen; 300 ms in
 /// m5-test29 sharpened in ~0.5 s; 200 ms once the quality frame was a
-/// correction; 100 ms for SPEC's 150 ms: the scorecard's changes whose first
-/// frame wasn't sharp took 219-243 ms at 200 ms)...
-const REFINE_AFTER_US: u64 = 100_000;
+/// correction; 100 ms for SPEC's 150 ms, then 60: the scorecard's timeline
+/// showed sharp frames made at +101-118 ms, shown at 128-189 ms)...
+const REFINE_AFTER_US: u64 = 60_000;
 /// ...and this long after the last input (keys, clicks, scrolls; a pointer
 /// move alone isn't): while someone types, each keystroke's frame mustn't
 /// wait behind a big one (m5-test40's scorecard: at 100 ms, input every
@@ -888,14 +888,9 @@ pub fn host_with(args: &[String], ui: HostUi) -> Res<()> {
         events: event,
         host_os: glass_core::protocol::HOST_OS_WINDOWS,
         // 4:4:4 switchable mid-session; view modes need a virtual display (M7).
-        // View modes need the virtual display (each is one at another size).
-        host_caps: glass_core::protocol::HOST_CAP_444
-            | glass_core::protocol::HOST_CAP_SCORECARD
-            | if vdisplay::installed() {
-                glass_core::protocol::HOST_CAP_VIEW_MODES
-            } else {
-                0
-            },
+        // No view switching mid-session (see `media_session`): the view is
+        // the one the viewer asks for when it connects.
+        host_caps: glass_core::protocol::HOST_CAP_444 | glass_core::protocol::HOST_CAP_SCORECARD,
     };
     let mut listener = if a.local {
         HostListener::bind_on(std::net::Ipv4Addr::LOCALHOST, a.port, device.clone(), opts)?
@@ -1242,6 +1237,10 @@ pub(crate) fn media_session<V: ViewerLink>(
                 }
             }
         }
+        // What's actually captured (a frame of another size is skipped).
+        if !scorecard {
+            (w, h) = cap.size();
+        }
         let session_result = run_session(
             gpu,
             cap,
@@ -1255,7 +1254,12 @@ pub(crate) fn media_session<V: ViewerLink>(
                 } else {
                     glass_core::protocol::MODE_HOST_SCREEN
                 },
-                switchable: modes,
+                // Not mid-session (m5-test45: rebuilding the virtual
+                // display at each view change failed and left it on, and a
+                // colour change carrying another view number was taken for
+                // one, so neither changed): the view is the one asked for
+                // when connecting. LATER: change its size in place.
+                switchable: false,
                 chroma444: chroma_pref,
             },
             switched.is_some() || virt.is_some() || scorecard,
@@ -1483,6 +1487,21 @@ fn run_session<V: ViewerLink>(
     };
     let mut send_hz = full_hz;
     let mut min_gap = 900_000 / send_hz.max(1) as u64;
+    // The slot grid: frames go at the previous slot + one gap, not "90 % of
+    // a gap after the last one went", so the spacing doesn't wobble with
+    // capture and loop timing (m5-test45: interval sd 3 ms at an even
+    // 55 fps). A frame later than a whole slot starts the grid again.
+    // Only at a lowered rate (frames several refreshes apart): at the full
+    // rate it fought the capture's own timing (loopback: 61 late per 1000
+    // against 24-44).
+    let slot = |last: u64, now: u64, hz: u32| -> u64 {
+        let gap = 1_000_000 / hz.max(1) as u64;
+        if hz < low_hz && last > 0 && now.saturating_sub(last) < gap * 2 {
+            (last + gap).max(now.saturating_sub(gap / 2))
+        } else {
+            now
+        }
+    };
     // The encoder's own lever: when a frame takes longer to encode than 80 %
     // of the gap between frames, the next step down (the viewer's refresh,
     // then half, a third); each is a whole number of the viewer's refreshes,
@@ -1776,7 +1795,7 @@ fn run_session<V: ViewerLink>(
                 continue;
             }
             held = None;
-            last_sent = arrival;
+            last_sent = slot(last_sent, arrival, send_hz);
             let idr = std::mem::take(&mut pending_idr);
             let input_seq = session.input_seq();
             enc.encode(&frame.texture, arrival as i64, idr, |data, key, _| {
@@ -1846,13 +1865,24 @@ fn run_session<V: ViewerLink>(
         if held.is_some() && clock::now_us().saturating_sub(last_sent) >= min_gap {
             held = None;
             let now = clock::now_us();
-            last_sent = now;
+            last_sent = slot(last_sent, now, send_hz);
             run.capped = run.capped.saturating_sub(1); // it went after all
             let idr = std::mem::take(&mut pending_idr);
             let input_seq = session.input_seq();
             enc.encode_last(now as i64, idr, |data, key, _| {
+                // A held frame is a real change too (it wasn't counted, so a
+                // change the frame-rate cap held back never earned a quality
+                // frame: m5-test45, QUIETPC at 55 fps, one change a run at
+                // ~450 ms).
+                if !key {
+                    changed_bytes += data.len();
+                }
                 run.on_packet(session, now, input_seq, data, key)
             })?;
+            // A held frame is a change: the wait before the quality frame
+            // starts from when it went.
+            last_change_us = now;
+            refines_left = REFINE_PASSES;
         }
         if !got && pending_idr && session.streaming() && enc.has_last() {
             // Idle screen: resend the last frame as an IDR so the viewer recovers.

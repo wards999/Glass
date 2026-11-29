@@ -475,6 +475,8 @@ struct Card {
     /// The frame that made it sharp: its encode + network time (the part
     /// the hardware sets; the wait before it is Glass's choice).
     sharp_hw_us: Option<u64>,
+    /// When the host made that frame, after the change (its wait).
+    sharp_made_us: Option<u64>,
 }
 
 /// PASS, FAIL, or LIMIT: missed because a piece of hardware is at its
@@ -651,6 +653,7 @@ impl Scorecard {
                 if c.sharp_after_us.is_none() && c.change_us > 0 && db >= SHARP_DB {
                     c.sharp_after_us = Some(shown_us.saturating_sub(c.change_us));
                     c.sharp_hw_us = hw;
+                    c.sharp_made_us = Some(capture_us.saturating_sub(c.change_us));
                 }
             }
             Phase::Motion { .. } if t >= MOTION_START_US + SETTLE_US => {
@@ -821,6 +824,34 @@ impl Scorecard {
             SHARP_TARGET_US / 1000,
             verdict(pass, limit)
         ));
+        // Each change's timeline, so a slow one explains itself.
+        let ms = |v: Option<u64>| v.map_or("-".into(), |u| format!("{:.0}", u as f64 / 1e3));
+        let timeline: Vec<String> = self.cards[1..]
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| c.change_us > 0)
+            .map(|(i, c)| {
+                if c.sharp_made_us == Some(0) {
+                    format!("{}: sharp at once ({:.1} dB), shown {} ms", i + 1, c.first_db, ms(c.sharp_after_us))
+                } else {
+                    format!(
+                        "{}: first {:.1} dB, sharp frame made +{} ms, encode+network {} ms, shown {} ms",
+                        i + 1,
+                        c.first_db,
+                        ms(c.sharp_made_us),
+                        ms(c.sharp_hw_us),
+                        ms(c.sharp_after_us)
+                    )
+                }
+            })
+            .collect();
+        if !timeline.is_empty() {
+            out.push_str(&format!(
+                "    changes: {}
+",
+                timeline.join(" | ")
+            ));
+        }
         // Smoothness: judged at the steady rate reached (the typical gap in
         // whole refreshes), which the line states: a host that sends every
         // other refresh on purpose (its encoder's lever) is even, not

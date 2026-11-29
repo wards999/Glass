@@ -89,11 +89,13 @@
 #define GLASS_FILES_MAX_ENTRIES 10000
 
 /**
- * File data's starting speed (bytes/s, about 60 Mbps). The viewer then
+ * File data's starting speed (bytes/s, about 160 Mbps). The viewer then
  * steers it (`RateControl`): faster while its picture stays perfect, half
- * as fast the moment it doesn't.
+ * as fast the moment it doesn't. Was 7.5 MB/s growing 15% a tick, nearly
+ * 4 s to full speed: a 100 MB copy spent most of its time getting there
+ * (m5-test45's scorecard: 14-26 MB/s down).
  */
-#define GLASS_FILE_RATE 7500000
+#define GLASS_FILE_RATE 20000000
 
 /**
  * File data never goes slower or faster than this (bytes/s; 8 to 480 Mbps).

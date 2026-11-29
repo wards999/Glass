@@ -145,6 +145,8 @@ private final class Totals {
     var hardware = true, lowLatency = false
     /// The frame-rate cap: the viewer's refresh, at most this display's.
     var sendHz = 0
+    /// Times the encoder's lever went to every other refresh.
+    var leverLowered = 0
     /// Rate control (M5): the bitrate now, the lowest set, changes.
     var rateNow = 0, rateLow = 0, rateChanges = 0
 }
@@ -456,7 +458,7 @@ private final class HostSessionRun {
         out.append(t.send.line("send (packetise)"))
         out.append(t.interval.line("capture interval"))
         out.append("  stale frames skipped (encoder busy or the frame-rate cap, newest frame wins): \(t.stale)")
-        if t.sendHz > 0 { out.append("  frame rate (M5): at most \(t.sendHz) fps, twice the viewer's screen") }
+        if t.sendHz > 0 { out.append("  frame rate (M5): at most \(t.sendHz) fps, twice the viewer's screen | every other refresh for the encoder's load \(t.leverLowered) times") }
         let ours = runner.options.mbps * 1_000_000
         let limited = t.rateChanges > 0 && t.rateNow != ours
         out.append(String(format: "  rate control (M5): bitrate %@ | %ld changes%@",
@@ -520,6 +522,16 @@ private final class Pipeline {
     let minGapUs: UInt64
     let sendHz: Int
     private var lastSent: UInt64 = 0
+    /// The viewer's refresh interval (µs; 0 unknown), and the encoder's
+    /// lever (as the PC host's): when encoding typically takes over 80 % of
+    /// it for 0.3 s, frames go every other refresh, on a grid (m5-test45:
+    /// 10 ms a frame against 6.1 ms at 165 Hz, 82 fps with uneven gaps).
+    let viewerGapUs: UInt64
+    private var encodeAvgUs: Double = 0
+    private var everyOther = false
+    private var overSince: UInt64 = 0
+    private var leverChanged: UInt64 = 0
+    var leverLowered = 0
 
     init(run: HostSessionRun, display: HostDisplay, chroma444: Bool) throws {
         self.run = run
@@ -542,6 +554,7 @@ private final class Pipeline {
         // two clocks drift, m5-test1..3), at most this display's.
         sendHz = viewerHz > 0 ? min(viewerHz * 2, display.fps) : display.fps
         minGapUs = sendHz > 0 && sendHz < display.fps ? UInt64(900_000 / sendHz) : 0
+        viewerGapUs = viewerHz > 0 ? UInt64(1_000_000 / viewerHz) : 0
         run.totals.sendHz = sendHz
         run.totals.hardware = encoder.usingHardware
         run.totals.lowLatency = encoder.lowLatencyRateControl
@@ -577,7 +590,7 @@ private final class Pipeline {
                 self.lock.withLock { self.lastCapture = now }
                 self.encodeAndSend(pb, now, force: true)
             } else {
-                // Still for 100 ms: the picture once more at high quality, at
+                // Still for 60 ms: the picture once more at high quality, at
                 // most every 0.5 s (as the PC host, ADR 0032; three passes at
                 // the normal budget never sharpened photos there).
                 let now = GlassClock.nowUs()
@@ -590,7 +603,7 @@ private final class Pipeline {
                 func tuned(_ key: Int32, _ d: Int) -> Int {
                     self.run.scorecard ? (self.run.s.tuned(key) ?? d) : d
                 }
-                let afterUs = UInt64(tuned(GLASS_TUNE_REFINE_AFTER_MS, 100) * 1000)
+                let afterUs = UInt64(tuned(GLASS_TUNE_REFINE_AFTER_MS, 60) * 1000)
                 let afterInputUs = UInt64(tuned(GLASS_TUNE_REFINE_AFTER_INPUT_MS, 300) * 1000)
                 let quietInput = now &- self.lastInputUs >= afterInputUs
                 let go: Bool = self.lock.withLock {
@@ -617,8 +630,10 @@ private final class Pipeline {
     private func drain() {
         while true {
             let now = GlassClock.nowUs()
-            let since = now &- lastSent
-            let wait = minGapUs > 0 && since < minGapUs ? minGapUs - since : 0
+            // The grid's slot can be a hair ahead of now: not a wrap.
+            let since = now > lastSent ? now - lastSent : 0
+            let gap = everyOther ? max(minGapUs, viewerGapUs * 2 - 500) : minGapUs
+            let wait = gap > 0 && since < gap ? gap - since : 0
             lock.lock()
             guard let (pb, ts) = pending else {
                 busy = false
@@ -632,8 +647,39 @@ private final class Pipeline {
             }
             pending = nil
             lock.unlock()
-            lastSent = now
+            // On a grid: the previous slot + one gap, unless a whole slot late.
+            let step = everyOther ? viewerGapUs * 2 : 0
+            lastSent = step > 0 && lastSent > 0 && now &- lastSent < step * 2
+                ? max(lastSent + step, now &- step / 2) : now
+            let t0 = GlassClock.nowUs()
             encodeAndSend(pb, ts, force: false)
+            adjustLever(encodeUs: GlassClock.nowUs() &- t0)
+        }
+    }
+
+    /// The encoder's lever: every other refresh after 0.3 s of encoding over
+    /// 80 % of the refresh interval; every refresh again after 1 s with room.
+    private func adjustLever(encodeUs: UInt64) {
+        guard viewerGapUs > 0 else { return }
+        encodeAvgUs += (Double(encodeUs) - encodeAvgUs) * 0.05
+        let now = GlassClock.nowUs()
+        let gap = Double(viewerGapUs)
+        if !everyOther {
+            if encodeAvgUs > gap * 0.8 {
+                if overSince == 0 { overSince = now }
+                if now &- overSince >= 300_000 {
+                    everyOther = true
+                    leverChanged = now
+                    leverLowered += 1
+                    run.totals.leverLowered += 1
+                    overSince = 0
+                }
+            } else {
+                overSince = 0
+            }
+        } else if encodeAvgUs < gap * 0.6, now &- leverChanged >= 1_000_000 {
+            everyOther = false
+            leverChanged = now
         }
     }
 

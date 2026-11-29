@@ -50,10 +50,12 @@ pub const CLIP_PNG_OFFER: u8 = 4;
 pub const CLIP_MAX: usize = 16 << 20;
 /// At most this many files and folders in one copy.
 pub const FILES_MAX_ENTRIES: usize = 10_000;
-/// File data's starting speed (bytes/s, about 60 Mbps). The viewer then
+/// File data's starting speed (bytes/s, about 160 Mbps). The viewer then
 /// steers it (`RateControl`): faster while its picture stays perfect, half
-/// as fast the moment it doesn't.
-pub const FILE_RATE: u64 = 7_500_000;
+/// as fast the moment it doesn't. Was 7.5 MB/s growing 15% a tick, nearly
+/// 4 s to full speed: a 100 MB copy spent most of its time getting there
+/// (m5-test45's scorecard: 14-26 MB/s down).
+pub const FILE_RATE: u64 = 20_000_000;
 /// File data never goes slower or faster than this (bytes/s; 8 to 480 Mbps).
 pub const FILE_RATE_MIN: u64 = 1_000_000;
 pub const FILE_RATE_MAX: u64 = 60_000_000;
@@ -389,7 +391,7 @@ impl RateControl {
         if worse {
             self.rate /= 2.0;
         } else if moving && !over(avg, FRAME_WARN_US) {
-            self.rate *= 1.15;
+            self.rate *= 1.3;
         } else if !moving {
             self.rate += (FILE_RATE as f64 - self.rate) * 0.1;
         }

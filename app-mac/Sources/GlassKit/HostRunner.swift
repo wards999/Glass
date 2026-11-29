@@ -587,7 +587,13 @@ private final class Pipeline {
             if self.forceKey || self.run.s.takeKeyframeRequest() {
                 t.idleIDRs += 1
                 let now = GlassClock.nowUs()
-                self.lock.withLock { self.lastCapture = now }
+                // A keyframe wipes out the quality frame (a correction on top
+                // of the picture before): sharpen again (m5-test46: a still
+                // screen stayed blurry after a lost frame).
+                self.lock.withLock {
+                    self.lastCapture = now
+                    self.refinesLeft = 1
+                }
                 self.encodeAndSend(pb, now, force: true)
             } else {
                 // Still for 60 ms: the picture once more at high quality, at

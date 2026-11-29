@@ -1799,11 +1799,13 @@ fn run_session<V: ViewerLink>(
             let idr = std::mem::take(&mut pending_idr);
             let input_seq = session.input_seq();
             enc.encode(&frame.texture, arrival as i64, idr, |data, key, _| {
-                // Real changes only: a keyframe (the one after a quality
-                // keyframe, or one asked for) isn't new content, and
-                // counting it re-armed the next quality keyframe at once.
+                // Real changes count. A keyframe the viewer asked for isn't
+                // new content, but it wipes out the last quality frame, so
+                // it earns a new one (m5-test46).
                 if !key {
                     changed_bytes += data.len();
+                } else if idr {
+                    changed_bytes = changed_bytes.max(REFINE_MIN_CHANGE);
                 }
                 run.on_packet(session, arrival, input_seq, data, key)
             })?;
@@ -1893,6 +1895,13 @@ fn run_session<V: ViewerLink>(
             enc.encode_last_idr(now as i64, |data, key, _| {
                 run.on_packet(session, now, input_seq, data, key)
             })?;
+            // A keyframe wipes out the quality frame (a correction on top of
+            // the picture before), and a still screen then stayed blurry:
+            // m5-test46, QUIETPC, a frame lost, 3 of 6 changes never sharp.
+            // It's a change worth sharpening again.
+            last_change_us = now;
+            refines_left = REFINE_PASSES;
+            changed_bytes = changed_bytes.max(REFINE_MIN_CHANGE);
         }
     }
     let r = host_report(

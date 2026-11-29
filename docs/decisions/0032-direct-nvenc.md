@@ -105,3 +105,12 @@ up eightfold (at least 400 Mbps) and QP is capped with
 (the results say whether it did); both go back after. The QP for either
 host comes from `ratecontrol::still_qp` in core (`glass_still_qp`).
 Not yet measured on the Mac.
+
+## Addendum (m5-test47): a keyframe re-arms the quality frame
+Since the quality frame became a correction (m5-test32), a keyframe sent
+for a still picture (the viewer lost a frame and asked for one, or the
+host's idle re-send) replaced it with an ordinary, blurry picture, and the
+host didn't count that as a change, so no new quality frame came: the
+screen stayed blurry until something moved (m5-test46's scorecard on
+QUIETPC: one lost frame, 3 of 6 changes never sharp). On both hosts a
+keyframe for a still screen now earns a new quality frame 60 ms later.

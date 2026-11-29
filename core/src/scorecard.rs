@@ -472,6 +472,19 @@ struct Card {
     first_db: f64,
     best_db: f64,
     sharp_after_us: Option<u64>,
+    /// The frame that made it sharp: its encode + network time (the part
+    /// the hardware sets; the wait before it is Glass's choice).
+    sharp_hw_us: Option<u64>,
+}
+
+/// PASS, FAIL, or LIMIT: missed because a piece of hardware is at its
+/// maximum (named), not because of Glass (SPEC section 0, "Good enough").
+fn verdict(pass: bool, limit: Option<String>) -> String {
+    match (pass, limit) {
+        (true, _) => "PASS".into(),
+        (false, Some(why)) => format!("LIMIT ({why})"),
+        (false, None) => "FAIL".into(),
+    }
 }
 
 /// The viewer's side: fed decoded pictures and presents, scores at the end.
@@ -487,6 +500,13 @@ pub struct Scorecard {
     psnr: Vec<(u64, f64)>,
     motion_shown: Vec<u64>,
     latency: StatRing,
+    /// Each part's host encode and network times (µs), for LIMIT.
+    motion_enc: StatRing,
+    motion_net: StatRing,
+    delay_enc: StatRing,
+    delay_net: StatRing,
+    /// Still frames: (capture, encode + network) (a few hundred).
+    still_hw: Vec<(u64, u64)>,
     next_input_us: u64,
     flip: bool,
     file: FileStep,
@@ -506,6 +526,11 @@ impl Scorecard {
             psnr: Vec::with_capacity(256),
             motion_shown: Vec::with_capacity(4096),
             latency: StatRing::new(),
+            motion_enc: StatRing::new(),
+            motion_net: StatRing::new(),
+            delay_enc: StatRing::new(),
+            delay_net: StatRing::new(),
+            still_hw: Vec::with_capacity(1024),
             next_input_us: 0,
             flip: false,
             file: FileStep::Waiting,
@@ -580,6 +605,29 @@ impl Scorecard {
         }
     }
 
+    /// A received frame's host encode time and its time on the network
+    /// (capture + encode to its last packet), both µs.
+    pub fn frame_times(&mut self, capture_us: u64, encode_us: u32, network_us: u32) {
+        let Some(t) = self.scene_time(capture_us) else {
+            return;
+        };
+        match phase_at(t, self.fps) {
+            Phase::Motion { .. } => {
+                self.motion_enc.push(encode_us);
+                self.motion_net.push(network_us);
+            }
+            Phase::Latency => {
+                self.delay_enc.push(encode_us);
+                self.delay_net.push(network_us);
+            }
+            Phase::Still { card } if card > 0 && self.still_hw.len() < 4096 => {
+                self.still_hw
+                    .push((capture_us, encode_us as u64 + network_us as u64));
+            }
+            _ => {}
+        }
+    }
+
     /// A present of the frame captured at `capture_us` reached the screen
     /// at `shown_us`; `input_us`: when its input was sent, if it answered one.
     pub fn presented(&mut self, capture_us: u64, shown_us: u64, input_us: Option<u64>) {
@@ -594,9 +642,15 @@ impl Scorecard {
                     .find(|p| p.0 == capture_us)
                     .map(|p| p.1)
                     .unwrap_or(0.0);
+                let hw = self
+                    .still_hw
+                    .iter()
+                    .find(|f| f.0 == capture_us)
+                    .map(|f| f.1);
                 let c = &mut self.cards[card];
                 if c.sharp_after_us.is_none() && c.change_us > 0 && db >= SHARP_DB {
                     c.sharp_after_us = Some(shown_us.saturating_sub(c.change_us));
+                    c.sharp_hw_us = hw;
                 }
             }
             Phase::Motion { .. } if t >= MOTION_START_US + SETTLE_US => {
@@ -706,7 +760,8 @@ impl Scorecard {
             && matches!(self.file, FileStep::Done)
     }
 
-    /// The scorecard: one line per target, PASS or FAIL.
+    /// The scorecard: one line per target, PASS, FAIL, or LIMIT (missed
+    /// because of the hardware, which it names).
     pub fn report(&self, what: &str) -> String {
         let mut out = format!(
             "scorecard (ADR 0033): {what} | test scene {}x{} @ {} Hz | targets: SPEC section 0\n",
@@ -728,6 +783,24 @@ impl Scorecard {
         let mut first: Vec<f64> = cards.iter().map(|c| c.first_db).collect();
         first.sort_by(|a, b| a.total_cmp(b));
         let pass = !cards.is_empty() && never == 0 && sharp.iter().all(|&s| s <= SHARP_TARGET_US);
+        // LIMIT only if, on every late change, encoding and sending the
+        // sharp frame alone took longer than the target (the wait before
+        // it is Glass's own choice); a change that never got sharp is FAIL.
+        let late: Vec<&&Card> = cards
+            .iter()
+            .filter(|c| c.sharp_after_us.is_none_or(|s| s > SHARP_TARGET_US))
+            .collect();
+        let limit = (!late.is_empty()
+            && late
+                .iter()
+                .all(|c| c.sharp_hw_us.is_some_and(|h| h > SHARP_TARGET_US)))
+        .then(|| {
+            let worst = late.iter().filter_map(|c| c.sharp_hw_us).max().unwrap_or(0);
+            format!(
+                "encoding and sending the sharp frame alone took up to {:.0} ms",
+                worst as f64 / 1e3
+            )
+        });
         out.push_str(&format!(
             "  sharpness: {} of {} changes reached {:.0} dB{} | first frame p50 {:.1} dB, best of the worst {:.1} dB (target: {:.0} dB within {} ms) {}\n",
             sharp.len(),
@@ -746,13 +819,14 @@ impl Scorecard {
             if worst_best.is_finite() { worst_best } else { 0.0 },
             SHARP_DB,
             SHARP_TARGET_US / 1000,
-            if pass { "PASS" } else { "FAIL" }
+            verdict(pass, limit)
         ));
         // Smoothness: judged at the steady rate reached (the typical gap in
         // whole refreshes), which the line states: a host that sends every
         // other refresh on purpose (its encoder's lever) is even, not
         // missing half; a gap longer than that step is a missed picture.
         let period = 1e6 / self.fps as f64;
+        let mut beat_us = period;
         let mut gaps: Vec<f64> = self
             .motion_shown
             .windows(2)
@@ -780,6 +854,30 @@ impl Scorecard {
             let p99 = sorted[(sorted.len() * 99 / 100).min(sorted.len() - 1)];
             let per_1000 = missed as f64 * 1000.0 / beats.max(1) as f64;
             let pass = per_1000 <= 1.0 && sd < 1000.0 && p99 < 1.5 * beat;
+            beat_us = beat;
+            // LIMIT: the host's encoder (or the network) typically takes
+            // longer than the gap between frames, even at the rate reached.
+            // Occasional slow ones (p99) are Glass's to absorb (its frame-rate
+            // lever, the jitter buffer): FAIL (a loopback RTX 4070, p50 3.3 ms
+            // p99 9.6 ms against 6.1 ms, isn't a hardware limit).
+            let (enc, net) = (self.motion_enc.summary(), self.motion_net.summary());
+            let limit = if enc.count > 0 && enc.p50_us as f64 > beat * 0.9 {
+                Some(format!(
+                    "the host's encoder can't keep up: {:.1} ms a frame typically (p99 {:.1}), with {:.1} ms between frames{}",
+                    enc.p50_us as f64 / 1e3,
+                    enc.p99_us as f64 / 1e3,
+                    beat / 1e3,
+                    if step > 1.0 { " at this lowered rate" } else { "" }
+                ))
+            } else if net.count > 0 && net.p50_us as f64 > beat * 0.9 {
+                Some(format!(
+                    "the network: frames {:.1} ms on the way typically, with {:.1} ms between frames",
+                    net.p50_us as f64 / 1e3,
+                    beat / 1e3
+                ))
+            } else {
+                None
+            };
             out.push_str(&format!(
                 "  smoothness: a new picture every {step:.0} refresh{} ({:.0} fps) while scrolling: {missed} of {beats} late ({per_1000:.1} per 1000; target <= 1) | interval sd {:.2} ms (target < 1), p99 {:.2} x the step (target < 1.5) {}
 ",
@@ -787,7 +885,7 @@ impl Scorecard {
                 self.fps as f64 / step,
                 sd / 1e3,
                 p99 / beat,
-                if pass { "PASS" } else { "FAIL" }
+                verdict(pass, limit)
             ));
             gaps.clear();
         }
@@ -797,13 +895,33 @@ impl Scorecard {
             out.push_str("  delay: no answers to input FAIL\n");
         } else {
             let pass = s.p50_us <= 30_000 && s.p99_us <= 60_000;
+            // The fastest this setup allows: encode + network, waiting for
+            // the host's next frame slot (half a gap typically, a whole one
+            // at worst) and for the display's refresh (likewise).
+            let (enc, net) = (self.delay_enc.summary(), self.delay_net.summary());
+            let floor50 = (enc.p50_us + net.p50_us) as f64 + beat_us / 2.0 + period / 2.0;
+            let floor99 = (enc.p99_us + net.p99_us) as f64 + beat_us + period;
+            let p50_hw = s.p50_us > 30_000 && floor50 > 30_000.0;
+            let p99_hw = s.p99_us > 60_000 && floor99 > 60_000.0;
+            let p50_ok = s.p50_us <= 30_000 || p50_hw;
+            let p99_ok = s.p99_us <= 60_000 || p99_hw;
+            let limit = (enc.count > 0 && p50_ok && p99_ok).then(|| {
+                format!(
+                    "this setup's fastest is about {:.0} ms typical: encode {:.1} + network {:.1} + the next frame slot {:.1} + the display's refresh {:.1}",
+                    floor50 / 1e3,
+                    enc.p50_us as f64 / 1e3,
+                    net.p50_us as f64 / 1e3,
+                    beat_us / 2e3,
+                    period / 2e3
+                )
+            });
             out.push_str(&format!(
                 "  delay: input -> screen p50 {:.1} ms, p99 {:.1} ms, max {:.1} ms (n={}; target p50 <= 30, p99 <= 60) {}\n",
                 s.p50_us as f64 / 1e3,
                 s.p99_us as f64 / 1e3,
                 s.max_us as f64 / 1e3,
                 s.total,
-                if pass { "PASS" } else { "FAIL" }
+                verdict(pass, limit)
             ));
         }
         // File transfer.
@@ -923,5 +1041,36 @@ mod tests {
             "{r}"
         );
         assert!(r.contains("delay: input -> screen p50 25.0 ms"), "{r}");
+    }
+
+    #[test]
+    fn a_slow_encoder_is_a_limit_not_a_fail() {
+        let (w, h, fps) = (320, 48, 100);
+        let mut sc = Scorecard::new(w, h, fps);
+        let t0 = 1_000_000u64;
+        let mut y = vec![0u8; (w * h) as usize];
+        let warm = sc.scene.offset(Phase::Still { card: 0 });
+        for (age, at) in [
+            (1500u16, 1_500_000u64),
+            (1600, 1_600_000),
+            (1700, 1_700_000),
+        ] {
+            sc.scene
+                .fill_video_y(warm, None, Some(age), &mut y, w as usize);
+            sc.picture(t0 + at, &y, w as usize);
+        }
+        // Scrolling: 25 ms encodes, 10 ms refreshes, frames 20-30 ms apart.
+        let mut shown = t0 + MOTION_START_US + SETTLE_US;
+        for i in 0..300 {
+            sc.frame_times(shown - 30_000, 25_000, 3_000);
+            sc.presented(shown - 30_000, shown, None);
+            shown += if i % 3 == 0 { 30_000 } else { 20_000 };
+        }
+        let r = sc.report("test");
+        let line = r.lines().find(|l| l.contains("smoothness")).unwrap();
+        assert!(
+            line.ends_with(")") && line.contains("LIMIT (the host's encoder can't keep up"),
+            "{line}"
+        );
     }
 }

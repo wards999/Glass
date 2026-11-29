@@ -79,3 +79,19 @@ out of a scorecard session, and the service hands nothing to its clipboard
 helper then, so nothing else takes the offers. Temp files are deleted after.
 Target (proposed): 30 MB/s each way. Loopback: 21.5 MB/s down (file data
 starts at 7.5 MB/s and ramps while the picture stays perfect), 53.3 up.
+
+## LIMIT: when the hardware is why (m5-test45)
+Some targets can't be met on some hardware (QUIETPC's RTX 2060 takes 18 ms
+for a 4:4:4 frame of this scene; 165 Hz leaves 6). A line that misses now
+says which: LIMIT names the piece at its maximum, FAIL leaves it to Glass.
+The viewer records each frame's host encode and network time per part:
+- smoothness: LIMIT if the encoder's (or the network's) typical time (p50)
+  is longer than the gap between frames at the rate reached; occasional slow
+  frames are Glass's to absorb, so those stay FAIL (a loopback RTX 4070 at
+  p50 3.3 / p99 9.6 ms against a 6.1 ms gap isn't a hardware limit);
+- delay: LIMIT if this setup's floor (encode + network + half a frame slot
+  + half a refresh typically; all of each at p99) is already over the
+  target;
+- sharpness: LIMIT only if, on every late change, encoding and sending the
+  sharp frame alone took over 150 ms (the wait before it is Glass's);
+- file transfer: PASS or FAIL (the link's capacity isn't measured yet).

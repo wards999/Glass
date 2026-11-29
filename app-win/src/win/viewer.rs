@@ -1245,8 +1245,11 @@ fn render_loop(
                     r.queue.push(span(t0, meta.last_packet_us));
                     let capture = c.host_to_local(meta.capture_ts_us).unwrap_or(0);
                     if capture > 0 {
-                        r.network
-                            .push(span(meta.last_packet_us, capture + meta.encode_us as u64));
+                        let net = span(meta.last_packet_us, capture + meta.encode_us as u64);
+                        r.network.push(net);
+                        if let Some(s) = sc.as_mut() {
+                            s.frame_times(capture, meta.encode_us, net);
+                        }
                     }
                     let res = match &mut dec {
                         Dec::Hw(d) => d.decode(data).map(|p| p.map(Pic::Hw)),

@@ -109,6 +109,13 @@ Tuning could go on for ever; these rules say when an area is done.
   later change makes it fail (a regression, fixed first) or the user hits a
   problem the scorecard doesn't measure, which is added to the scorecard
   before it's fixed.
+- **PASS, FAIL or LIMIT:** a line that misses says whether Glass or the
+  hardware is why. LIMIT names the piece at its maximum (the host's
+  encoder, the network, or for delay the fastest this setup allows:
+  encode + network + waiting for the next frame slot + the display's
+  refresh). FAIL means Glass's own part missed: worth a round. LIMIT means
+  the options are a cheaper setting (4:2:0, a lower rate) or better
+  hardware, not more tuning.
 - **A target this hardware can't meet** is changed on purpose, never by
   drifting: after measured attempts, an ADR records what was tried, the
   numbers, and the new target. Example: no encoder here makes a full-screen

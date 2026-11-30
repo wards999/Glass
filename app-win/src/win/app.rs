@@ -693,7 +693,7 @@ impl GlassApp {
                 list.push(Machine {
                     name: p.name.clone(),
                     mac: false,
-                    kind: "Asleep or off",
+                    kind: "Not on the network now",
                     address: w.last_ip.to_string(),
                     port: DEFAULT_PORT,
                     paired: true,
@@ -1317,7 +1317,7 @@ impl GlassApp {
             } else if !m.version_ok {
                 (p.weak, "Update Glass")
             } else if m.asleep.is_some() {
-                (p.weak, "Asleep")
+                (p.weak, "Not available")
             } else if m.paired {
                 (p.ok, "Ready")
             } else {

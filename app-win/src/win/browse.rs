@@ -37,12 +37,22 @@ unsafe impl Send for Cancel {}
 struct State {
     found: Vec<Found>,
     cancel: Option<Cancel>,
+    /// When the running browse started.
+    started: Option<Instant>,
 }
 
 static STATE: Mutex<State> = Mutex::new(State {
     found: Vec::new(),
     cancel: None,
+    started: None,
 });
+
+/// A browse is started afresh this often: Windows reports only records it
+/// hasn't seen, so a host that stays put and doesn't re-announce would age
+/// out of `list` (10 minutes) and show as asleep while it's there
+/// (QUIETPC22, 2026-11-30: the Mac often shown asleep). A fresh browse
+/// resolves every host again; one that left is gone at once by its goodbye.
+const REFRESH: Duration = Duration::from_secs(60);
 
 fn state() -> std::sync::MutexGuard<'static, State> {
     STATE.lock().unwrap_or_else(|e| e.into_inner())
@@ -157,7 +167,9 @@ pub fn start() -> Result<(), String> {
     if r != 9506 {
         return Err(format!("DnsServiceBrowse error {r}"));
     }
-    state().cancel = Some(Cancel(cancel));
+    let mut s = state();
+    s.cancel = Some(Cancel(cancel));
+    s.started = Some(Instant::now());
     Ok(())
 }
 
@@ -171,6 +183,10 @@ pub fn stop() {
 
 /// Hosts seen recently (an announcement every few minutes keeps them).
 pub fn list() -> Vec<Found> {
+    let stale = state().started.is_some_and(|t| t.elapsed() >= REFRESH);
+    if stale {
+        let _ = start();
+    }
     let mut s = state();
     s.found
         .retain(|f| f.seen.elapsed() < Duration::from_secs(600));

@@ -336,25 +336,49 @@ public func localIPv4Addresses() -> [String] {
 /// trust comes from pairing, never from discovery.
 public final class GlassAdvertiser: NSObject, NetServiceDelegate {
     private var service: NetService?
+    private var txt: [String: Data] = [:]
+    private var ip: String?
+    /// The address is looked at again every few seconds, as on Windows
+    /// (`mdns.rs`): after sleep the Mac can rejoin the Wi-Fi with a new
+    /// private address and a new IP, and the list kept dialling the old one
+    /// (2026-11-30: announced .67 while the Mac was at .65).
+    private var watch: Timer?
 
     override public init() { super.init() }
 
     public func start(name: String, port: UInt16, fingerprintPrefix: String, ip: String?) {
         let s = NetService(domain: "local.", type: "_glass._tcp.", name: name, port: Int32(port))
-        var txt: [String: Data] = [
+        txt = [
             "v": Data(String(glass_protocol_version()).utf8),
             "fp": Data(fingerprintPrefix.utf8),
             "port": Data(String(port).utf8),
             "os": Data("mac".utf8),
         ]
+        self.ip = ip
         if let ip { txt["ip"] = Data(ip.utf8) }
         s.setTXTRecord(NetService.data(fromTXTRecord: txt))
         s.delegate = self
         s.publish()
         service = s
+        watch?.invalidate()
+        watch = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
+            self?.recheck()
+        }
+    }
+
+    private func recheck() {
+        guard let s = service else { return }
+        let now = localIPv4Addresses().first
+        guard now != ip else { return }
+        ip = now
+        txt["ip"] = now.map { Data($0.utf8) }
+        s.setTXTRecord(NetService.data(fromTXTRecord: txt))
+        WakeLAN.publish() // the private Wi-Fi address may have changed too
     }
 
     public func stop() {
+        watch?.invalidate()
+        watch = nil
         service?.stop()
         service = nil
     }

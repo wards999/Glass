@@ -1160,7 +1160,7 @@ fn render_loop(
         sh.variable_refresh,
         sh.screen_hz,
     )?;
-    r.vrr = Some(pres.variable_refresh());
+    r.vrr = sh.variable_refresh.then(|| pres.variable_refresh());
     // Send timing locked to this screen (v20; not needed with variable
     // refresh, where each frame is shown as it comes).
     let mut lock = glass_core::phaselock::PhaseLock::new(sh.screen_hz);
@@ -1440,13 +1440,19 @@ fn render_loop(
                     if p.id == count {
                         // Windows sometimes reports a time before the
                         // present (composed windows): don't trust those.
-                        let shown = if shown < p.submit {
+                        let implausible = shown < p.submit;
+                        let shown = if implausible {
                             r.stats_before_submit += 1;
                             p.submit
                         } else {
                             shown
                         };
-                        lock.landed(p.submit, shown);
+                        // Only real on-screen times (m5-test53: 522 of 816
+                        // were before the present in a window, and the
+                        // refresh came out wrong).
+                        if !implausible {
+                            lock.landed(p.submit, shown);
+                        }
                         record(r, &mut sc, p, shown, &mut last_shown);
                     }
                 }

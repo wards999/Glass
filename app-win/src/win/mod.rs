@@ -1778,6 +1778,13 @@ fn run_session<V: ViewerLink>(
                     run.on_packet(session, now, input_seq, data, key)
                 })?;
                 last_sent = now;
+                // The lost frames may have held the quality frame: the
+                // recovery refers to the picture before it, so a still
+                // screen stays blurry unless it's sharpened again (m5-test53,
+                // QUIETPC 4:4:4: change 5 stayed at 16 dB).
+                last_change_us = now;
+                refines_left = REFINE_PASSES;
+                changed_bytes = changed_bytes.max(REFINE_MIN_CHANGE);
             } else {
                 run.rfi_keyframes += 1;
                 pending_idr = true;

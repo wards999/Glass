@@ -19,6 +19,10 @@ pub struct PhaseLock {
     /// First refresh seen (count, µs) for the period.
     first: Option<(u32, u64)>,
     period_ns: u32,
+    /// What the screen says its period is (ns): a measurement far from it
+    /// is wrong and ignored (m5-test53: half the real period was measured
+    /// on QUIETPC22's 165 Hz screen, and the viewer stopped).
+    nominal_ns: u32,
     /// This second's landings: circular sums of the margin's phase.
     sum_sin: f64,
     sum_cos: f64,
@@ -37,6 +41,7 @@ impl PhaseLock {
         Self {
             first: None,
             period_ns: 1_000_000_000 / screen_hz.max(1),
+            nominal_ns: 1_000_000_000 / screen_hz.max(1),
             sum_sin: 0.0,
             sum_cos: 0.0,
             n: 0,
@@ -59,7 +64,8 @@ impl PhaseLock {
                 // Over at least a second: µs timestamps, ns precision.
                 if refreshes >= 30 && at_us > t0 && at_us - t0 >= 1_000_000 {
                     let p = (at_us - t0) * 1_000 / refreshes;
-                    if (2_000_000..=60_000_000).contains(&p) {
+                    let n = self.nominal_ns as u64;
+                    if p.abs_diff(n) <= n / 10 {
                         self.period_ns = p as u32;
                     }
                 }
@@ -115,7 +121,10 @@ fn margin_shift(sum_sin: f64, sum_cos: f64, n: u32, p: f64) -> i32 {
     let mean = (s.atan2(c).rem_euclid(tau)) / tau * p;
     // Circular spread, µs.
     let sd = (-2.0 * r.ln()).sqrt() / tau * p;
-    let target = (3.0 * sd + 1_000.0).clamp(MIN_MARGIN_US, p / 2.0);
+    // Never a panic, whatever the period (`clamp` panics if min > max).
+    let target = (3.0 * sd + 1_000.0)
+        .min(p / 2.0)
+        .max(MIN_MARGIN_US.min(p / 2.0));
     // More margin wanted = ready earlier = send earlier.
     let mut e = target - mean;
     if e > p / 2.0 {
@@ -185,6 +194,25 @@ mod tests {
         pl.sent_period = pl.period_ns();
         feed(&mut pl, 16_667, |_| 1_500);
         assert_eq!(pl.advise(0), None);
+    }
+
+    #[test]
+    fn a_wrong_measurement_is_ignored() {
+        let mut pl = PhaseLock::new(165);
+        pl.refresh(0, 1_000_000);
+        // Twice as many refreshes as the time allows (m5-test53).
+        pl.refresh(660, 3_000_000);
+        assert!((pl.period_ns() as i64 - 6_060_606).abs() < 10);
+    }
+
+    #[test]
+    fn any_period_gives_an_answer() {
+        for p in [500.0, 2_969.0, 3_000.0, 6_061.0, 16_667.0, 50_000.0] {
+            for m in [0.0, 100.0, 1_400.0, 2_900.0] {
+                let a = m / p * std::f64::consts::TAU;
+                let _ = margin_shift(a.sin() * 30.0, a.cos() * 30.0, 30, p);
+            }
+        }
     }
 
     #[test]

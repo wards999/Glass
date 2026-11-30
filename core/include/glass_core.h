@@ -416,10 +416,11 @@
 
 /**
  * A Mac host's encoder lets go of the session queue after every frame: 1
- * on. While the screen kept changing in 4:4:4 the encoder never let go, so
- * the session loop never read the viewer's switch back to 4:2:0
- * (2026-11-30). Off unless a trial turns it on, until a scorecard shows it
- * no worse. Hosts that don't know a key ignore it.
+ * on (the default since m5-test64), 0 the old loop. While the screen kept
+ * changing in 4:4:4 the encoder never let go, so the session loop never
+ * read the viewer's switch back to 4:2:0 (2026-11-30). m5-test63's A/B on
+ * the Mac: no worse in 4:2:0 or 4:4:4. Hosts that don't know a key ignore
+ * it.
  */
 #define GLASS_TUNE_YIELD 8
 

@@ -695,11 +695,13 @@ private final class Pipeline {
             }
             lastSent = UInt64(max(Int64(now) + step, 0))
             encodeAndSend(pb, ts, force: false)
-            // Trial (`TUNE_YIELD`): let go of the session queue between
-            // frames, so the session loop's calls (view and colour changes,
-            // rate control) get in even while the screen keeps changing.
+            // Let go of the session queue between frames, so the session
+            // loop's calls (view and colour changes, rate control) get in
+            // even while the screen keeps changing (stuck in 4:4:4,
+            // 2026-11-30). Default since m5-test64 (m5-test63's A/B: no
+            // worse); a scorecard trial `yield=0` brings the old loop back.
             // Still busy: the capture callback won't kick again.
-            if run.scorecard, run.s.tuned(GLASS_TUNE_YIELD) == 1 {
+            if !(run.scorecard && run.s.tuned(GLASS_TUNE_YIELD) == 0) {
                 run.q.async { [self] in drain() }
                 return
             }

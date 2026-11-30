@@ -11,6 +11,10 @@ name = "glass_core"
 # rlib for app-win, staticlib (+ cbindgen header) for app-mac.
 crate-type = ["rlib", "staticlib"]
 
+[features]
+# The pre-pairing decoders as one function, for `core/fuzz` (M6b).
+fuzzing = []
+
 [dependencies]
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring"] }
 ring = "0.17"

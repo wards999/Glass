@@ -492,7 +492,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         guard let listStack else { return }
         listStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
         countLabel?.stringValue = found.isEmpty ? "" : "\(found.count)"
-        if found.isEmpty {
+        // Paired hosts not on the network now that told us how to wake
+        // them (v20): a Wake row each, after the others.
+        let asleep: [(GlassDevice.Peer, UInt8)] = (GlassDevice.shared?.peers ?? []).compactMap { p in
+            guard p.isHost, !found.contains(where: { h in
+                h.fingerprintPrefix.map { $0.count >= 8 && p.hex.hasPrefix($0.lowercased()) } ?? false
+            }) else { return nil }
+            let k = GlassDevice.shared?.wakeKnown(p) ?? 0
+            return k == 0 ? nil : (p, k)
+        }
+        defer {
+            for (p, k) in asleep {
+                let row = DeviceRow(name: p.name, detail: "Asleep or off", mac: false,
+                                    status: "Asleep", statusColour: .tertiaryLabelColor,
+                                    enabled: connectingHost == nil && session() == nil,
+                                    busy: false, action: "Wake")
+                row.onClick = { [weak self] in self?.wake(p, wired: k == 2) }
+                add(row)
+            }
+        }
+        if found.isEmpty && asleep.isEmpty {
             // During a session it's still (no searching animation) and says so.
             let session: String? = beingViewed ? hostStatus : viewer != nil ? "Viewing another device." : nil
             let empty = EmptyState(session: session)
@@ -526,6 +545,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             }
             add(row)
         }
+    }
+
+    /// Wake-on-LAN: the magic packet; the row turns into a Connect row when
+    /// the device is on the network again.
+    private func wake(_ p: GlassDevice.Peer, wired: Bool) {
+        let sent = GlassDevice.shared?.wake(p) ?? 0
+        let a = NSAlert()
+        if sent == 0 {
+            a.messageText = "Couldn't send the wake-up"
+            a.informativeText = "Check this Mac is on the network."
+        } else {
+            a.messageText = "Sent the wake-up to \u{201C}\(p.name)\u{201D}"
+            a.informativeText = wired
+                ? "It appears in the list when it's awake, usually within a minute. If it doesn't, Wake on LAN may be off there: on a PC, Device Manager \u{2192} its network adapter \u{2192} Power Management and Advanced (Wake on Magic Packet), and often in its BIOS too."
+                : "It's only known on Wi-Fi: most PCs can't wake over Wi-Fi, and a Mac needs an Apple TV or HomePod on the network to wake it. A network cable makes it reliable."
+        }
+        if let w = connectWindow { a.beginSheetModal(for: w) } else { a.runModal() }
     }
 
     private func add(_ v: NSView) {
@@ -1128,7 +1164,7 @@ final class DeviceRow: LayerView {
         }
 
         let pillLabel = NSTextField(labelWithString: action)
-        if action != "Connect" { pill.fill = .systemRed }
+        if action == "Disconnect" { pill.fill = .systemRed }
         pillLabel.font = .systemFont(ofSize: 12, weight: .semibold)
         pillLabel.textColor = .white
         pillLabel.translatesAutoresizingMaskIntoConstraints = false

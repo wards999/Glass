@@ -318,6 +318,15 @@ impl Session {
     }
 }
 
+impl Session {
+    /// Changes its size in place (a view change mid-session): only sizes
+    /// the driver already offers (it reads them when it starts). False if
+    /// it doesn't have this one.
+    pub fn resize(&self, w: u32, h: u32, hz: u32) -> bool {
+        take_mode(&vdisplay::instance_keys(), w, h, hz)
+    }
+}
+
 impl Drop for Session {
     fn drop(&mut self) {
         restore();

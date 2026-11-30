@@ -682,7 +682,8 @@ before Round 2.
      for it (ADR 0025).
    - **Frame-interval metrics** against the §5c pacing target.
    - **Comparisons** against StarDesk and Moonlight.
-4. **M3e – Wake-on-LAN** (ADR 0014).
+4. **M3e – Wake-on-LAN** (ADR 0014). *Built (m5-test53, protocol v20
+   HostWake, core `wake`); not yet measured.*
    - Wake a sleeping paired machine from the device list. The host sends
      its adapters' MAC addresses when a viewer connects (a protocol bump).
    - A Wake button for paired devices that aren't on the network: the
@@ -690,7 +691,7 @@ before Round 2.
    - Guidance for enabling it, without changing settings.
    - The honest limit: reliable over Ethernet; most PCs can't wake over
      Wi-Fi, and a Mac only through a Bonjour Sleep Proxy.
-5. **M6b – Network hardening.** Glass listens for connections (TCP and
+5. **M6b – Network hardening.** *Built (m5-test53, ADR 0034).* Glass listens for connections (TCP and
    UDP 47800, IPv4), and the Windows service does so as SYSTEM. It is
    unreachable from the internet unless a port is forwarded (no UPnP or
    NAT-PMP), and everything needs pairing (TLS 1.3, pinned certificates,
@@ -721,14 +722,19 @@ captures and encodes.
    viewer's size and refresh, streamed 1:1; the Mac host's virtual display
    at the viewer's refresh too.
 2. **Auto resolution:** the resolution ladder of §5e, stepped by rate
-   control after the frame rate and bitrate.
+   control after the frame rate and bitrate. *Built (m5-test53, core
+   `resladder`): full, ¾, ½ in the locked shape, opt-in (Windows viewer
+   Settings → Resolution → Auto); a Windows host with the virtual display
+   renders at the rung's size. Not yet: the Mac host, the Mac viewer's
+   setting, GPU downscaling without the virtual display.*
 3. **M7 – Clarity (rest):** a scene-change burst and still-region
    refinement on the Windows host.
 4. **M8 – Extras:**
    - **A direct NVENC SDK path:** done early (ADR 0032, m5-test25):
      bitrate changes without a keyframe, still pictures at high quality.
-     Still to do: reference-frame invalidation instead of a keyframe after
-     a loss (ADR 0022).
+     Reference-frame invalidation instead of a keyframe after a loss
+     (ADR 0022): *built (m5-test53, protocol v20 LostFrames/RECOVERY);
+     a Windows host on the direct path; the Mac host still sends a keyframe.*
    - **The MTU probe** (DF bit, falling back to 1200-byte datagrams) with a
      warning when a VPN routes local traffic (ADR 0023).
 

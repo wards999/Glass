@@ -75,6 +75,14 @@ public final class GlassDevice {
         return out
     }
 
+    /// Wake-on-LAN for a paired device (v20): 0 nothing known, 1 known on
+    /// Wi-Fi only, 2 known with a wired adapter.
+    public func wakeKnown(_ peer: Peer) -> UInt8 { glass_wake_known(ptr, peer.fingerprint) }
+
+    /// Sends the magic packet to a paired device. Returns packets sent.
+    @discardableResult
+    public func wake(_ peer: Peer) -> UInt32 { glass_wake(ptr, peer.fingerprint) }
+
     @discardableResult
     public func forget(_ peer: Peer) -> Bool {
         glass_device_forget(ptr, peer.fingerprint)

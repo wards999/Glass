@@ -31,12 +31,15 @@ jobs:
     outputs:
       win: ${{ steps.f.outputs.win }}
       mac: ${{ steps.f.outputs.mac }}
+      core: ${{ steps.f.outputs.core }}
     steps:
       - uses: actions/checkout@v5
       - uses: dorny/paths-filter@v3
         id: f
         with:
           filters: |
+            core:
+              - 'core/**'
             win:
               - 'core/**'
               - 'app-win/**'
@@ -71,6 +74,23 @@ jobs:
         run: |
           cbindgen --config cbindgen.toml --output include/glass_core.h
           git diff --exit-code -- include/
+
+  # M6b: coverage-guided fuzzing of everything read before pairing, a
+  # minute, when core changed (and on test-build tags).
+  fuzz:
+    name: fuzz (Linux)
+    needs: changes
+    if: ${{ !cancelled() && (startsWith(github.ref, 'refs/tags/') || needs.changes.outputs.core == 'true') }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@nightly
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-fuzz
+      - name: Fuzz the pre-pairing path
+        working-directory: core
+        run: cargo fuzz run prepairing -- -max_total_time=60
 
   app-win:
     name: app-win (Windows)

@@ -83,6 +83,13 @@ struct Settings {
     /// Windows' shortcuts straight to the host with a keyboard hook (off:
     /// the viewer bar's Keys menu).
     hook_shortcuts: bool,
+    /// Variable refresh (G-Sync/FreeSync) in the viewer.
+    variable_refresh: bool,
+    /// Accept viewers from any address when sharing (off: the local
+    /// network and VPNs only, M6b).
+    anywhere: bool,
+    /// Auto resolution when viewing (§5e; off: always the full size).
+    auto_res: bool,
 }
 
 impl Settings {
@@ -99,6 +106,9 @@ impl Settings {
             full_colour: false,
             clipboard: true,
             hook_shortcuts: false,
+            variable_refresh: false,
+            anywhere: false,
+            auto_res: false,
         };
         for line in std::fs::read_to_string(Self::path())
             .unwrap_or_default()
@@ -111,6 +121,9 @@ impl Settings {
                 Some(("colour", v)) => s.full_colour = v == "444",
                 Some(("clipboard", v)) => s.clipboard = v != "0",
                 Some(("hookkeys", v)) => s.hook_shortcuts = v == "1",
+                Some(("vrr", v)) => s.variable_refresh = v == "1",
+                Some(("anywhere", v)) => s.anywhere = v == "1",
+                Some(("autores", v)) => s.auto_res = v == "1",
                 _ => {}
             }
         }
@@ -127,8 +140,13 @@ impl Settings {
         let _ = std::fs::write(
             Self::path(),
             format!(
-                "theme={theme}\nview={}\ncolour={colour}\nclipboard={}\nhookkeys={}\n",
-                self.view, self.clipboard as u8, self.hook_shortcuts as u8
+                "theme={theme}\nview={}\ncolour={colour}\nclipboard={}\nhookkeys={}\nvrr={}\nanywhere={}\nautores={}\n",
+                self.view,
+                self.clipboard as u8,
+                self.hook_shortcuts as u8,
+                self.variable_refresh as u8,
+                self.anywhere as u8,
+                self.auto_res as u8
             ),
         );
     }
@@ -144,6 +162,9 @@ struct Machine {
     port: u16,
     paired: bool,
     version_ok: bool,
+    /// A paired device not on the network now, that can be woken
+    /// (Wake-on-LAN): its fingerprint, and whether it has a wired adapter.
+    asleep: Option<(glass_core::identity::Fingerprint, bool)>,
 }
 
 enum Dialog {
@@ -616,6 +637,7 @@ impl GlassApp {
                 port: DEFAULT_PORT,
                 paired,
                 version_ok,
+                asleep: None,
             };
             self.machines = vec![
                 m("MacBook Air", true, "192.168.4.46", true, true),
@@ -651,16 +673,49 @@ impl GlassApp {
                     name: f.name,
                     address: f.address,
                     port: f.port,
+                    asleep: None,
                 })
             })
             .collect();
+        // Paired devices not on the network now, that told us how to wake
+        // them (v20): a Wake row each.
+        let seen: Vec<String> = browse::list()
+            .into_iter()
+            .filter_map(|f| f.fp.map(|s| s.to_lowercase()))
+            .filter(|s| !s.is_empty())
+            .collect();
+        for p in peers.iter().filter(|p| p.roles & ROLE_HOST != 0) {
+            let hex = fingerprint_hex(&p.fingerprint);
+            if hex == mine || seen.iter().any(|s| hex.starts_with(s.as_str())) {
+                continue;
+            }
+            if let Some(w) = glass_core::wake::info(&self.device, &p.fingerprint) {
+                list.push(Machine {
+                    name: p.name.clone(),
+                    mac: false,
+                    kind: "Asleep or off",
+                    address: w.last_ip.to_string(),
+                    port: DEFAULT_PORT,
+                    paired: true,
+                    version_ok: true,
+                    asleep: Some((p.fingerprint, w.has_wired())),
+                });
+            }
+        }
         // Ready ones first, then by name.
         list.sort_by(|a, b| {
-            (!a.version_ok, !a.paired, a.name.to_lowercase()).cmp(&(
-                !b.version_ok,
-                !b.paired,
-                b.name.to_lowercase(),
-            ))
+            (
+                !a.version_ok,
+                a.asleep.is_some(),
+                !a.paired,
+                a.name.to_lowercase(),
+            )
+                .cmp(&(
+                    !b.version_ok,
+                    b.asleep.is_some(),
+                    !b.paired,
+                    b.name.to_lowercase(),
+                ))
         });
         self.machines = list;
     }
@@ -749,11 +804,14 @@ impl GlassApp {
             self.wake.clone(),
             self.wake.clone(),
         );
-        let args: Vec<String> = if self.settings.clipboard {
-            Vec::new()
-        } else {
-            vec!["--no-clipboard".into()]
-        };
+        let mut args: Vec<String> = Vec::new();
+        if !self.settings.clipboard {
+            args.push("--no-clipboard".into());
+        }
+        if self.settings.anywhere {
+            args.push("--anywhere".into());
+        }
+        super::firewall::check_in_background();
         let ui = super::HostUi {
             event: Box::new(move |e| w1.send(Msg::Host(e))),
             line: Box::new(move |l| w2.send(Msg::HostLine(l.to_string()))),
@@ -917,7 +975,15 @@ fn connect_worker(
             }));
         }
     }
-    let prep = match viewer::prepare(s.view, s.full_colour) {
+    let auto = |mut p: viewer::Prepared| {
+        // Auto resolution (§5e): the host may send a smaller size when the
+        // link can't carry the full one.
+        if s.auto_res {
+            p.hello.caps |= glass_core::protocol::CAP_AUTO_RES;
+        }
+        p
+    };
+    let prep = match viewer::prepare(s.view, s.full_colour).map(auto) {
         Ok(p) => p,
         Err(e) => return wake.send(Msg::Failed(format!("Can\u{2019}t start the viewer: {e}"))),
     };
@@ -939,6 +1005,7 @@ fn connect_worker(
                     full_colour: s.full_colour,
                     clipboard: s.clipboard,
                     hook_shortcuts: s.hook_shortcuts,
+                    variable_refresh: s.variable_refresh,
                     scorecard: false,
                 };
                 let (report, m) = match viewer::run(c, prep, opts, &crate::banner()) {
@@ -955,7 +1022,7 @@ fn connect_worker(
                 let until = Instant::now() + Duration::from_secs(15);
                 while next.is_none() && Instant::now() < until {
                     std::thread::sleep(Duration::from_secs(1));
-                    let Ok(prep) = viewer::prepare(mode, s.full_colour) else {
+                    let Ok(prep) = viewer::prepare(mode, s.full_colour).map(auto) else {
                         continue;
                     };
                     if let Ok(c) = Client::connect_with(&device, &host, port, prep.hello) {
@@ -1248,6 +1315,8 @@ impl GlassApp {
                 (p.ok, "Viewing")
             } else if !m.version_ok {
                 (p.weak, "Update Glass")
+            } else if m.asleep.is_some() {
+                (p.weak, "Asleep")
             } else if m.paired {
                 (p.ok, "Ready")
             } else {
@@ -1265,7 +1334,13 @@ impl GlassApp {
                 painter.circle_filled(pos2(r.left() - 9.0, right.y), 4.0, dot.gamma_multiply(a));
             }
             if h > 0.01 {
-                let action = if viewing { "Disconnect" } else { "Connect" };
+                let action = if viewing {
+                    "Disconnect"
+                } else if m.asleep.is_some() {
+                    "Wake"
+                } else {
+                    "Connect"
+                };
                 let g = painter.layout_no_wrap(action.to_string(), semibold(13.0), Color32::WHITE);
                 let pill = Rect::from_min_max(
                     pos2(right.x - g.size().x - 28.0, right.y - 15.0),
@@ -1516,6 +1591,16 @@ impl GlassApp {
                         "Closed \u{00B7} nobody can connect".to_string()
                     };
                     ui.add(egui::Label::new(RichText::new(text).size(13.0).color(p.weak)).truncate());
+                    if on && !svc_on && super::firewall::public_open() == Some(true) {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new("Windows Firewall also lets Glass in on public networks: Settings \u{2192} Network says how to limit it.")
+                                    .size(12.0)
+                                    .color(p.warn),
+                            )
+                            .wrap(),
+                        );
+                    }
                 });
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1781,12 +1866,25 @@ impl eframe::App for GlassApp {
                         }
                         for m in &self.machines {
                             if self.machine_row(ui, m, &p) {
-                                go = Some((m.address.clone(), m.port));
+                                go = Some((m.address.clone(), m.port, m.asleep, m.name.clone()));
                             }
                         }
                     });
-                if let Some((h, port)) = go {
-                    if self.viewing.as_deref() == Some(h.as_str()) {
+                if let Some((h, port, asleep, name)) = go {
+                    if let Some((fp, wired)) = asleep {
+                        // Wake-on-LAN: the magic packet; its row turns
+                        // back into a Connect row when it's on the
+                        // network again.
+                        let sent = glass_core::wake::wake(&self.device, &fp);
+                        let text = if sent == 0 {
+                            "Couldn't send the wake-up (no network?).".to_string()
+                        } else if wired {
+                            format!("Sent the wake-up to {name}. It appears here when it's awake, usually within a minute. If it doesn't, Wake on LAN may be off there: on a PC, Device Manager \u{2192} its network adapter \u{2192} Power Management and Advanced (Wake on Magic Packet), and often in its BIOS too.")
+                        } else {
+                            format!("Sent the wake-up to {name}, but it's only known on Wi-Fi: most PCs can't wake over Wi-Fi, and a Mac needs an Apple TV or HomePod on the network to wake it. A network cable makes it reliable.")
+                        };
+                        self.notice = Some((text, Instant::now()));
+                    } else if self.viewing.as_deref() == Some(h.as_str()) {
                         disconnect_viewer();
                     } else {
                         self.connect(h, port);
@@ -2115,6 +2213,63 @@ impl GlassApp {
                     );
                     ui.label(
                         RichText::new("While viewing, Windows keeps a few shortcuts for itself: the Windows key, Alt+Tab, Ctrl+Esc. From the Keys menu: send them from the Keys menu in the viewer's bar. Sent directly: they go straight to the other computer while Glass is in front, using a keyboard hook, which Windows Defender may mistake for a keylogger. Changes apply from the next session.")
+                            .size(12.5)
+                            .color(p.weak),
+                    );
+                    ui.add_space(10.0);
+
+                    section(ui, "Resolution", p);
+                    segmented(
+                        ui,
+                        &mut s.auto_res,
+                        &[(false, "Always full size"), (true, "Auto")],
+                        p,
+                    );
+                    ui.label(
+                        RichText::new("Auto: when the network can't carry the full size (after the frame rate and the bitrate have come down), a PC host with the virtual display draws its screen smaller, at \u{00BE} or half size in the same shape, and goes back up when there's room. Text is drawn at that size, not shrunk. Always full size: the sharpest picture, whatever the network. Changes apply from the next session.")
+                            .size(12.5)
+                            .color(p.weak),
+                    );
+                    ui.add_space(10.0);
+
+                    section(ui, "Variable refresh", p);
+                    segmented(
+                        ui,
+                        &mut s.variable_refresh,
+                        &[(false, "Off"), (true, "On \u{00B7} G-Sync / FreeSync")],
+                        p,
+                    );
+                    ui.label(
+                        RichText::new("On: in full screen, each frame is shown the moment it arrives instead of at the screen's next refresh, for smoother motion and a little less lag. Only for screens with G-Sync or FreeSync, turned on in the graphics driver's control panel (NVIDIA Control Panel \u{2192} Set up G-SYNC, or AMD Software \u{2192} Display); on other screens the picture can tear. Changes apply from the next session.")
+                            .size(12.5)
+                            .color(p.weak),
+                    );
+                    ui.add_space(10.0);
+
+                    section(ui, "Network", p);
+                    segmented(
+                        ui,
+                        &mut s.anywhere,
+                        &[(false, "Local network and VPN"), (true, "Anywhere")],
+                        p,
+                    );
+                    ui.label(
+                        RichText::new("Who may ask to connect when you share this PC. Local network and VPN (recommended): only addresses on home and office networks and VPNs such as Tailscale. Anywhere: also addresses from the internet, if a port is forwarded to this PC. Away from home, use a VPN such as Tailscale or WireGuard rather than forwarding a port. Everyone still has to pair first. The Glass service always takes the local network and VPNs only. Changes apply the next time sharing starts.")
+                            .size(12.5)
+                            .color(p.weak),
+                    );
+                    if super::firewall::public_open() == Some(true) {
+                        ui.label(
+                            RichText::new("Windows Firewall lets Glass in on public networks too (cafés, hotels). To limit it to private networks: Windows Security \u{2192} Firewall & network protection \u{2192} Allow an app through firewall \u{2192} Change settings \u{2192} Glass: untick Public. Glass doesn't change firewall settings itself.")
+                                .size(12.5)
+                                .color(p.warn),
+                        );
+                    }
+                    ui.add_space(10.0);
+
+                    section(ui, "Waking this PC", p);
+                    ui.label(
+                        RichText::new("Your other devices show this PC as Asleep with a Wake button when it's asleep, once they've connected to it at least once. It wakes reliably over a network cable, with Wake on LAN on: Device Manager \u{2192} Network adapters \u{2192} your Ethernet adapter \u{2192} Power Management (Allow this device to wake the computer, Only allow a magic packet) and Advanced (Wake on Magic Packet); some PCs also need it in the BIOS. Most PCs can't wake over Wi-Fi. Glass doesn't change these settings.")
                             .size(12.5)
                             .color(p.weak),
                     );

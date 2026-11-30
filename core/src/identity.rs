@@ -382,6 +382,11 @@ impl Device {
         self.identity.fingerprint
     }
 
+    /// Where this device's files are (`None`: in memory only).
+    pub fn dir(&self) -> Option<&Path> {
+        self.dir.as_deref()
+    }
+
     fn peers_path(&self) -> Option<PathBuf> {
         self.dir.as_ref().map(|d| d.join("peers.txt"))
     }

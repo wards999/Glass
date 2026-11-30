@@ -519,6 +519,56 @@ pub unsafe extern "C" fn glass_client_set_frame_cap(c: *const Client, hz: u16) {
     (*c).set_frame_cap(hz)
 }
 
+/// This machine's network adapters for Wake-on-LAN: `count` entries of 7
+/// bytes (MAC address, then kind: 1 wired, 2 Wi-Fi). Sent to each viewer.
+///
+/// # Safety
+/// `p` points to `count * 7` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn glass_set_wake_addrs(p: *const u8, count: usize) {
+    if p.is_null() || count == 0 {
+        return crate::wake::set_own(&[]);
+    }
+    let b = std::slice::from_raw_parts(p, count * 7);
+    let addrs: Vec<crate::wake::WakeAddr> = b
+        .as_chunks::<7>()
+        .0
+        .iter()
+        .map(|c| crate::wake::WakeAddr {
+            mac: [c[0], c[1], c[2], c[3], c[4], c[5]],
+            kind: c[6],
+        })
+        .collect();
+    crate::wake::set_own(&addrs);
+}
+
+/// Wake-on-LAN for paired device `fp` (32 bytes): 0 nothing known, 1
+/// known (Wi-Fi only), 2 known with a wired adapter.
+///
+/// # Safety
+/// `d` from `glass_device_open`, `fp` 32 bytes.
+#[no_mangle]
+pub unsafe extern "C" fn glass_wake_known(d: *const DeviceHandle, fp: *const u8) -> u8 {
+    let mut f = [0u8; 32];
+    std::ptr::copy_nonoverlapping(fp, f.as_mut_ptr(), 32);
+    match crate::wake::info(&(*d).0, &f) {
+        None => 0,
+        Some(w) if w.has_wired() => 2,
+        Some(_) => 1,
+    }
+}
+
+/// Sends the magic packet to paired device `fp`. Returns packets sent.
+///
+/// # Safety
+/// `d` from `glass_device_open`, `fp` 32 bytes.
+#[no_mangle]
+pub unsafe extern "C" fn glass_wake(d: *const DeviceHandle, fp: *const u8) -> u32 {
+    let mut f = [0u8; 32];
+    std::ptr::copy_nonoverlapping(fp, f.as_mut_ptr(), 32);
+    crate::wake::wake(&(*d).0, &f) as u32
+}
+
 /// The connected host's paired name (NUL-terminated into `buf`).
 ///
 /// # Safety
@@ -866,6 +916,8 @@ pub unsafe extern "C" fn glass_host_listen(
         ask: None, // LATER: "ask before each connection" on the Mac.
         host_os,
         host_caps,
+        // The local network and VPNs only (M6b). LATER(M6b): a Mac setting.
+        anywhere: false,
         events: Box::new(move |e| {
             let f = events;
             let c = event_c(e);

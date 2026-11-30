@@ -239,6 +239,15 @@
 #define GLASS_CLIP_TO_HELPER 7
 
 /**
+ * Connections from one address, and from all, in `GATE_WINDOW_US`.
+ */
+#define GLASS_GATE_PER_ADDR 8
+
+#define GLASS_GATE_TOTAL 40
+
+#define GLASS_GATE_WINDOW_US 10000000
+
+/**
  * Datagrams the queue holds. Fewer than the receiver's replay window
  * (1024), so packets sent out of order with audio and resends are never
  * refused.
@@ -306,6 +315,16 @@
 #define GLASS_WRONG_TOTAL 10
 
 /**
+ * The least margin asked for (µs): the present call and composition.
+ */
+#define GLASS_MIN_MARGIN_US 1500.0
+
+/**
+ * Shifts smaller than this aren't sent (µs).
+ */
+#define GLASS_DEAD_BAND_US 250.0
+
+/**
  * Protocol version. 7 = M3d: `Hello` lists who sees the viewer, so a host
  * can refuse a connection loop (`REJECT_LOOP`). 6 = M3d: `Welcome` says what the host is (OS) and can
  * do (view modes, 4:4:4), so any host/viewer pair works the same way.
@@ -315,7 +334,7 @@
  * v4 = M6: mutual TLS 1.3, pinned certificates, PIN pairing, AES-GCM sealed
  * datagrams. v3 = M3: input, cursor, `HostNotice`.
  */
-#define GLASS_PROTOCOL_VERSION 19
+#define GLASS_PROTOCOL_VERSION 20
 
 /**
  * Most "seen by" ids a `Hello` carries (no-loop rule).
@@ -346,6 +365,12 @@
  * The host can show the scorecard's test scene (v17).
  */
 #define GLASS_HOST_CAP_SCORECARD 4
+
+/**
+ * Recovers from a loss without a keyframe (v20): send `LostFrames`, wait
+ * for a `FLAG_RECOVERY` frame.
+ */
+#define GLASS_HOST_CAP_RFI 8
 
 /**
  * `Tune` keys (v18): a scorecard session's trial values, so one run can
@@ -401,6 +426,13 @@
  * frame's flags.
  */
 #define GLASS_FLAG_RESENT (1 << 2)
+
+/**
+ * The frame recovers from a loss without a keyframe (v20, reference
+ * invalidation): it refers only to frames before the one the viewer said
+ * was its last good one (`LostFrames`).
+ */
+#define GLASS_FLAG_RECOVERY (1 << 3)
 
 #define GLASS_PUNCH_SIZE 8
 
@@ -460,6 +492,12 @@
  * (`scorecard`) at the viewer's size and refresh, not the screen.
  */
 #define GLASS_CAP_SCORECARD 8
+
+/**
+ * Auto resolution (v20, `resladder`): the host may send a smaller size in
+ * the same shape when the link can't carry the full one.
+ */
+#define GLASS_CAP_AUTO_RES 16
 
 /**
  * `HostNotice` codes: why the host can't do what the viewer expects.
@@ -621,6 +659,27 @@
 #define GLASS_CHROMA_444 1
 
 /**
+ * Bits per pixel the picture needs (at the frame rate sent): about what
+ * HEVC needs for desktop content that moves.
+ */
+#define GLASS_BITS_PER_PIXEL 0.05
+
+/**
+ * How long the limit must stay short before a step down (µs).
+ */
+#define GLASS_DOWN_AFTER_US 3000000
+
+/**
+ * How long it must have room before a step up (µs).
+ */
+#define GLASS_UP_AFTER_US 10000000
+
+/**
+ * The room wanted for a step up (× what the bigger size needs).
+ */
+#define GLASS_UP_ROOM 1.5
+
+/**
  * The newest logs sent per request.
  */
 #define GLASS_NEWEST 8
@@ -745,6 +804,18 @@
 #define GLASS_RING_CAP 4096
 
 #define GLASS_Stage_COUNT 6
+
+/**
+ * The most adapters sent.
+ */
+#define GLASS_WAKE_MAX 4
+
+/**
+ * Adapter kinds.
+ */
+#define GLASS_WAKE_WIRED 1
+
+#define GLASS_WAKE_WIFI 2
 
 /**
  * Why `Client::connect` failed. `repr(i32)` for the C ABI.
@@ -1401,6 +1472,11 @@ typedef struct {
 } GLASS_ClipProgress;
 
 /**
+ * Rungs, percent of the full size (each side).
+ */
+#define GLASS_RUNGS { 100, 75, 50, }
+
+/**
  * NUL-terminated build name (`BUILD`: the test-build tag, or "local").
  * Static; do not free.
  */
@@ -1662,6 +1738,32 @@ void glass_client_set_mode(const GLASS_Client *c, uint8_t mode, bool allow_444);
  * `c` from `glass_client_connect`.
  */
 void glass_client_set_frame_cap(const GLASS_Client *c, uint16_t hz);
+
+/**
+ * This machine's network adapters for Wake-on-LAN: `count` entries of 7
+ * bytes (MAC address, then kind: 1 wired, 2 Wi-Fi). Sent to each viewer.
+ *
+ * # Safety
+ * `p` points to `count * 7` bytes.
+ */
+void glass_set_wake_addrs(const uint8_t *p, size_t count);
+
+/**
+ * Wake-on-LAN for paired device `fp` (32 bytes): 0 nothing known, 1
+ * known (Wi-Fi only), 2 known with a wired adapter.
+ *
+ * # Safety
+ * `d` from `glass_device_open`, `fp` 32 bytes.
+ */
+uint8_t glass_wake_known(const GLASS_DeviceHandle *d, const uint8_t *fp);
+
+/**
+ * Sends the magic packet to paired device `fp`. Returns packets sent.
+ *
+ * # Safety
+ * `d` from `glass_device_open`, `fp` 32 bytes.
+ */
+uint32_t glass_wake(const GLASS_DeviceHandle *d, const uint8_t *fp);
 
 /**
  * The connected host's paired name (NUL-terminated into `buf`).

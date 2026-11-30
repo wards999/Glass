@@ -18,6 +18,7 @@ pub mod desktop;
 mod display;
 pub mod dpapi;
 mod encode;
+mod firewall;
 mod helper;
 mod inject;
 mod mdns;
@@ -104,6 +105,9 @@ pub(crate) struct Args {
     pub(crate) match_res: bool,
     /// Share the clipboard with the viewer (M5c; `--no-clipboard` turns it off).
     pub(crate) clipboard: bool,
+    /// Accept viewers from any address (`--anywhere`); by default only the
+    /// local network and VPNs (M6b).
+    pub(crate) anywhere: bool,
     /// The service's pipes to its helpers (ADR 0017): their name prefix.
     pub(crate) pipes: String,
     pub(crate) out: String,
@@ -123,6 +127,7 @@ pub(crate) fn parse(args: &[String]) -> Res<Args> {
         desktops: false,
         match_res: true,
         clipboard: true,
+        anywhere: false,
         pipes: "Glass".to_string(),
         out: String::new(),
     };
@@ -141,6 +146,7 @@ pub(crate) fn parse(args: &[String]) -> Res<Args> {
             "--desktops" => a.desktops = true,
             "--keep-resolution" => a.match_res = false,
             "--no-clipboard" => a.clipboard = false,
+            "--anywhere" => a.anywhere = true,
             "--pipes" => a.pipes = val()?.to_string(),
             "--chroma" => {
                 a.chroma444 = match val()?.as_str() {
@@ -419,6 +425,11 @@ fn lan_ip() -> Option<std::net::IpAddr> {
 /// Per-session host counters and timing rings.
 struct HostRun {
     frame_id: u32,
+    /// The next frame recovers the viewer from a loss (v20).
+    recovery_next: bool,
+    /// Losses recovered without a keyframe, and ones that needed one.
+    rfi_recoveries: u32,
+    rfi_keyframes: u32,
     encode: StatRing, // capture arrival -> encoded packet out
     /// The same, by colour (the current one in `chroma444`), and for the
     /// still-picture quality frames alone: which of them keeps up with
@@ -545,6 +556,9 @@ impl HostRun {
         Self {
             wifi: wlan::WifiWatch::start(),
             frame_id: 0,
+            recovery_next: false,
+            rfi_recoveries: 0,
+            rfi_keyframes: 0,
             encode: StatRing::new(),
             encode_444: StatRing::new(),
             encode_420: StatRing::new(),
@@ -598,9 +612,17 @@ impl HostRun {
     ) {
         let out = clock::now_us();
         let encode_us = out.saturating_sub(capture_us) as u32;
+        // The first frame after a reference invalidation recovers the
+        // viewer from its loss (v20).
+        let recovery = !key && std::mem::take(&mut self.recovery_next);
         let f = OutFrame {
             frame_id: self.frame_id,
-            flags: if key { FLAG_IDR } else { 0 },
+            flags: if key { FLAG_IDR } else { 0 }
+                | if recovery {
+                    glass_core::protocol::FLAG_RECOVERY
+                } else {
+                    0
+                },
             capture_ts_us: capture_us,
             encode_us,
             input_seq,
@@ -728,6 +750,13 @@ pub(crate) trait ViewerLink {
     fn last_key_us(&self) -> u64;
     /// The viewer's frame-rate cap (frames a second), if it set one.
     fn frame_cap(&self) -> Option<u32>;
+    /// The viewer's refresh period (ns), and the send shift it asked for
+    /// since the last call (µs; `Pace`, v20).
+    fn pace_period_ns(&self) -> Option<u32>;
+    fn take_pace_shift(&self) -> i32;
+    /// The viewer lost every frame captured after this (µs), if it said
+    /// so since the last call (`LostFrames`, v20).
+    fn take_lost_frames(&self) -> Option<u64>;
     fn send_stream_change(&mut self, info: StreamInfo) -> std::io::Result<()>;
     fn input_seq(&self) -> u32;
     fn send_frame(&mut self, f: &OutFrame, data: &[u8]) -> std::io::Result<bool>;
@@ -773,6 +802,15 @@ impl ViewerLink for HostSession {
     }
     fn frame_cap(&self) -> Option<u32> {
         HostSession::frame_cap(self)
+    }
+    fn pace_period_ns(&self) -> Option<u32> {
+        HostSession::pace_period_ns(self)
+    }
+    fn take_pace_shift(&self) -> i32 {
+        HostSession::take_pace_shift(self)
+    }
+    fn take_lost_frames(&self) -> Option<u64> {
+        HostSession::take_lost_frames(self)
     }
     fn send_stream_change(&mut self, info: StreamInfo) -> std::io::Result<()> {
         HostSession::send_stream_change(self, info)
@@ -910,7 +948,16 @@ pub fn host_with(args: &[String], ui: HostUi) -> Res<()> {
         // 4:4:4 switchable mid-session; view modes need a virtual display (M7).
         // No view switching mid-session (see `media_session`): the view is
         // the one the viewer asks for when it connects.
-        host_caps: glass_core::protocol::HOST_CAP_444 | glass_core::protocol::HOST_CAP_SCORECARD,
+        // View modes mid-session: the virtual display resized in place.
+        host_caps: glass_core::protocol::HOST_CAP_444
+            | glass_core::protocol::HOST_CAP_SCORECARD
+            | glass_core::protocol::HOST_CAP_RFI
+            | if vdisplay::installed() {
+                glass_core::protocol::HOST_CAP_VIEW_MODES
+            } else {
+                0
+            },
+        anywhere: a.anywhere,
     };
     let mut listener = if a.local {
         HostListener::bind_on(std::net::Ipv4Addr::LOCALHOST, a.port, device.clone(), opts)?
@@ -1166,10 +1213,110 @@ pub(crate) fn media_session<V: ViewerLink>(
     let mut report = String::new();
     let mut blocked_by: Vec<String> = Vec::new();
     let mut blocked_us = 0u64;
+    // The virtual display stays for the whole session; a view change
+    // resizes it in place (m5-test45: making it again at each change failed
+    // and left it on). Every view's size goes into the driver's settings up
+    // front, so the sizes are there whenever the driver (re)starts.
+    let mut virt: Option<vscreen::Session> = None;
+    let mut shown_mode = mode;
+    // Auto resolution (§5e): the ladder's rung (0: full size).
+    let auto_res = session.viewer().caps & glass_core::protocol::CAP_AUTO_RES != 0;
+    let mut rung = 0usize;
+    let mut shown_rung = 0usize;
+    let sized = |mode: u8, rung: usize, v: &glass_core::net::ViewerHello| {
+        vscreen::size_for(mode, v, (mon.width, mon.height)).map(|(w, h, hz)| {
+            let (w, h) = glass_core::resladder::rung_size(w, h, rung);
+            (w, h, hz)
+        })
+    };
+    if modes {
+        use glass_core::protocol::{
+            MODE_FIT, MODE_FIT_LARGER, MODE_FIT_MORE_SPACE, MODE_HOST_SCREEN,
+        };
+        let v = session.viewer();
+        for m in [
+            MODE_HOST_SCREEN,
+            MODE_FIT_LARGER,
+            MODE_FIT_MORE_SPACE,
+            MODE_FIT,
+        ] {
+            if m == mode {
+                continue;
+            }
+            if let Some((vw, vh, hz)) = vscreen::size_for(m, &v, (mon.width, mon.height)) {
+                let _ = vdisplay::note_mode(vw, vh, hz, &gpu.name);
+            }
+        }
+        if auto_res {
+            for r in (1..glass_core::resladder::RUNGS.len()).rev() {
+                if let Some((vw, vh, hz)) = sized(mode, r, &v) {
+                    let _ = vdisplay::note_mode(vw, vh, hz, &gpu.name);
+                }
+            }
+        }
+    }
     loop {
-        (w, h, fps) = (base_w, base_h, base_fps);
-        let mut virt: Option<vscreen::Session> = None;
-        if modes {
+        if virt.is_none() {
+            (w, h, fps) = (base_w, base_h, base_fps);
+        }
+        if let (true, Some(vs)) = (modes, virt.as_ref()) {
+            let v = session.viewer();
+            let size = sized(mode, rung, &v);
+            let resized = size.is_some_and(|(vw, vh, hz)| vs.resize(vw, vh, hz));
+            if resized {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
+            let found = capture::monitors()?.into_iter().find(|m| m.name == vs.name);
+            match found.map(|nm| capture_again(gpu, &nm, a.desktops).map(|c| (nm, c))) {
+                Some(Ok((nm, c))) => {
+                    *cap = c;
+                    (w, h) = cap.size();
+                    fps = nm.refresh_hz.max(1);
+                    *remap.lock().unwrap_or_else(|e| e.into_inner()) = Some(inject::Rect {
+                        left: nm.left,
+                        top: nm.top,
+                        width: nm.width as i32,
+                        height: nm.height as i32,
+                    });
+                }
+                _ => {
+                    say("The virtual display went away: ending the session.");
+                    break;
+                }
+            }
+            if resized {
+                let why = if rung != shown_rung {
+                    format!(
+                        "auto resolution, {}% (the link's limit)",
+                        glass_core::resladder::RUNGS[rung]
+                    )
+                } else {
+                    vscreen::mode_label(mode).to_string()
+                };
+                shown_mode = mode;
+                shown_rung = rung;
+                say(&format!(
+                    "Virtual display resized to {w}x{h} at {fps} Hz for the viewer ({why})."
+                ));
+                let _ = writeln!(
+                    report,
+                    "  view changed ({why}): the virtual display resized in place to {w}x{h} @ {fps} Hz\n"
+                );
+            } else {
+                say(&format!(
+                    "The virtual display doesn't have the size for {} yet (it's added for when its driver next starts): the view stays {}.",
+                    vscreen::mode_label(mode),
+                    vscreen::mode_label(shown_mode)
+                ));
+                let _ = writeln!(
+                    report,
+                    "  view change to {} refused: the virtual display doesn't offer that size until its driver restarts\n",
+                    vscreen::mode_label(mode)
+                );
+                mode = shown_mode;
+                rung = shown_rung;
+            }
+        } else if modes {
             let v = session.viewer();
             match vscreen::size_for(mode, &v, (mon.width, mon.height)) {
                 None => {
@@ -1202,6 +1349,7 @@ pub(crate) fn media_session<V: ViewerLink>(
                                     v.scale_pct
                                 );
                                 virt = Some(vs);
+                                shown_mode = mode;
                             }
                             other => {
                                 drop(vs);
@@ -1275,29 +1423,33 @@ pub(crate) fn media_session<V: ViewerLink>(
                 } else {
                     glass_core::protocol::MODE_HOST_SCREEN
                 },
-                // Not mid-session (m5-test45: rebuilding the virtual
-                // display at each view change failed and left it on, and a
-                // colour change carrying another view number was taken for
-                // one, so neither changed): the view is the one asked for
-                // when connecting. LATER: change its size in place.
-                switchable: false,
+                // Mid-session with the virtual display: resized in place
+                // (above). Without it, the view is this PC's screen.
+                switchable: virt.is_some(),
                 chroma444: chroma_pref,
+                auto_res: auto_res && virt.is_some(),
+                full: vscreen::size_for(mode, &session.viewer(), (mon.width, mon.height))
+                    .map_or((w, h), |(fw, fh, _)| (fw, fh)),
+                rung,
             },
             switched.is_some() || virt.is_some() || scorecard,
             blocking,
             stop,
             end,
         );
-        if let Some(vs) = virt.take() {
-            // The PC's own screens back (even if the session failed), and
-            // capture on them for whatever comes next.
-            drop(vs);
-            std::thread::sleep(std::time::Duration::from_millis(500));
-            *remap.lock().unwrap_or_else(|e| e.into_inner()) = None;
-            if let Ok(c) = capture_again(gpu, mon, a.desktops) {
-                *cap = c;
+        let ending = !matches!(&session_result, Ok((_, _, _, Some(_)))) || !session.connected();
+        if ending {
+            if let Some(vs) = virt.take() {
+                // The PC's own screens back (even if the session failed),
+                // and capture on them for whatever comes next.
+                drop(vs);
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                *remap.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                if let Ok(c) = capture_again(gpu, mon, a.desktops) {
+                    *cap = c;
+                }
+                say("This PC's monitor is back.");
             }
-            say("This PC's monitor is back.");
         }
         if scorecard {
             if let Ok(c) = capture_again(gpu, mon, a.desktops) {
@@ -1316,17 +1468,15 @@ pub(crate) fn media_session<V: ViewerLink>(
         }
         blocked_us += us;
         match next {
-            Some((m, c)) if session.connected() => {
-                say(&format!(
-                    "The viewer switched the view to {}.",
-                    vscreen::mode_label(m)
-                ));
-                let _ = writeln!(
-                    report,
-                    "  view changed to {} (the virtual display made again at its size)\n",
-                    vscreen::mode_label(m)
-                );
+            Some((m, c, r)) if session.connected() => {
+                if m != mode {
+                    say(&format!(
+                        "The viewer switched the view to {}.",
+                        vscreen::mode_label(m)
+                    ));
+                }
                 mode = m;
+                rung = r;
                 chroma_pref = Some(c);
             }
             _ => break,
@@ -1375,11 +1525,16 @@ struct View {
     mode: u8,
     switchable: bool,
     chroma444: Option<bool>,
+    /// Auto resolution (`CAP_AUTO_RES`, the virtual display only): the
+    /// view's full size and the ladder's rung now.
+    auto_res: bool,
+    full: (u32, u32),
+    rung: usize,
 }
 
 /// A run's report, what blocked input (names, µs), and the view and colour
 /// the viewer switched to, if that's why it ended.
-type RunEnd = (String, Vec<String>, u64, Option<(u8, bool)>);
+type RunEnd = (String, Vec<String>, u64, Option<(u8, bool, usize)>);
 
 #[allow(clippy::too_many_arguments)]
 fn run_session<V: ViewerLink>(
@@ -1444,7 +1599,8 @@ fn run_session<V: ViewerLink>(
         && view
             .chroma444
             .unwrap_or(v.caps & glass_core::protocol::CAP_PREFER_420 == 0);
-    let mut next_view: Option<(u8, bool)> = None;
+    let mut next_view: Option<(u8, bool, usize)> = None;
+    let mut ladder = glass_core::resladder::ResLadder::new(view.rung);
     // A scorecard session's trial values (SPEC section 0, "Good enough"):
     // one run compares several without a new build. Ignored otherwise.
     let trials = v.caps & glass_core::protocol::CAP_SCORECARD != 0;
@@ -1515,14 +1671,19 @@ fn run_session<V: ViewerLink>(
     // Only at a lowered rate (frames several refreshes apart): at the full
     // rate it fought the capture's own timing (loopback: 61 late per 1000
     // against 24-44).
-    let slot = |last: u64, now: u64, hz: u32| -> u64 {
-        let gap = 1_000_000 / hz.max(1) as u64;
+    // v20: the grid is whole refreshes of the viewer's screen, at its
+    // exact period, moved by the shifts it asks for so frames come ready
+    // just before its refreshes (`phaselock`).
+    let slot = |last: u64, now: u64, hz: u32, (period, shift): (u32, i32)| -> u64 {
+        let gap = glass_core::phaselock::grid_gap_us(hz, period);
         if hz < low_hz && last > 0 && now.saturating_sub(last) < gap * 2 {
-            (last + gap).max(now.saturating_sub(gap / 2))
+            let shift = shift.clamp(-(gap as i32) / 4, gap as i32 / 4);
+            ((last + gap).max(now.saturating_sub(gap / 2)) as i64 + shift as i64) as u64
         } else {
             now
         }
     };
+    let pace = |s: &V| (s.pace_period_ns().unwrap_or(0), s.take_pace_shift());
     // The encoder's own lever: when a frame takes longer to encode than 80 %
     // of the gap between frames, the next step down (the viewer's refresh,
     // then half, a third); each is a whole number of the viewer's refreshes,
@@ -1604,6 +1765,24 @@ fn run_session<V: ViewerLink>(
             }
         }
         pending_idr |= session.take_keyframe_request();
+        // A loss the viewer wants recovered without a keyframe (v20): the
+        // encoder stops referring to the frames it lost, and the last
+        // picture goes again at once, marked as the recovery point.
+        if let Some(good) = session.take_lost_frames() {
+            if !pending_idr && enc.invalidate_after(good as i64) && enc.has_last() {
+                run.recovery_next = true;
+                run.rfi_recoveries += 1;
+                let now = clock::now_us();
+                let input_seq = session.input_seq();
+                enc.encode_last(now as i64, false, |data, key, _| {
+                    run.on_packet(session, now, input_seq, data, key)
+                })?;
+                last_sent = now;
+            } else {
+                run.rfi_keyframes += 1;
+                pending_idr = true;
+            }
+        }
         // Rate control (M5): the viewer's limit, never above ours. FFmpeg's
         // NVENC makes a keyframe at every bitrate change (m5-test10: 68 IDRs
         // for 63 changes, each at the worst moment), so the first lever is
@@ -1715,12 +1894,22 @@ fn run_session<V: ViewerLink>(
             }
         }
         run.send_hz = send_hz;
+        // Auto resolution, after the frame rate and bitrate: a smaller
+        // size in the same shape when the viewer's limit can't carry this
+        // one (the caller resizes the virtual display).
+        if view.auto_res {
+            let l = limit.unwrap_or(0) as f64;
+            if let Some(r) = ladder.tick(clock::now_us(), l, view.full, send_hz) {
+                next_view = Some((view.mode, chroma444, r));
+                break;
+            }
+        }
         // The viewer switched view (a virtual display at another size: the
         // caller makes it again) or colour (4:2:0 <-> 4:4:4).
         if let Some((mode, allow)) = session.take_mode_request() {
             let want = allow && can_444;
             if view.switchable && mode != view.mode {
-                next_view = Some((mode, want));
+                next_view = Some((mode, want, view.rung));
                 break;
             }
             if want != chroma444 {
@@ -1825,7 +2014,7 @@ fn run_session<V: ViewerLink>(
                 continue;
             }
             held = None;
-            last_sent = slot(last_sent, arrival, send_hz);
+            last_sent = slot(last_sent, arrival, send_hz, pace(&*session));
             let idr = std::mem::take(&mut pending_idr);
             let input_seq = session.input_seq();
             sent_sharp = false;
@@ -1925,7 +2114,7 @@ fn run_session<V: ViewerLink>(
         if held.is_some() && clock::now_us().saturating_sub(last_sent) >= min_gap {
             held = None;
             let now = clock::now_us();
-            last_sent = slot(last_sent, now, send_hz);
+            last_sent = slot(last_sent, now, send_hz, pace(&*session));
             run.capped = run.capped.saturating_sub(1); // it went after all
             let idr = std::mem::take(&mut pending_idr);
             let input_seq = session.input_seq();
@@ -2125,6 +2314,13 @@ fn host_report<V: ViewerLink>(
             run.refine_bytes as f64 / 1024.0,
             run.first_sharp,
             run.encoder
+        );
+    }
+    if run.rfi_recoveries + run.rfi_keyframes > 0 {
+        let _ = writeln!(
+            r,
+            "  losses the viewer reported: {} recovered without a keyframe (reference invalidation), {} needed one",
+            run.rfi_recoveries, run.rfi_keyframes
         );
     }
     let _ = writeln!(r, "{}", fmt_line("encode", &run.encode.summary()));

@@ -9,7 +9,7 @@
 /// announces new stream parameters mid-session (`StreamChange`).
 /// v4 = M6: mutual TLS 1.3, pinned certificates, PIN pairing, AES-GCM sealed
 /// datagrams. v3 = M3: input, cursor, `HostNotice`.
-pub const PROTOCOL_VERSION: u8 = 19;
+pub const PROTOCOL_VERSION: u8 = 20;
 
 /// Most "seen by" ids a `Hello` carries (no-loop rule).
 pub const MAX_SEEN_BY: usize = 8;
@@ -26,6 +26,9 @@ pub const HOST_CAP_VIEW_MODES: u8 = 1;
 pub const HOST_CAP_444: u8 = 2;
 /// The host can show the scorecard's test scene (v17).
 pub const HOST_CAP_SCORECARD: u8 = 4;
+/// Recovers from a loss without a keyframe (v20): send `LostFrames`, wait
+/// for a `FLAG_RECOVERY` frame.
+pub const HOST_CAP_RFI: u8 = 8;
 
 /// `Tune` keys (v18): a scorecard session's trial values, so one run can
 /// compare several without a new build (SPEC section 0, "Good enough").
@@ -54,6 +57,10 @@ pub const FLAG_REFINEMENT: u8 = 1 << 1;
 /// This packet is a resend, asked for with a [`Nack`] (M4). Not part of the
 /// frame's flags.
 pub const FLAG_RESENT: u8 = 1 << 2;
+/// The frame recovers from a loss without a keyframe (v20, reference
+/// invalidation): it refers only to frames before the one the viewer said
+/// was its last good one (`LostFrames`).
+pub const FLAG_RECOVERY: u8 = 1 << 3;
 
 /// Header at the start of every video packet. Fixed size, big-endian.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -321,6 +328,9 @@ pub const CAP_RESULTS_ONLY: u8 = 4;
 /// A scorecard session (v17, ADR 0033): stream the test scene
 /// (`scorecard`) at the viewer's size and refresh, not the screen.
 pub const CAP_SCORECARD: u8 = 8;
+/// Auto resolution (v20, `resladder`): the host may send a smaller size in
+/// the same shape when the link can't carry the full one.
+pub const CAP_AUTO_RES: u8 = 16;
 
 /// `HostNotice` codes: why the host can't do what the viewer expects.
 pub const NOTICE_NONE: u8 = 0;
@@ -468,6 +478,26 @@ pub enum Control {
     FrameCap {
         hz: u16,
     },
+    /// Client -> host (v20): the viewer's exact refresh period, and how far
+    /// to move the host's sending (µs; negative: earlier) so frames come
+    /// ready a safe margin before its screen refreshes (`phaselock`).
+    Pace {
+        period_ns: u32,
+        shift_us: i32,
+    },
+    /// Host -> client (v20), after `Welcome`: its network adapters'
+    /// hardware addresses, for Wake-on-LAN (`wake`). `count` of them used.
+    HostWake {
+        count: u8,
+        addrs: [crate::wake::WakeAddr; crate::wake::WAKE_MAX],
+    },
+    /// Client -> host (v20, `HOST_CAP_RFI`): every frame captured after
+    /// `good_capture_us` (the last one this viewer decoded) is lost to it.
+    /// The host stops referring to them and marks its next frame
+    /// `FLAG_RECOVERY`, or sends a keyframe if it can't.
+    LostFrames {
+        good_capture_us: u64,
+    },
 }
 
 /// Largest encoded control message (including the 2-byte length).
@@ -499,6 +529,9 @@ impl Control {
             Control::VideoRate { .. } => 23,
             Control::Tune { .. } => 25,
             Control::FrameCap { .. } => 26,
+            Control::Pace { .. } => 27,
+            Control::HostWake { .. } => 28,
+            Control::LostFrames { .. } => 29,
         }
     }
 
@@ -543,6 +576,21 @@ impl Control {
                 put(&value.to_be_bytes());
             }
             Control::FrameCap { hz } => put(&hz.to_be_bytes()),
+            Control::Pace {
+                period_ns,
+                shift_us,
+            } => {
+                put(&period_ns.to_be_bytes());
+                put(&shift_us.to_be_bytes());
+            }
+            Control::LostFrames { good_capture_us } => put(&good_capture_us.to_be_bytes()),
+            Control::HostWake { count, addrs } => {
+                put(&[count]);
+                for a in addrs {
+                    put(&a.mac);
+                    put(&[a.kind]);
+                }
+            }
             Control::StreamChange { info } => {
                 put(&[info.codec, info.chroma, info.mode, 0]);
                 put(&info.width.to_be_bytes());
@@ -634,6 +682,9 @@ impl Control {
             23 => 4,
             25 => 5,
             26 => 2,
+            27 => 8,
+            28 => 1 + 7 * crate::wake::WAKE_MAX,
+            29 => 8,
             _ => return Err(ControlError::Malformed),
         };
         if b.len() != want {
@@ -694,6 +745,23 @@ impl Control {
                 value: u32_at(1),
             },
             26 => Control::FrameCap { hz: u16_at(0) },
+            27 => Control::Pace {
+                period_ns: u32_at(0),
+                shift_us: u32_at(4) as i32,
+            },
+            29 => Control::LostFrames {
+                good_capture_us: u64_at(0),
+            },
+            28 => Control::HostWake {
+                count: b[0].min(crate::wake::WAKE_MAX as u8),
+                addrs: std::array::from_fn(|i| {
+                    let at = 1 + i * 7;
+                    crate::wake::WakeAddr {
+                        mac: b[at..at + 6].try_into().unwrap(),
+                        kind: b[at + 6],
+                    }
+                }),
+            },
             _ => Control::Bye,
         };
         Ok(msg)
@@ -1043,6 +1111,28 @@ mod tests {
                 value: 16,
             },
             Control::FrameCap { hz: 82 },
+            Control::Pace {
+                period_ns: 6_060_606,
+                shift_us: -1_234,
+            },
+            Control::LostFrames {
+                good_capture_us: 123_456_789_012,
+            },
+            Control::HostWake {
+                count: 2,
+                addrs: [
+                    crate::wake::WakeAddr {
+                        mac: [1, 2, 3, 4, 5, 6],
+                        kind: crate::wake::WAKE_WIRED,
+                    },
+                    crate::wake::WakeAddr {
+                        mac: [0xa, 0xb, 0xc, 0xd, 0xe, 0xf],
+                        kind: crate::wake::WAKE_WIFI,
+                    },
+                    Default::default(),
+                    Default::default(),
+                ],
+            },
             Control::StreamChange {
                 info: StreamInfo {
                     codec: 1,

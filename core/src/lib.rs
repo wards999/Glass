@@ -9,6 +9,8 @@ pub mod clipboard;
 pub mod clock;
 pub mod fec;
 pub mod ffi;
+#[cfg(any(test, feature = "fuzzing"))]
+pub mod fuzzsmoke;
 pub mod identity;
 pub mod input;
 pub mod keymap;
@@ -17,17 +19,20 @@ pub mod net;
 pub mod pacer;
 pub mod packet;
 pub mod pairing;
+pub mod phaselock;
 pub mod protocol;
 pub mod qos;
 pub mod ratecontrol;
 pub mod recording;
 pub mod replay;
+pub mod resladder;
 pub mod results;
 pub mod scorecard;
 pub mod seal;
 pub mod spikes;
 pub mod stats;
 mod tls;
+pub mod wake;
 
 /// Crate version, e.g. "0.0.1".
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

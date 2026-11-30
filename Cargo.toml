@@ -1,6 +1,8 @@
 [workspace]
 resolver = "2"
 members = ["core", "app-win", "tools/losssim"]
+# cargo fuzz (nightly): its own workspace.
+exclude = ["core/fuzz"]
 
 [workspace.package]
 version = "0.0.1"

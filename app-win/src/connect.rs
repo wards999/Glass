@@ -55,6 +55,7 @@ pub fn connect(args: &[String]) -> Res<()> {
     let (mut addr, mut pin, mut seconds, mut log) = (None, None, None, None);
     let mut view: Option<u8> = None;
     let mut trials: Vec<Vec<(u8, u32)>> = Vec::new();
+    let mut auto_res = false;
     let mut opts = Options {
         windowed: false,
         seconds: None,
@@ -63,6 +64,7 @@ pub fn connect(args: &[String]) -> Res<()> {
         full_colour: false,
         clipboard: true,
         hook_shortcuts: false,
+        variable_refresh: false,
         scorecard: false,
     };
     let mut it = args.iter();
@@ -77,6 +79,8 @@ pub fn connect(args: &[String]) -> Res<()> {
             "--try" => trials = parse_trials(val()?)?,
             "--no-clipboard" => opts.clipboard = false,
             "--hook-shortcuts" => opts.hook_shortcuts = true,
+            "--vrr" => opts.variable_refresh = true,
+            "--auto-res" => auto_res = true,
             "--colour" | "--color" => {
                 opts.full_colour = match val()?.as_str() {
                     "444" | "4:4:4" => true,
@@ -159,6 +163,9 @@ pub fn connect(args: &[String]) -> Res<()> {
     let mut prep = viewer::prepare(mode, opts.full_colour)?;
     if opts.scorecard {
         prep.hello.caps |= glass_core::protocol::CAP_SCORECARD;
+    }
+    if auto_res {
+        prep.hello.caps |= glass_core::protocol::CAP_AUTO_RES;
     }
     let hello = prep.hello;
 

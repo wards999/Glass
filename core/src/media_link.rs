@@ -47,6 +47,13 @@ pub enum ToHelper {
     },
     /// The viewer's frame-rate cap (0: none).
     FrameCap(u16),
+    /// The viewer's refresh period (ns) and a send shift (µs; `Pace`).
+    Pace {
+        period_ns: u32,
+        shift_us: i32,
+    },
+    /// The viewer lost every frame captured after this (µs; `LostFrames`).
+    LostFrames(u64),
 }
 
 /// Helper → broker. Borrowed from the read buffer.
@@ -60,6 +67,8 @@ pub enum ToBroker<'a> {
     },
     Frame {
         key: bool,
+        /// `FLAG_RECOVERY` (v20).
+        recovery: bool,
         capture_us: u64,
         encode_us: u32,
         input_seq: u32,
@@ -87,6 +96,8 @@ const STOP: u8 = 6;
 const BITRATE: u8 = 8;
 const TUNE: u8 = 9;
 const FRAME_CAP: u8 = 10;
+const PACE: u8 = 11;
+const LOST_FRAMES: u8 = 12;
 /// Broker → clipboard helper: a clipboard control message from the viewer.
 pub const CLIP_TO_HELPER: u8 = 7;
 
@@ -200,6 +211,18 @@ impl ToHelper {
                 begin(out, FRAME_CAP);
                 out.extend_from_slice(&hz.to_le_bytes());
             }
+            ToHelper::LostFrames(t) => {
+                begin(out, LOST_FRAMES);
+                out.extend_from_slice(&t.to_le_bytes());
+            }
+            ToHelper::Pace {
+                period_ns,
+                shift_us,
+            } => {
+                begin(out, PACE);
+                out.extend_from_slice(&period_ns.to_le_bytes());
+                out.extend_from_slice(&shift_us.to_le_bytes());
+            }
         }
         finish(out);
     }
@@ -251,6 +274,11 @@ impl ToHelper {
                 value: b.u32()?,
             },
             FRAME_CAP => ToHelper::FrameCap(b.u16()?),
+            LOST_FRAMES => ToHelper::LostFrames(b.u64()?),
+            PACE => ToHelper::Pace {
+                period_ns: b.u32()?,
+                shift_us: b.u32()? as i32,
+            },
             _ => return None,
         })
     }
@@ -268,13 +296,14 @@ impl<'a> ToBroker<'a> {
             }
             ToBroker::Frame {
                 key,
+                recovery,
                 capture_us,
                 encode_us,
                 input_seq,
                 data,
             } => {
                 begin(out, FRAME);
-                out.push(*key as u8);
+                out.push(*key as u8 | (*recovery as u8) << 1);
                 out.extend_from_slice(&capture_us.to_le_bytes());
                 out.extend_from_slice(&encode_us.to_le_bytes());
                 out.extend_from_slice(&input_seq.to_le_bytes());
@@ -328,13 +357,17 @@ impl<'a> ToBroker<'a> {
                 height: b.u16()?,
                 fps: b.u16()?,
             },
-            FRAME => ToBroker::Frame {
-                key: b.u8()? != 0,
-                capture_us: b.u64()?,
-                encode_us: b.u32()?,
-                input_seq: b.u32()?,
-                data: b.rest(),
-            },
+            FRAME => {
+                let f = b.u8()?;
+                ToBroker::Frame {
+                    key: f & 1 != 0,
+                    recovery: f & 2 != 0,
+                    capture_us: b.u64()?,
+                    encode_us: b.u32()?,
+                    input_seq: b.u32()?,
+                    data: b.rest(),
+                }
+            }
             STREAM_CHANGE => ToBroker::StreamChange(StreamInfo {
                 codec: b.u8()?,
                 chroma: b.u8()?,
@@ -417,6 +450,11 @@ mod tests {
             ToHelper::Keyframe,
             ToHelper::Tune { key: 1, value: 16 },
             ToHelper::FrameCap(82),
+            ToHelper::Pace {
+                period_ns: 6_060_606,
+                shift_us: -1_234,
+            },
+            ToHelper::LostFrames(123_456_789),
             ToHelper::SetMode {
                 mode: 2,
                 allow_444: true,
@@ -453,6 +491,7 @@ mod tests {
             },
             ToBroker::Frame {
                 key: true,
+                recovery: false,
                 capture_us: 1 << 40,
                 encode_us: 6_500,
                 input_seq: 77,

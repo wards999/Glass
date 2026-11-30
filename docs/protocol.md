@@ -82,8 +82,8 @@ Framing (inside TLS): `u16 length` (type + body) · `u8 type` · body. Max
 
 | Type | Name | Direction | Body |
 |---|---|---|---|
-| 1 | Hello | viewer → host | `version u8`, `display_w u16`, `display_h u16`, `refresh_hz u16` (the viewer's screen in pixels, 0 = unknown), `scale_pct u16` (its display scaling in percent, e.g. 200 on a Retina Mac; 0 = unknown), `caps u8` (bit 0: can decode HEVC 4:4:4; bit 1: start in 4:2:0; bit 2: results only, below; bit 3: scorecard, below), `mode u8` (view mode wanted, below), `seen_count u8`, then `seen_count` × 8 bytes (≤ 8): the machines that currently see the viewer (first 8 bytes of their fingerprints). A host that is the viewer, or finds itself on that list, answers `Reject(7 loop)`. |
-| 2 | Welcome | host → viewer | `version u8`, `codec u8`, `chroma u8`, `mode u8`, `width u16`, `height u16`, `fps u16`, `udp_port u16`, `session_id u32`, `host_os u8` (0 unknown, 1 Windows, 2 Mac), `host_caps u8` (bit 0: view modes, bit 1: 4:4:4 switchable, bit 2: scorecard test scene) |
+| 1 | Hello | viewer → host | `version u8`, `display_w u16`, `display_h u16`, `refresh_hz u16` (the viewer's screen in pixels, 0 = unknown), `scale_pct u16` (its display scaling in percent, e.g. 200 on a Retina Mac; 0 = unknown), `caps u8` (bit 0: can decode HEVC 4:4:4; bit 1: start in 4:2:0; bit 2: results only, below; bit 3: scorecard, below; bit 4: auto resolution, v20), `mode u8` (view mode wanted, below), `seen_count u8`, then `seen_count` × 8 bytes (≤ 8): the machines that currently see the viewer (first 8 bytes of their fingerprints). A host that is the viewer, or finds itself on that list, answers `Reject(7 loop)`. |
+| 2 | Welcome | host → viewer | `version u8`, `codec u8`, `chroma u8`, `mode u8`, `width u16`, `height u16`, `fps u16`, `udp_port u16`, `session_id u32`, `host_os u8` (0 unknown, 1 Windows, 2 Mac), `host_caps u8` (bit 0: view modes, bit 1: 4:4:4 switchable, bit 2: scorecard test scene; bit 3: recovers from loss without a keyframe, v20) |
 | 3 | Reject | host → viewer | `reason u8`: 1 version mismatch, 2 busy, 3 not paired, 4 denied by the host's user, 5 pairing locked (too many wrong PINs), 6 wrong or expired PIN |
 | 4 | Ping | viewer → host | `seq u32`, `client_ts u64` |
 | 5 | Pong | host → viewer | `seq u32`, `client_ts u64` (echoed), `host_ts u64` (host clock when the Ping was read) |
@@ -98,6 +98,9 @@ Framing (inside TLS): `u16 length` (type + body) · `u8 type` · body. Max
 | 14 | PairConfirm | either | HMAC-SHA256, 32 bytes |
 | 15 | SetMode | viewer → host | `mode u8`, `allow_444 u8` (0 asks for 4:2:0, e.g. after 4:4:4 failed to decode). A host that can't change ignores it. |
 | 26 | FrameCap | viewer → host | `hz u16`: at most this many frames a second, 0 none (v19) |
+| 29 | LostFrames | viewer → host | `good_capture_us u64`: every frame captured after this one (the viewer's last good frame) is lost to it; recover without a keyframe if possible (v20) |
+| 28 | HostWake | host → viewer | `count u8`, then 4 × (`mac [6]`, `kind u8`: 1 wired, 2 Wi-Fi): the host's adapters for Wake-on-LAN, sent after Welcome (v20) |
+| 27 | Pace | viewer → host | `period_ns u32, shift_us i32`: the viewer's exact refresh period, and how far to move the host's sending (negative: earlier) (v20) |
 | 25 | Tune | viewer → host | `key u8`, `value u32`: a scorecard session's trial value (v18; ignored outside scorecard sessions) |
 | 16 | StreamChange | host → viewer | `codec u8`, `chroma u8`, `mode u8`, `reserved u8`, `width u16`, `height u16`, `fps u16`: frames have these parameters from the next IDR on. |
 | 17 | ClipChunk | either | `id u32`, `kind u8`, `total u32` (the item's size, 1 B–16 MB), `offset u32`, then up to 60 000 bytes of data. An item is sent as chunks of one `id`, in order (`offset` 0, 60 000, …), and is whole once `total` bytes have arrived. A chunk that doesn't continue the current item drops it. Kinds: **1** text (UTF-8, `\n` line endings), sent when copied and put on the receiver's clipboard; **4** a picture offer (`size u64`, its PNG's size); **3** a files offer (a file list, below); **2** a PNG, the answer to a `FileRequest` for a picture offer. Sent when the sender's clipboard changes, never echoing back what just arrived; interleaved with other control messages. A newer copy replaces anything not yet sent, and only the latest offer can be fetched. |
@@ -211,7 +214,7 @@ Header (24 bytes):
 |---|---|---|---|
 | 0 | 1 | version | `PROTOCOL_VERSION` (4). Mismatch → drop. |
 | 1 | 1 | stream_id | 0 (video) |
-| 2 | 1 | flags | bit 0 `IDR`, bit 1 `REFINEMENT`, bit 2 `RESENT` (an answer to a NACK, data packets only); others 0 |
+| 2 | 1 | flags | bit 0 `IDR`, bit 1 `REFINEMENT`, bit 2 `RESENT` (an answer to a NACK, data packets only), bit 3 `RECOVERY` (v20: refers only to frames up to the viewer's last good one); others 0 |
 | 3 | 1 | reserved | 0 |
 | 4 | 4 | frame_id | +1 per sent frame, wraps |
 | 8 | 2 | packet_index | must be `< packet_count` |
@@ -334,6 +337,10 @@ protocol version, `fp` first 8 bytes of the fingerprint (hex), `ip`, `port`.
 Advisory only: trust comes from the pinned fingerprint, never from discovery.
 
 ## Changelog
+- v20 — Recovery from loss without a keyframe: a host that can sets `host_caps` bit 3. After a loss, the viewer withholds frames as before, but sends LostFrames (type 29) with its last good frame's capture time instead of a KeyframeRequest. The host's encoder stops referring to the frames after it (NVENC reference invalidation) and its next frame carries packet flag bit 3 `RECOVERY`, which ends the withholding. With no recovery frame within max(150 ms, 2 × RTT), or if the host can't, the viewer asks for a keyframe as before.
+- v20 — Auto resolution: `Hello` caps bit 4 lets a host send a smaller size in the same shape (¾, ½) when the viewer's bitrate limit can't carry the full one (core `resladder`), announced with StreamChange as any size change.
+- v20 — HostWake (type 28, host → viewer, right after Welcome): the host's network adapters' hardware addresses and kinds, for Wake-on-LAN (ADR 0014). The viewer keeps them with the paired device (`wake.txt`) and its Wake button broadcasts the magic packet (UDP 9 and 7, to 255.255.255.255 and the host's last /24).
+- v20 — Pace (type 27, viewer → host, body `period_ns u32, shift_us i32`): the viewer measures its screen's refresh period and where frames come ready within it, and asks the host to move its sending so they come ready a safe margin before a refresh (core `phaselock`). A host sending at a lowered rate spaces frames by whole refreshes of that period. Sent at most once a second, only when something changed.
 - v19 — FrameCap (type 26, viewer → host, body `hz u16`): send at most `hz` frames a second, 0 for no cap (the host's own choice). The viewers' Rate menu offers the screen's refresh, half or a third.
 - v18 — Tune (type 25, viewer → host, body `key u8`, `value u32`): a scorecard session's trial value for `key` (1 the still picture's quality-frame QP, 2 its wait after the last change in ms, 3 its wait after the last input in ms, 4 the frame-rate lever's threshold in % of the frame gap). A host honours it only in a scorecard session (`Hello` caps bit 3) and ignores it otherwise. `glass connect --scorecard --try` uses it to compare values in one run (SPEC §0, "Good enough").
 - v17 — Scorecard (ADR 0033): a `Hello` with caps bit 3 asks the host to stream the test scene from `core/src/scorecard.rs` at the viewer's size (`display_w` × `display_h`) and refresh instead of its screen: no virtual display, nothing on the host's screen changes. The scene's first 3.5 s carry a 16-bit barcode of its age in ms (top left), from which the viewer finds the scene's start on its own clock. A host that can show it sets `host_caps` bit 2; one that can't streams its screen, and the viewer reports "not run". Packets unchanged.

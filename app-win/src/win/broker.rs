@@ -32,6 +32,7 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 enum Msg {
     Frame {
         key: bool,
+        recovery: bool,
         capture_us: u64,
         encode_us: u32,
         input_seq: u32,
@@ -90,6 +91,7 @@ fn read_screen(mut rx: File, tx: mpsc::Sender<Msg>, screen: Arc<Screen>) {
         let msg = match ToBroker::decode(kind, &buf) {
             Some(ToBroker::Frame {
                 key,
+                recovery,
                 capture_us,
                 encode_us,
                 input_seq,
@@ -98,6 +100,7 @@ fn read_screen(mut rx: File, tx: mpsc::Sender<Msg>, screen: Arc<Screen>) {
                 let at = buf.len() - data.len();
                 Msg::Frame {
                     key,
+                    recovery,
                     capture_us,
                     encode_us,
                     input_seq,
@@ -198,9 +201,16 @@ pub fn run(
         ask: None,
         events: event,
         host_os: glass_core::protocol::HOST_OS_WINDOWS,
-        // No view switching mid-session (see `media_session`): the view is
-        // the one the viewer asks for when it connects.
-        host_caps: glass_core::protocol::HOST_CAP_444 | glass_core::protocol::HOST_CAP_SCORECARD,
+        // View modes mid-session: the virtual display resized in place.
+        host_caps: glass_core::protocol::HOST_CAP_444
+            | glass_core::protocol::HOST_CAP_SCORECARD
+            | glass_core::protocol::HOST_CAP_RFI
+            | if super::vdisplay::installed() {
+                glass_core::protocol::HOST_CAP_VIEW_MODES
+            } else {
+                0
+            },
+        anywhere: a.anywhere,
     };
     let mut listener = if a.local {
         HostListener::bind_on(std::net::Ipv4Addr::LOCALHOST, a.port, device.clone(), opts)?
@@ -326,6 +336,7 @@ pub fn run(
         let mut seq = 0u32;
         let mut tuned_sent = [None; glass_core::protocol::TUNE_KEYS as usize];
         let mut cap_sent: Option<u32> = None;
+        let mut period_sent: Option<u32> = None;
         let mut helper_report = String::new();
         let mut gap_since: Option<u64> = None;
         let mut gaps = StatRing::new();
@@ -334,6 +345,7 @@ pub fn run(
             match rx.recv_timeout(Duration::from_millis(2)) {
                 Ok(Msg::Frame {
                     key,
+                    recovery,
                     capture_us,
                     encode_us,
                     input_seq,
@@ -345,7 +357,12 @@ pub fn run(
                     }
                     let f = OutFrame {
                         frame_id,
-                        flags: if key { FLAG_IDR } else { 0 },
+                        flags: if key { FLAG_IDR } else { 0 }
+                            | if recovery {
+                                glass_core::protocol::FLAG_RECOVERY
+                            } else {
+                                0
+                            },
                         capture_ts_us: capture_us,
                         encode_us,
                         input_seq,
@@ -416,6 +433,23 @@ pub fn run(
             if cap != cap_sent {
                 cap_sent = cap;
                 send(&screen_out, &ToHelper::FrameCap(cap.unwrap_or(0) as u16));
+            }
+            // A loss the viewer wants recovered without a keyframe (v20).
+            if let Some(good) = session.take_lost_frames() {
+                send(&screen_out, &ToHelper::LostFrames(good));
+            }
+            // The viewer's refresh and send shifts (v20).
+            let shift = session.take_pace_shift();
+            let period = session.pace_period_ns();
+            if shift != 0 || period != period_sent {
+                period_sent = period;
+                send(
+                    &screen_out,
+                    &ToHelper::Pace {
+                        period_ns: period.unwrap_or(0),
+                        shift_us: shift,
+                    },
+                );
             }
             // A scorecard session's trial values, as they come.
             for key in 1..glass_core::protocol::TUNE_KEYS {

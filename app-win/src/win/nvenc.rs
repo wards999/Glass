@@ -107,6 +107,11 @@ fn ok(r: nv::NVENCSTATUS, what: &str) -> Res<()> {
     }
 }
 
+/// Reference frames kept (HEVC DPB) and frames remembered for
+/// invalidation.
+const DPB_FRAMES: u32 = 5;
+const SENT_KEPT: usize = 16;
+
 pub struct Nvenc {
     api: nv::NV_ENCODE_API_FUNCTION_LIST,
     enc: *mut c_void,
@@ -125,6 +130,9 @@ pub struct Nvenc {
     keep_last: bool,
     last: Option<ID3D11Texture2D>,
     frame_idx: u32,
+    /// The last frames encoded: (timestamp, keyframe), newest last, for
+    /// reference invalidation (v20).
+    sent: std::collections::VecDeque<(i64, bool)>,
     /// Bitrate rate control runs at (bits/s).
     bps: i64,
     /// `GLASS_NVENC_DUMP=<file>`: the first frames as raw HEVC, to check
@@ -199,6 +207,7 @@ impl Nvenc {
                 keep_last: cfg.keep_last,
                 last: None,
                 frame_idx: 0,
+                sent: std::collections::VecDeque::with_capacity(SENT_KEPT),
                 bps: cfg.bitrate,
                 dump: std::env::var_os("GLASS_NVENC_DUMP")
                     .and_then(|p| std::fs::File::create(p).ok())
@@ -276,6 +285,10 @@ impl Nvenc {
         rc.set_zeroReorderDelay(1);
         let h = &mut c.encodeCodecConfig.hevcConfig;
         h.idrPeriod = INFINITE_GOP;
+        // Older frames kept as references, so after a loss the encoder can
+        // refer past the frames the viewer lost (reference invalidation,
+        // v20) instead of sending a keyframe.
+        h.maxNumRefFramesInDPB = DPB_FRAMES;
         h.set_repeatSPSPPS(1);
         h.set_chromaFormatIDC(if cfg.chroma444 { 3 } else { 1 });
         let v = &mut h.hevcVUIParameters;
@@ -323,6 +336,32 @@ impl Nvenc {
 
     /// Changes the bitrate from the next frame, without a keyframe (FFmpeg's
     /// NVENC made one every time: m5-test10).
+    /// The viewer lost every frame after the one encoded at `good` (v20):
+    /// the encoder stops referring to them. False if it can't (that frame
+    /// is no longer among its references, or a keyframe came since): then
+    /// a keyframe it is.
+    pub fn invalidate_after(&mut self, good: i64) -> bool {
+        let Some(at) = self.sent.iter().position(|&(t, _)| t == good) else {
+            return false;
+        };
+        let after: Vec<(i64, bool)> = self.sent.iter().skip(at + 1).copied().collect();
+        if after.len() >= DPB_FRAMES as usize || after.iter().any(|&(_, key)| key) {
+            return false;
+        }
+        let Some(invalidate) = self.api.nvEncInvalidateRefFrames else {
+            return false;
+        };
+        for (t, _) in &after {
+            let r = unsafe { invalidate(self.enc, *t as u64) };
+            if r != nv::NV_ENC_SUCCESS {
+                return false;
+            }
+        }
+        // They're gone: a second report about them changes nothing.
+        self.sent.truncate(at + 1);
+        true
+    }
+
     pub fn set_bitrate(&mut self, bps: i64) {
         self.bps = bps;
         let rc = &mut self.config.rcParams;
@@ -494,6 +533,10 @@ impl Nvenc {
             pic.outputBitstream = self.bitstream;
             pic.pictureStruct = nv::NV_ENC_PIC_STRUCT_FRAME;
             pic.inputTimeStamp = pts_us as u64;
+            if self.sent.len() == SENT_KEPT {
+                self.sent.pop_front();
+            }
+            self.sent.push_back((pts_us, force_idr));
             pic.frameIdx = self.frame_idx;
             self.frame_idx = self.frame_idx.wrapping_add(1);
             if force_idr {
@@ -515,6 +558,9 @@ impl Nvenc {
                 );
                 let key = lock.pictureType == nv::NV_ENC_PIC_TYPE_IDR
                     || lock.pictureType == nv::NV_ENC_PIC_TYPE_I;
+                if let Some(last) = self.sent.back_mut() {
+                    last.1 |= key;
+                }
                 if let Some((file, n)) = &mut self.dump {
                     if *n < 300 {
                         use std::io::Write;
@@ -677,6 +723,14 @@ impl Video {
         matches!(self, Video::Direct(_))
     }
 
+    /// Reference invalidation (v20): the direct path only.
+    pub fn invalidate_after(&mut self, good: i64) -> bool {
+        match self {
+            Video::Direct(e) => e.invalidate_after(good),
+            Video::Ffmpeg(..) => false,
+        }
+    }
+
     pub fn set_bitrate(&mut self, bps: i64) {
         both!(self, e => e.set_bitrate(bps))
     }
@@ -800,6 +854,25 @@ pub fn self_test(args: &[String]) -> Res<()> {
     let ms = t.elapsed().as_secs_f64() * 1e3;
     step(&format!("still picture, quality ({ms:.1} ms)"), r, &mut got)?;
     let r = enc.encode_last(5, false, |d, k, _| {
+        got.push((d.len(), k));
+        out.extend_from_slice(d);
+    });
+    step("next frame (no keyframe)", r, &mut got)?;
+    // Reference invalidation (v20): frames 10 and 11 "lost" after 5; the
+    // next must not be a keyframe. With --dump they're left out of the
+    // file, as a viewer would never decode them.
+    for t in [10, 11] {
+        let r = enc.encode_last(t, false, |d, k, _| got.push((d.len(), k)));
+        step("a frame the viewer loses", r, &mut got)?;
+    }
+    let inv = enc.invalidate_after(5);
+    println!("  invalidated the frames after 5: {inv}");
+    let r = enc.encode_last(12, false, |d, k, _| {
+        got.push((d.len(), k));
+        out.extend_from_slice(d);
+    });
+    step("recovery frame (no keyframe)", r, &mut got)?;
+    let r = enc.encode_last(13, false, |d, k, _| {
         got.push((d.len(), k));
         out.extend_from_slice(d);
     });

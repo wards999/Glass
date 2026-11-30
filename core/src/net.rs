@@ -42,7 +42,7 @@ use crate::tls::{self, Channel, TlsReader, TlsWriter};
 use std::cell::UnsafeCell;
 use std::io::{self, Read};
 use std::net::{
-    Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener, TcpStream, ToSocketAddrs, UdpSocket,
+    IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener, TcpStream, ToSocketAddrs, UdpSocket,
 };
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -148,6 +148,8 @@ enum Incoming {
 struct ControlReader {
     buf: Vec<u8>,
     len: usize,
+    /// Give up reading after this (the handshake budget, M6b).
+    until: Option<std::time::Instant>,
 }
 
 impl ControlReader {
@@ -155,11 +157,15 @@ impl ControlReader {
         Self {
             buf: vec![0; FRAME_MAX + 1024],
             len: 0,
+            until: None,
         }
     }
 
     /// `Ok(false)` = peer closed. Timeouts come back as errors.
     fn read_more(&mut self, s: &mut impl Read) -> io::Result<bool> {
+        if self.until.is_some_and(|u| std::time::Instant::now() >= u) {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
         let n = s.read(&mut self.buf[self.len..])?;
         self.len += n;
         Ok(n > 0)
@@ -299,6 +305,9 @@ pub struct HostOptions {
     pub host_os: u8,
     /// What it can do (`protocol::HOST_CAP_*`), told to viewers.
     pub host_caps: u8,
+    /// Accept connections from any address. Off (the default, M6b): only
+    /// from the local network and VPNs (`is_local`).
+    pub anywhere: bool,
 }
 
 impl Default for HostOptions {
@@ -308,6 +317,7 @@ impl Default for HostOptions {
             ask: None,
             host_os: crate::protocol::HOST_OS_UNKNOWN,
             host_caps: 0,
+            anywhere: false,
             events: Box::new(|_| {}),
         }
     }
@@ -321,6 +331,81 @@ pub struct HostListener {
     tls: Arc<rustls::ServerConfig>,
     opts: HostOptions,
     pins: PinState,
+    gate: Gate,
+    /// Connections turned away before TLS (outside the local network, or
+    /// over the limits).
+    turned_away: u64,
+}
+
+/// The longest a connection may take from accepting to its first message
+/// (TLS and Hello, or a pairing request): a viewer needs milliseconds. Past
+/// it the connection is closed, so a slow or stalled stranger can't hold
+/// up the host (it accepts one connection at a time).
+pub const HANDSHAKE_BUDGET: Duration = Duration::from_secs(4);
+/// How long a viewer waits for the host's recovery frame after a loss
+/// before asking for a keyframe instead (µs; at least twice the round trip).
+const RFI_WAIT_US: u64 = 150_000;
+/// Each read meanwhile: a viewer's are milliseconds apart.
+const HANDSHAKE_READ: Duration = Duration::from_secs(2);
+/// Connections from one address, and from all, in `GATE_WINDOW_US`.
+pub const GATE_PER_ADDR: usize = 8;
+pub const GATE_TOTAL: usize = 40;
+pub const GATE_WINDOW_US: u64 = 10_000_000;
+
+/// Connection attempts in the last `GATE_WINDOW_US` (M6b): a flood from one
+/// address, or from many, is turned away before any TLS work.
+struct Gate {
+    recent: std::collections::VecDeque<(u64, IpAddr)>,
+}
+
+impl Gate {
+    fn new() -> Self {
+        Self {
+            recent: std::collections::VecDeque::with_capacity(GATE_TOTAL + 1),
+        }
+    }
+
+    fn allow(&mut self, ip: IpAddr, now: u64) -> bool {
+        if ip.is_loopback() {
+            return true; // this machine itself (and its tests)
+        }
+        while self
+            .recent
+            .front()
+            .is_some_and(|&(t, _)| now.saturating_sub(t) >= GATE_WINDOW_US)
+        {
+            self.recent.pop_front();
+        }
+        let from_ip = self.recent.iter().filter(|&&(_, a)| a == ip).count();
+        if self.recent.len() >= GATE_TOTAL || from_ip >= GATE_PER_ADDR {
+            return false;
+        }
+        self.recent.push_back((now, ip));
+        true
+    }
+}
+
+/// Whether `ip` is on a local network (M6b's "local network only"):
+/// private ranges (10/8, 172.16/12, 192.168/16), link-local, loopback, and
+/// 100.64/10, the shared range Tailscale gives its devices (a VPN counts as
+/// local). IPv6: loopback, unique-local and link-local.
+pub fn is_local(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v) => {
+            let o = v.octets();
+            v.is_private()
+                || v.is_loopback()
+                || v.is_link_local()
+                || (o[0] == 100 && (64..128).contains(&o[1]))
+        }
+        IpAddr::V6(v) => {
+            if let Some(m) = v.to_ipv4_mapped() {
+                return is_local(IpAddr::V4(m));
+            }
+            let s = v.segments()[0];
+            v.is_loopback() || (s & 0xfe00) == 0xfc00 || (s & 0xffc0) == 0xfe80
+        }
+    }
 }
 
 /// Host-side counters for one session.
@@ -378,6 +463,8 @@ struct HostShared {
     stop: AtomicBool,
     connected: AtomicBool,
     keyframe: AtomicBool,
+    /// `LostFrames` (v20): the viewer's last good capture time + 1 (0 none).
+    lost_good: AtomicU64,
     keyframe_requests: AtomicU32,
     /// Client UDP address (IPv4 << 16 | port), 0 until the first punch.
     peer: AtomicU64,
@@ -393,6 +480,10 @@ struct HostShared {
     mode_req: AtomicU32,
     /// The viewer's frame-rate cap (`FrameCap`): hz + 1, 0 = never sent.
     frame_cap: AtomicU32,
+    /// `Pace` (v20): the viewer's refresh period (ns, 0 unknown) and the
+    /// shift still to apply (µs).
+    pace_period_ns: AtomicU32,
+    pace_shift_us: std::sync::atomic::AtomicI32,
     /// `Tune` values (value + 1; 0 = none), by key.
     tune: [AtomicU32; crate::protocol::TUNE_KEYS as usize],
     /// A scorecard session (ADR 0033): file messages stay with this link
@@ -552,6 +643,8 @@ impl HostListener {
             tls,
             opts,
             pins,
+            gate: Gate::new(),
+            turned_away: 0,
         })
     }
 
@@ -572,6 +665,12 @@ impl HostListener {
         (self.opts.events)(e)
     }
 
+    /// Connections turned away before TLS (outside the local network, or
+    /// over the limits; M6b).
+    pub fn turned_away(&self) -> u64 {
+        self.turned_away
+    }
+
     /// Waits for one connection and handles it. A paired, allowed viewer gets
     /// a session (`Some`); a pairing request or a refused device is handled
     /// here and reported through `HostOptions::events` (`None`). An error is
@@ -583,12 +682,29 @@ impl HostListener {
         on_input: InputSink,
     ) -> io::Result<Option<HostSession>> {
         let (tcp, peer_tcp) = self.tcp.accept()?;
+        // Before any TLS work (M6b): only the local network unless told
+        // otherwise, and not too many attempts.
+        if !self.opts.anywhere && !is_local(peer_tcp.ip()) {
+            self.turned_away += 1;
+            return Ok(None);
+        }
+        if !self.gate.allow(peer_tcp.ip(), clock::now_us()) {
+            self.turned_away += 1;
+            return Ok(None);
+        }
         tcp.set_nodelay(true)?;
-        tcp.set_read_timeout(Some(HANDSHAKE_TIMEOUT))?;
-        let mut ch = tls::handshake(tcp, tls::server_conn(&self.tls)?)?;
+        tcp.set_read_timeout(Some(HANDSHAKE_READ))?;
+        let until = std::time::Instant::now() + HANDSHAKE_BUDGET;
+        let mut ch = tls::handshake_by(tcp, tls::server_conn(&self.tls)?, Some(until))?;
         let mut reader = ControlReader::new();
+        reader.until = Some(until);
         let seen: Vec<SeenId>;
-        let (version, viewer) = match reader.read_one(&mut ch.reader)? {
+        let first = reader.read_one(&mut ch.reader)?;
+        // The first message is in: pairing and approval take as long as
+        // the person needs (they have their own limits).
+        reader.until = None;
+        ch.reader.set_read_timeout(Some(HANDSHAKE_TIMEOUT))?;
+        let (version, viewer) = match first {
             Incoming::Pair(PAIR_START, name) => {
                 self.pair(&mut ch, &mut reader, &name, peer_tcp)?;
                 return Ok(None);
@@ -690,12 +806,28 @@ impl HostListener {
                 host_caps: self.opts.host_caps,
             },
         )?;
+        // For Wake-on-LAN (v20): this machine's adapters, if the app set them.
+        let own = crate::wake::own();
+        if !own.is_empty() {
+            let mut addrs = [crate::wake::WakeAddr::default(); crate::wake::WAKE_MAX];
+            for (d, a) in addrs.iter_mut().zip(&own) {
+                *d = *a;
+            }
+            send_control(
+                &ch.writer,
+                Control::HostWake {
+                    count: own.len() as u8,
+                    addrs,
+                },
+            )?;
+        }
         let (to_viewer, from_viewer) = media_secrets(&ch.writer, session_id)?;
 
         let shared = Arc::new(HostShared {
             stop: AtomicBool::new(false),
             connected: AtomicBool::new(true),
             keyframe: AtomicBool::new(true),
+            lost_good: AtomicU64::new(0),
             keyframe_requests: AtomicU32::new(0),
             peer: AtomicU64::new(0),
             input_seq: AtomicU32::new(0),
@@ -705,6 +837,8 @@ impl HostListener {
             mode_req: AtomicU32::new(0),
             tune: Default::default(),
             frame_cap: AtomicU32::new(0),
+            pace_period_ns: AtomicU32::new(0),
+            pace_shift_us: std::sync::atomic::AtomicI32::new(0),
             scorecard: viewer.caps & crate::protocol::CAP_SCORECARD != 0,
             clip: Arc::new(crate::clipboard::ClipLink::new(Some(frame_writer(
                 ch.writer.clone(),
@@ -838,6 +972,10 @@ impl HostListener {
                             sh.keyframe_requests.fetch_add(1, Ordering::Relaxed);
                             sh.keyframe.store(true, Ordering::Relaxed);
                         }
+                        Message::Control(Control::LostFrames { good_capture_us }) => {
+                            sh.lost_good
+                                .store(good_capture_us.saturating_add(1), Ordering::Relaxed);
+                        }
                         Message::Control(Control::ReceiverReport { expected, missing }) => {
                             // Up fast, down slowly: FEC follows a worsening
                             // link at once and relaxes over a few seconds.
@@ -859,6 +997,14 @@ impl HostListener {
                         }
                         Message::Control(Control::FrameCap { hz }) => {
                             sh.frame_cap.store(hz as u32 + 1, Ordering::Relaxed);
+                        }
+                        Message::Control(Control::Pace {
+                            period_ns,
+                            shift_us,
+                        }) => {
+                            sh.pace_period_ns.store(period_ns, Ordering::Relaxed);
+                            let s = shift_us.clamp(-20_000, 20_000);
+                            sh.pace_shift_us.fetch_add(s, Ordering::Relaxed);
                         }
                         Message::Control(Control::Tune { key, value }) => {
                             if let Some(t) = sh.tune.get(key as usize) {
@@ -1125,6 +1271,16 @@ impl HostSession {
         self.shared.keyframe.swap(false, Ordering::Relaxed)
     }
 
+    /// The viewer lost every frame captured after this (its last good
+    /// one's capture time, µs; `LostFrames`, v20), if it said so since the
+    /// last call. Recover without a keyframe if the encoder can.
+    pub fn take_lost_frames(&self) -> Option<u64> {
+        match self.shared.lost_good.swap(0, Ordering::Relaxed) {
+            0 => None,
+            v => Some(v - 1),
+        }
+    }
+
     /// A view-mode change the viewer asked for: `(mode, allow_444)`.
     /// The viewer's trial value for `TUNE_*` `key`, if it sent one (the host
     /// uses it only in a scorecard session).
@@ -1146,7 +1302,16 @@ impl HostSession {
         send_control(&self.out, Control::StreamChange { info })
     }
 
-    /// Latest input packet applied (stamp it on the next captured frame).
+    /// The viewer's refresh period (ns), if it sent one (`Pace`).
+    pub fn pace_period_ns(&self) -> Option<u32> {
+        Some(self.shared.pace_period_ns.load(Ordering::Relaxed)).filter(|&p| p > 0)
+    }
+
+    /// The send shift the viewer asked for since the last call (µs).
+    pub fn take_pace_shift(&self) -> i32 {
+        self.shared.pace_shift_us.swap(0, Ordering::Relaxed)
+    }
+
     /// The viewer's frame-rate cap (frames a second), if it set one.
     pub fn frame_cap(&self) -> Option<u32> {
         match self.shared.frame_cap.load(Ordering::Relaxed) {
@@ -1160,6 +1325,7 @@ impl HostSession {
         self.shared.last_key_us.load(Ordering::Relaxed)
     }
 
+    /// Latest input packet applied (stamp it on the next captured frame).
     pub fn input_seq(&self) -> u32 {
         self.shared.input_seq.load(Ordering::Acquire)
     }
@@ -1697,6 +1863,15 @@ impl InputTx {
 }
 
 struct ClientShared {
+    /// The host recovers from loss without a keyframe (`HOST_CAP_RFI`).
+    rfi: bool,
+    /// `LostFrames` to send: last good capture time + 1 (0 none).
+    lost_good: AtomicU64,
+    /// Losses recovered without a keyframe.
+    rfi_recoveries: AtomicU64,
+    /// Where `HostWake` is kept: this device, the host's fingerprint and
+    /// address.
+    wake_to: (Arc<Device>, Fingerprint, Ipv4Addr),
     stop: AtomicBool,
     connected: AtomicBool,
     /// The host said Bye: it ended the session on purpose (End session,
@@ -2026,6 +2201,7 @@ impl Client {
             .map_err(hs)?;
 
         let shared = Arc::new(ClientShared {
+            wake_to: (device.clone(), ch.peer, *addr.ip()),
             stop: AtomicBool::new(false),
             connected: AtomicBool::new(true),
             host_bye: AtomicBool::new(false),
@@ -2033,6 +2209,9 @@ impl Client {
                 ch.writer.clone(),
             )))),
             want_keyframe: AtomicBool::new(false),
+            rfi: host_caps & crate::protocol::HOST_CAP_RFI != 0,
+            lost_good: AtomicU64::new(0),
+            rfi_recoveries: AtomicU64::new(0),
             keyframe_requests: AtomicU32::new(0),
             queue_full: AtomicU64::new(0),
             rx: AtomicRx::default(),
@@ -2155,6 +2334,11 @@ impl Client {
         self.host_caps
     }
 
+    /// Losses recovered without a keyframe (v20).
+    pub fn rfi_recoveries(&self) -> u64 {
+        self.shared.rfi_recoveries.load(Ordering::Relaxed)
+    }
+
     /// Counts `StreamChange`s so far (poll to notice one).
     pub fn info_changes(&self) -> u32 {
         self.shared.info_changes.load(Ordering::Acquire)
@@ -2170,6 +2354,18 @@ impl Client {
     /// At most `hz` frames a second from the host (0: no cap).
     pub fn set_frame_cap(&self, hz: u16) {
         let _ = send_control(&self.ctl, Control::FrameCap { hz });
+    }
+
+    /// This screen's refresh period, and a shift for the host's sending
+    /// (`phaselock`).
+    pub fn pace(&self, period_ns: u32, shift_us: i32) {
+        let _ = send_control(
+            &self.ctl,
+            Control::Pace {
+                period_ns,
+                shift_us,
+            },
+        );
     }
 
     /// A trial value for the host (`TUNE_*`; scorecard sessions only).
@@ -2395,6 +2591,7 @@ fn spawn_receiver(
 ) -> JoinHandle<()> {
     std::thread::spawn(move || {
         let mut r = Reassembler::new();
+        r.set_rfi(sh.rfi);
         let mut buf = [0u8; WIRE_MAX + 64];
         let mut last_punch = clock::now_us();
         let mut short_wait = false;
@@ -2521,8 +2718,24 @@ fn spawn_receiver(
             let damaged = s.frames_lost + s.frames_skipped + s.bad > 0
                 || sh.queue_full.load(Ordering::Relaxed) > 0;
             if r.needs_keyframe() && damaged {
-                sh.want_keyframe.store(true, Ordering::Relaxed);
+                // Without a keyframe if the host can (v20): tell it the last
+                // good frame, and wait a little for its recovery frame.
+                if let Some(good) = r.take_rfi_request() {
+                    sh.lost_good
+                        .store(good.saturating_add(1), Ordering::Relaxed);
+                } else {
+                    let wait = (sh.last_rtt.load(Ordering::Relaxed) as u64 * 2).max(RFI_WAIT_US);
+                    match r.rfi_waiting_since() {
+                        Some(t) if now.saturating_sub(t) < wait => {}
+                        Some(_) => {
+                            r.rfi_give_up();
+                            sh.want_keyframe.store(true, Ordering::Relaxed);
+                        }
+                        None => sh.want_keyframe.store(true, Ordering::Relaxed),
+                    }
+                }
             }
+            sh.rfi_recoveries.store(r.rfi_recoveries, Ordering::Relaxed);
             sh.rx.store(&r.stats);
         }
         sh.queue.wake();
@@ -2640,6 +2853,16 @@ fn spawn_control(
                 crate::protocol::encode_file_rate(r as u32, &mut f);
                 ok &= out.write_all(&f).is_ok();
             }
+            let lost = sh.lost_good.swap(0, Ordering::Relaxed);
+            if lost > 0 {
+                ok &= send_control(
+                    &out,
+                    Control::LostFrames {
+                        good_capture_us: lost - 1,
+                    },
+                )
+                .is_ok();
+            }
             if now.saturating_sub(last_kf) >= KEYFRAME_RETRY_US
                 && sh.want_keyframe.swap(false, Ordering::Relaxed)
             {
@@ -2676,6 +2899,10 @@ fn spawn_control(
                     }
                     Message::Control(Control::HostNotice { code }) => {
                         sh.host_notice.store(code, Ordering::Relaxed);
+                    }
+                    Message::Control(Control::HostWake { count, addrs }) => {
+                        let (device, fp, ip) = &sh.wake_to;
+                        crate::wake::remember(device, fp, *ip, &addrs[..count as usize]);
                     }
                     Message::Control(Control::StreamChange { info }) => {
                         *lock(&sh.info) = info;
@@ -2734,5 +2961,75 @@ impl Drop for Client {
         for t in self.threads.drain(..) {
             let _ = t.join();
         }
+    }
+}
+
+#[cfg(test)]
+mod hardening_tests {
+    use super::*;
+
+    #[test]
+    fn local_addresses() {
+        for a in [
+            "192.168.4.32",
+            "10.1.2.3",
+            "172.20.0.1",
+            "169.254.9.9",
+            "127.0.0.1",
+            "100.101.102.103",
+        ] {
+            assert!(is_local(a.parse().unwrap()), "{a}");
+        }
+        for a in ["8.8.8.8", "100.128.0.1", "172.32.0.1", "203.0.113.5"] {
+            assert!(!is_local(a.parse().unwrap()), "{a}");
+        }
+        assert!(is_local("fe80::1".parse().unwrap()));
+        assert!(is_local("fd00::1".parse().unwrap()));
+        assert!(is_local("::ffff:192.168.1.2".parse().unwrap()));
+        assert!(!is_local("2001:db8::1".parse().unwrap()));
+    }
+
+    #[test]
+    fn gate_limits_each_address_and_all() {
+        let mut g = Gate::new();
+        let a: IpAddr = "192.168.1.9".parse().unwrap();
+        for _ in 0..GATE_PER_ADDR {
+            assert!(g.allow(a, 1_000));
+        }
+        assert!(!g.allow(a, 1_000));
+        // Others still get in, up to the total.
+        let mut n = GATE_PER_ADDR;
+        for i in 0..255u8 {
+            if g.allow(IpAddr::V4(Ipv4Addr::new(10, 0, 0, i)), 2_000) {
+                n += 1;
+            }
+        }
+        assert_eq!(n, GATE_TOTAL);
+        // After the window, room again.
+        assert!(g.allow(a, 1_000 + GATE_WINDOW_US));
+    }
+
+    #[test]
+    fn a_trickling_stranger_is_cut_off() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        let t = std::thread::spawn(move || {
+            let mut c = TcpStream::connect(addr).unwrap();
+            for _ in 0..60 {
+                std::thread::sleep(Duration::from_millis(50));
+                if std::io::Write::write_all(&mut c, &[0]).is_err() {
+                    break;
+                }
+            }
+        });
+        let (mut s, _) = l.accept().unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let mut r = ControlReader::new();
+        let t0 = std::time::Instant::now();
+        r.until = Some(t0 + Duration::from_millis(300));
+        assert!(r.read_one(&mut s).is_err());
+        assert!(t0.elapsed() < Duration::from_secs(1));
+        drop(s);
+        let _ = t.join();
     }
 }

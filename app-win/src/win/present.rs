@@ -33,10 +33,11 @@ use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_UNKNOWN, DXGI_RATIONAL, DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Dxgi::{
-    IDXGIDevice, IDXGIFactory2, IDXGISwapChain2, DXGI_FRAME_STATISTICS, DXGI_MWA_NO_ALT_ENTER,
-    DXGI_PRESENT, DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG,
-    DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT, DXGI_SWAP_EFFECT_FLIP_DISCARD,
-    DXGI_USAGE_RENDER_TARGET_OUTPUT,
+    IDXGIDevice, IDXGIFactory2, IDXGIFactory5, IDXGISwapChain2, DXGI_FEATURE_PRESENT_ALLOW_TEARING,
+    DXGI_FRAME_STATISTICS, DXGI_MWA_NO_ALT_ENTER, DXGI_PRESENT, DXGI_PRESENT_ALLOW_TEARING,
+    DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG,
+    DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING, DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT,
+    DXGI_SWAP_EFFECT_FLIP_DISCARD, DXGI_USAGE_RENDER_TARGET_OUTPUT,
 };
 use windows::Win32::System::Threading::WaitForSingleObjectEx;
 
@@ -184,9 +185,36 @@ pub struct Presenter {
     out_view: Option<ID3D11VideoProcessorOutputView>,
     /// Input views for FFmpeg's texture array slices: (texture, slice, view).
     in_views: Vec<(usize, u32, ID3D11VideoProcessorInputView)>,
+    /// Variable refresh (G-Sync/FreeSync): frames are presented as they
+    /// come instead of waiting for the next fixed refresh; the screen
+    /// refreshes when each arrives (full screen, with it on in the driver).
+    tearing: bool,
+    flags: DXGI_SWAP_CHAIN_FLAG,
+    /// Never faster than the screen can refresh (µs between presents):
+    /// above its top rate a variable-refresh screen would tear.
+    min_gap_us: u64,
+    last_present: u64,
 }
 
 const FLAGS: DXGI_SWAP_CHAIN_FLAG = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
+
+/// Whether this graphics setup can present without waiting for a refresh
+/// (needed for variable refresh).
+fn tearing_supported(factory: &IDXGIFactory2) -> bool {
+    let Ok(f5) = factory.cast::<IDXGIFactory5>() else {
+        return false;
+    };
+    let mut ok = 0i32; // a BOOL
+    unsafe {
+        f5.CheckFeatureSupport(
+            DXGI_FEATURE_PRESENT_ALLOW_TEARING,
+            &mut ok as *mut _ as *mut core::ffi::c_void,
+            std::mem::size_of_val(&ok) as u32,
+        )
+    }
+    .is_ok()
+        && ok != 0
+}
 
 fn color_space(c: Color) -> DXGI_COLOR_SPACE_TYPE {
     match (c.bt709, c.full_range) {
@@ -198,9 +226,24 @@ fn color_space(c: Color) -> DXGI_COLOR_SPACE_TYPE {
 }
 
 impl Presenter {
-    pub fn new(device: &ID3D11Device, hwnd: HWND, size: (u32, u32)) -> Res<Self> {
+    /// `vrr`: present for variable refresh if the system can
+    /// (`variable_refresh()` says whether it does); `screen_hz` the
+    /// screen's top rate.
+    pub fn new(
+        device: &ID3D11Device,
+        hwnd: HWND,
+        size: (u32, u32),
+        vrr: bool,
+        screen_hz: u32,
+    ) -> Res<Self> {
         unsafe {
             let factory: IDXGIFactory2 = device.cast::<IDXGIDevice>()?.GetAdapter()?.GetParent()?;
+            let tearing = vrr && tearing_supported(&factory);
+            let flags = if tearing {
+                FLAGS | DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING
+            } else {
+                FLAGS
+            };
             let desc = DXGI_SWAP_CHAIN_DESC1 {
                 Width: size.0.max(1),
                 Height: size.1.max(1),
@@ -214,7 +257,7 @@ impl Presenter {
                 Scaling: DXGI_SCALING_STRETCH,
                 SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD,
                 AlphaMode: DXGI_ALPHA_MODE_IGNORE,
-                Flags: FLAGS.0 as u32,
+                Flags: flags.0 as u32,
                 ..Default::default()
             };
             let swap = factory.CreateSwapChainForHwnd(device, hwnd, &desc, None, None)?;
@@ -236,6 +279,12 @@ impl Presenter {
                 proc: None,
                 out_view: None,
                 in_views: Vec::new(),
+                tearing,
+                flags,
+                // A little under the refresh period, so a frame that's
+                // just on time isn't held a whole refresh.
+                min_gap_us: 950_000 / screen_hz.max(24) as u64,
+                last_present: 0,
             })
         }
     }
@@ -249,7 +298,7 @@ impl Presenter {
         self.rtv = None;
         unsafe {
             self.swap
-                .ResizeBuffers(0, size.0, size.1, DXGI_FORMAT_UNKNOWN, FLAGS)?
+                .ResizeBuffers(0, size.0, size.1, DXGI_FORMAT_UNKNOWN, self.flags)?
         };
         self.size = size;
         Ok(())
@@ -529,23 +578,37 @@ impl Presenter {
         Ok(())
     }
 
-    /// Queues the back buffer for the next refresh. Returns its present id.
+    /// Whether frames are presented for variable refresh.
+    pub fn variable_refresh(&self) -> bool {
+        self.tearing
+    }
+
+    /// Queues the back buffer: for the next refresh, or with variable
+    /// refresh straight away (the screen refreshes for it). Returns its
+    /// present id.
     pub fn present(&mut self) -> Res<u32> {
+        let now = glass_core::clock::now_us();
+        let now_ok = self.tearing && now.saturating_sub(self.last_present) >= self.min_gap_us;
+        self.last_present = now;
         unsafe {
-            self.swap.Present(1, DXGI_PRESENT(0)).ok()?;
+            if now_ok {
+                self.swap.Present(0, DXGI_PRESENT_ALLOW_TEARING).ok()?;
+            } else {
+                self.swap.Present(1, DXGI_PRESENT(0)).ok()?;
+            }
             Ok(self.swap.GetLastPresentCount()?)
         }
     }
 
-    /// The latest present that reached the screen and when (local µs), if
-    /// the system reports it.
-    pub fn displayed(&self) -> Option<(u32, u64)> {
+    /// The latest present that reached the screen, when (local µs) and the
+    /// screen's refresh count then, if the system reports it.
+    pub fn displayed(&self) -> Option<(u32, u64, u32)> {
         let mut s = DXGI_FRAME_STATISTICS::default();
         unsafe { self.swap.GetFrameStatistics(&mut s) }.ok()?;
         if s.SyncQPCTime == 0 {
             return None;
         }
-        Some((s.PresentCount, qpc_to_us(s.SyncQPCTime)))
+        Some((s.PresentCount, qpc_to_us(s.SyncQPCTime), s.SyncRefreshCount))
     }
 }
 

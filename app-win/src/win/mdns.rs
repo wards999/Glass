@@ -108,6 +108,8 @@ static KEPT_IP: std::sync::Mutex<Option<Ipv4Addr>> = std::sync::Mutex::new(None)
 /// switched about, the Mac no longer saw it at all).
 pub fn advertise_kept(name: &str, port: u16, fp_short: &str) -> Result<(), String> {
     let ip = super::netif::lan_ipv4();
+    // For Wake-on-LAN: this PC's adapters go to each viewer (v20).
+    glass_core::wake::set_own(&super::netif::wake_addrs());
     let first = KEPT.lock().unwrap_or_else(|e| e.into_inner()).is_none()
         && !WATCHING.swap(true, Ordering::Relaxed);
     *KEPT.lock().unwrap_or_else(|e| e.into_inner()) =
@@ -129,6 +131,7 @@ pub fn advertise_kept(name: &str, port: u16, fp_short: &str) -> Result<(), Strin
                     continue;
                 }
                 unadvertise_record();
+                glass_core::wake::set_own(&super::netif::wake_addrs());
                 *KEPT_IP.lock().unwrap_or_else(|e| e.into_inner()) = ip;
                 let _ = advertise(&name, port, ip, &fp);
             });

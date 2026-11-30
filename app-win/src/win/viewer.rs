@@ -71,6 +71,10 @@ pub struct Options {
     /// default: Windows Defender took the hook for a keylogger (m5-test13);
     /// the bar's Keys menu sends them instead.
     pub hook_shortcuts: bool,
+    /// Present for variable refresh (G-Sync/FreeSync) when the system can:
+    /// each frame shown as it arrives, not at the next fixed refresh. Off by
+    /// default: on a screen without it, full screen would tear.
+    pub variable_refresh: bool,
     /// A scorecard session (ADR 0033): the host streams its test scene, this
     /// viewer scores it and ends the session when the scene is over.
     pub scorecard: bool,
@@ -260,6 +264,7 @@ struct Shared {
     /// This screen's refresh (Hz), and the Rate menu's cap (0: none).
     screen_hz: u32,
     frame_cap: AtomicU32,
+    variable_refresh: bool,
     /// Capture → screen p50 (µs, 0 = not yet), for keeping the sound with
     /// the picture (render thread → UI thread).
     picture_us: AtomicU32,
@@ -317,6 +322,13 @@ struct Report {
     /// What was shown, in order ("fit to this PC 2560x1440 4:4:4 (NVDEC)").
     views: Vec<String>,
     exact_present: bool,
+    /// Variable refresh: `None` not asked for, else whether it's in use.
+    vrr: Option<bool>,
+    /// Send timing locked to this screen (v20): `Pace` messages sent, the
+    /// sum of their shifts (µs), and the refresh period measured (ns).
+    pace_sent: u32,
+    pace_total_us: i64,
+    pace_period_ns: u32,
     /// On-screen times Windows reported as earlier than the present call.
     stats_before_submit: u64,
     encode: StatRing,
@@ -536,6 +548,7 @@ pub fn run(client: Client, prep: Prepared, opts: Options, banner: &str) -> Res<(
         scorecard: opts.scorecard,
         screen_hz: hello.refresh_hz as u32,
         frame_cap: AtomicU32::new(0),
+        variable_refresh: opts.variable_refresh,
         rule: opts.rule.unwrap_or(if client_os == HOST_OS_MAC {
             PcModifierRule::PcStyle
         } else {
@@ -668,6 +681,32 @@ fn session_report(sh: &Shared, r: &Report, head: &ReportHead, reason: &str) -> S
         r.superseded,
         r.decode_errors,
         r.decoder_resets
+    );
+    let rfi = sh.client.rfi_recoveries();
+    if rfi > 0 {
+        let _ = writeln!(
+            out,
+            "  losses recovered without a keyframe (reference invalidation): {rfi}"
+        );
+    }
+    if r.pace_sent > 0 {
+        let _ = writeln!(
+            out,
+            "  send timing: locked to this screen ({:.3} Hz measured; {} adjustments, {:+.1} ms in all)",
+            1e9 / r.pace_period_ns.max(1) as f64,
+            r.pace_sent,
+            r.pace_total_us as f64 / 1000.0
+        );
+    }
+    let _ = writeln!(
+        out,
+        "  variable refresh: {}",
+        match r.vrr {
+            None => "off (Settings)",
+            Some(true) =>
+                "in use (frames shown as they arrive, full screen, with G-Sync/FreeSync on)",
+            Some(false) => "asked for, but this graphics setup can't present for it",
+        }
     );
     for (name, m) in [("4:2:0", r.by_mode[0]), ("4:4:4", r.by_mode[1])] {
         if m.decoded > 0 {
@@ -1114,7 +1153,17 @@ fn render_loop(
     let mut no_picture = 0u32;
     const STUCK_FRAMES: u32 = 60;
     let size = sh.size.load(Ordering::Relaxed);
-    let mut pres = Presenter::new(device, hwnd, ((size >> 32) as u32, size as u32))?;
+    let mut pres = Presenter::new(
+        device,
+        hwnd,
+        ((size >> 32) as u32, size as u32),
+        sh.variable_refresh,
+        sh.screen_hz,
+    )?;
+    r.vrr = Some(pres.variable_refresh());
+    // Send timing locked to this screen (v20; not needed with variable
+    // refresh, where each frame is shown as it comes).
+    let mut lock = glass_core::phaselock::PhaseLock::new(sh.screen_hz);
     let mut pending: VecDeque<Pending> = VecDeque::with_capacity(16);
     let mut last_shown = 0u64;
     let mut last_input = 0u32;
@@ -1380,8 +1429,9 @@ fn render_loop(
 
         // Resolve on-screen times.
         match pres.displayed() {
-            Some((count, shown)) => {
+            Some((count, shown, refreshes)) => {
                 r.exact_present = true;
+                lock.refresh(refreshes, shown);
                 while let Some(p) = pending.front().copied() {
                     if p.id > count {
                         break;
@@ -1396,7 +1446,16 @@ fn render_loop(
                         } else {
                             shown
                         };
+                        lock.landed(p.submit, shown);
                         record(r, &mut sc, p, shown, &mut last_shown);
+                    }
+                }
+                if !pres.variable_refresh() {
+                    if let Some((period, shift)) = lock.advise(clock::now_us()) {
+                        c.pace(period, shift);
+                        r.pace_sent += 1;
+                        r.pace_total_us += shift as i64;
+                        r.pace_period_ns = period;
                     }
                 }
             }

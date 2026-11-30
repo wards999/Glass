@@ -39,6 +39,11 @@ struct FromBroker {
     last_key_us: std::sync::atomic::AtomicU64,
     /// The viewer's frame-rate cap, hz + 1 (0 none).
     frame_cap: AtomicU32,
+    /// `LostFrames`: the viewer's last good capture time + 1 (0 none).
+    lost_good: std::sync::atomic::AtomicU64,
+    /// `Pace`: the viewer's refresh period (ns, 0 unknown), shift to apply.
+    pace_period_ns: AtomicU32,
+    pace_shift_us: std::sync::atomic::AtomicI32,
     input_seq: AtomicU32,
     sink: Mutex<Option<InputSink>>,
 }
@@ -59,6 +64,16 @@ fn read_broker(mut rx: File, st: Arc<FromBroker>) {
             Some(ToHelper::InputSeq(s)) => st.input_seq.store(s, Ordering::Relaxed),
             Some(ToHelper::Bitrate(b)) => st.video_rate.store(b as u64 + 1, Ordering::Relaxed),
             Some(ToHelper::FrameCap(hz)) => st.frame_cap.store(hz as u32 + 1, Ordering::Relaxed),
+            Some(ToHelper::LostFrames(t)) => {
+                st.lost_good.store(t.saturating_add(1), Ordering::Relaxed)
+            }
+            Some(ToHelper::Pace {
+                period_ns,
+                shift_us,
+            }) => {
+                st.pace_period_ns.store(period_ns, Ordering::Relaxed);
+                st.pace_shift_us.fetch_add(shift_us, Ordering::Relaxed);
+            }
             Some(ToHelper::Tune { key, value }) => {
                 if let Some(t) = lock(&st.tune).get_mut(key as usize) {
                     *t = Some(value);
@@ -132,6 +147,18 @@ impl ViewerLink for PipeViewer {
             v => Some(v - 1),
         }
     }
+    fn pace_period_ns(&self) -> Option<u32> {
+        Some(self.st.pace_period_ns.load(Ordering::Relaxed)).filter(|&p| p > 0)
+    }
+    fn take_pace_shift(&self) -> i32 {
+        self.st.pace_shift_us.swap(0, Ordering::Relaxed)
+    }
+    fn take_lost_frames(&self) -> Option<u64> {
+        match self.st.lost_good.swap(0, Ordering::Relaxed) {
+            0 => None,
+            v => Some(v - 1),
+        }
+    }
     fn send_stream_change(&mut self, info: StreamInfo) -> std::io::Result<()> {
         self.send(ToBroker::StreamChange(info))
     }
@@ -141,6 +168,7 @@ impl ViewerLink for PipeViewer {
     fn send_frame(&mut self, f: &OutFrame, data: &[u8]) -> std::io::Result<bool> {
         self.send(ToBroker::Frame {
             key: f.flags & FLAG_IDR != 0,
+            recovery: f.flags & glass_core::protocol::FLAG_RECOVERY != 0,
             capture_us: f.capture_ts_us,
             encode_us: f.encode_us,
             input_seq: f.input_seq,

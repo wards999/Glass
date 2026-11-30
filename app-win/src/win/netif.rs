@@ -77,6 +77,63 @@ pub fn lan_ipv4() -> Option<Ipv4Addr> {
     best.map(|(_, ip)| ip)
 }
 
+/// This PC's adapters for Wake-on-LAN (v20 `HostWake`): Ethernet and
+/// Wi-Fi adapters that are up with a default gateway (the real LAN ones),
+/// wired first.
+pub fn wake_addrs() -> Vec<glass_core::wake::WakeAddr> {
+    use glass_core::wake::{WakeAddr, WAKE_WIFI, WAKE_WIRED};
+    let flags = GAA_FLAG_INCLUDE_GATEWAYS
+        | GAA_FLAG_SKIP_ANYCAST
+        | GAA_FLAG_SKIP_MULTICAST
+        | GAA_FLAG_SKIP_DNS_SERVER;
+    let mut size = 16 * 1024u32;
+    let mut buf: Vec<u64> = Vec::new();
+    for _ in 0..3 {
+        buf = vec![0; size as usize / 8 + 1];
+        // SAFETY: `buf` is `size` bytes, 8-aligned.
+        let r = unsafe {
+            GetAdaptersAddresses(
+                AF_INET.0 as u32,
+                flags,
+                None,
+                Some(buf.as_mut_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>()),
+                &mut size,
+            )
+        };
+        match r {
+            0 => break,
+            111 => continue,
+            _ => return Vec::new(),
+        }
+    }
+    let mut out = Vec::new();
+    let mut a = buf.as_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>();
+    // SAFETY: walking the list GetAdaptersAddresses wrote into `buf`.
+    unsafe {
+        while !a.is_null() {
+            let ad = &*a;
+            a = ad.Next;
+            let kind = match ad.IfType {
+                IF_TYPE_ETHERNET_CSMACD => WAKE_WIRED,
+                IF_TYPE_IEEE80211 => WAKE_WIFI,
+                _ => continue,
+            };
+            if ad.OperStatus != IfOperStatusUp
+                || ad.FirstGatewayAddress.is_null()
+                || ad.PhysicalAddressLength != 6
+            {
+                continue;
+            }
+            let mut mac = [0u8; 6];
+            mac.copy_from_slice(&ad.PhysicalAddress[..6]);
+            out.push(WakeAddr { mac, kind });
+        }
+    }
+    out.sort_by_key(|w| w.kind);
+    out.truncate(glass_core::wake::WAKE_MAX);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

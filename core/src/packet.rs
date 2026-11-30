@@ -15,7 +15,9 @@
 //! as it has as many of its packets as it has data packets.
 
 use crate::fec;
-use crate::protocol::{FrameInfo, VideoPacketHeader, FLAG_IDR, FLAG_RESENT, NACK_MAX};
+use crate::protocol::{
+    FrameInfo, VideoPacketHeader, FLAG_IDR, FLAG_RECOVERY, FLAG_RESENT, NACK_MAX,
+};
 use std::io;
 
 /// Whole video datagram before encryption, header included. Sealed, it's
@@ -500,6 +502,17 @@ pub struct Reassembler {
     nack_buf: Vec<u16>,
     /// When a loss started withholding frames (for `recoveries`).
     lost_at: Option<u64>,
+    /// Recovery without a keyframe (v20, `HOST_CAP_RFI`): the host can.
+    rfi: bool,
+    /// The capture time of the last frame handed out.
+    last_good_capture: u64,
+    /// While withholding after a loss with `rfi`: the last good frame's
+    /// capture time, whether the host was told, and since when (µs).
+    rfi_good: Option<u64>,
+    rfi_asked: bool,
+    rfi_since: u64,
+    /// Losses ended by a recovery frame instead of a keyframe.
+    pub rfi_recoveries: u64,
     pub stats: ReassemblyStats,
 }
 
@@ -520,6 +533,12 @@ impl Reassembler {
             rtt_us: 0,
             nack_buf: Vec::with_capacity(NACK_MAX),
             lost_at: None,
+            rfi: false,
+            last_good_capture: 0,
+            rfi_good: None,
+            rfi_asked: false,
+            rfi_since: 0,
+            rfi_recoveries: 0,
             stats: ReassemblyStats::default(),
         }
     }
@@ -546,6 +565,35 @@ impl Reassembler {
     /// Withhold frames until the next IDR (e.g. the consumer dropped one).
     pub fn resync(&mut self) {
         self.awaiting_idr = true;
+        self.rfi_good = None;
+    }
+
+    /// The host recovers from loss without a keyframe (`HOST_CAP_RFI`).
+    pub fn set_rfi(&mut self, on: bool) {
+        self.rfi = on;
+    }
+
+    /// Once per loss, with `rfi`: the last good frame's capture time, to
+    /// tell the host (`LostFrames`).
+    pub fn take_rfi_request(&mut self) -> Option<u64> {
+        if !self.awaiting_idr || self.rfi_asked {
+            return None;
+        }
+        let g = self.rfi_good?;
+        self.rfi_asked = true;
+        Some(g)
+    }
+
+    /// Since when a recovery frame has been awaited (µs), if one is.
+    pub fn rfi_waiting_since(&self) -> Option<u64> {
+        (self.awaiting_idr && self.rfi_asked)
+            .then_some(self.rfi_good.map(|_| self.rfi_since))
+            .flatten()
+    }
+
+    /// No recovery frame came in time: wait for a keyframe instead.
+    pub fn rfi_give_up(&mut self) {
+        self.rfi_good = None;
     }
 
     /// A frame is incomplete: call [`Self::poll`] and [`Self::pop`] again
@@ -868,6 +916,13 @@ impl Reassembler {
     /// Every frame up to `id` is lost (or, if complete, useless after one
     /// that's lost): wait for a keyframe.
     fn give_up_through(&mut self, id: u32, now_us: u64) {
+        // A fresh loss (not one already being waited out): with `rfi`, the
+        // host can recover from the last good frame.
+        if self.rfi && !self.awaiting_idr && self.last_good_capture > 0 {
+            self.rfi_good = Some(self.last_good_capture);
+            self.rfi_asked = false;
+            self.rfi_since = now_us;
+        }
         let exp = self.next_expected.unwrap_or(id);
         let mut in_slots = 0u64;
         for i in 0..self.slots.len() {
@@ -939,16 +994,23 @@ impl Reassembler {
         }) else {
             self.stats.bad += 1;
             self.awaiting_idr = true;
+            self.rfi_good = None;
             return false;
         };
         s.encode_us = info.encode_us;
         s.input_seq = info.input_seq;
         let is_idr = s.flags & FLAG_IDR != 0;
-        if self.awaiting_idr && !is_idr {
+        let recovers = !is_idr && s.flags & FLAG_RECOVERY != 0 && self.rfi_good.is_some();
+        if self.awaiting_idr && !is_idr && !recovers {
             self.stats.frames_skipped += 1;
             return false;
         }
+        if self.awaiting_idr && recovers {
+            self.rfi_recoveries += 1;
+        }
         self.awaiting_idr = false;
+        self.rfi_good = None;
+        self.last_good_capture = s.capture_ts_us;
         if let Some(t) = self.lost_at.take() {
             let d = now_us.saturating_sub(t);
             self.stats.recoveries += 1;
@@ -1122,6 +1184,66 @@ mod tests {
         assert_eq!(r.stats.frames_skipped, 1);
         let got = feed(&mut r, &packets(1, true, &frame_data(1, 100)));
         assert_eq!(got.len(), 1);
+    }
+
+    fn recovery_packets(id: u32, data: &[u8]) -> Vec<Vec<u8>> {
+        let mut out = Vec::new();
+        let f = OutFrame {
+            frame_id: id,
+            flags: FLAG_RECOVERY,
+            capture_ts_us: 1_000 + id as u64,
+            encode_us: 2_500,
+            input_seq: id,
+        };
+        Packetiser::default()
+            .send_frame(&f, data, 0, |p| {
+                out.push(p.to_vec());
+                Ok(())
+            })
+            .unwrap();
+        out
+    }
+
+    #[test]
+    fn a_recovery_frame_ends_a_loss_without_a_keyframe() {
+        let mut r = Reassembler::without_nack();
+        r.set_rfi(true);
+        feed(&mut r, &packets(0, true, &frame_data(0, 5_000)));
+        feed(&mut r, &packets(1, false, &frame_data(1, 5_000)));
+        let mut p2 = packets(2, false, &frame_data(2, 5_000));
+        p2.remove(2);
+        assert!(feed(&mut r, &p2).is_empty());
+        assert!(feed(&mut r, &packets(3, false, &frame_data(3, 5_000))).is_empty());
+        assert!(r.needs_keyframe());
+        // Tell the host frame 1 (captured at 1001) was the last good one, once.
+        assert_eq!(r.take_rfi_request(), Some(1_001));
+        assert_eq!(r.take_rfi_request(), None);
+        assert!(r.rfi_waiting_since().is_some());
+        // A plain P-frame is still withheld; the recovery frame resumes.
+        assert!(feed(&mut r, &packets(4, false, &frame_data(4, 500))).is_empty());
+        assert_eq!(
+            feed(&mut r, &recovery_packets(5, &frame_data(5, 500))).len(),
+            1
+        );
+        assert!(!r.needs_keyframe());
+        assert_eq!(r.rfi_recoveries, 1);
+        assert_eq!(
+            feed(&mut r, &packets(6, false, &frame_data(6, 500))).len(),
+            1
+        );
+    }
+
+    #[test]
+    fn without_rfi_a_recovery_flag_does_nothing() {
+        let mut r = Reassembler::without_nack();
+        feed(&mut r, &packets(0, true, &frame_data(0, 5_000)));
+        let mut p1 = packets(1, false, &frame_data(1, 5_000));
+        p1.remove(2);
+        feed(&mut r, &p1);
+        feed(&mut r, &packets(2, false, &frame_data(2, 5_000)));
+        assert_eq!(r.take_rfi_request(), None);
+        assert!(feed(&mut r, &recovery_packets(3, &frame_data(3, 500))).is_empty());
+        assert!(r.needs_keyframe());
     }
 
     #[test]

@@ -286,8 +286,22 @@ pub(crate) struct Channel {
 
 /// Runs the handshake on `tcp` (using its current read timeout) and splits
 /// the connection into a reader and a writer.
-pub(crate) fn handshake(mut tcp: TcpStream, mut conn: Connection) -> io::Result<Channel> {
+pub(crate) fn handshake(tcp: TcpStream, conn: Connection) -> io::Result<Channel> {
+    handshake_by(tcp, conn, None)
+}
+
+/// `handshake`, given up at `until` (checked between reads; each read is
+/// bounded by the stream's read timeout): a stranger trickling bytes can't
+/// keep it going (M6b).
+pub(crate) fn handshake_by(
+    mut tcp: TcpStream,
+    mut conn: Connection,
+    until: Option<std::time::Instant>,
+) -> io::Result<Channel> {
     while conn.is_handshaking() {
+        if until.is_some_and(|u| std::time::Instant::now() >= u) {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
         let (rd, wr) = conn.complete_io(&mut tcp)?;
         if rd == 0 && wr == 0 && conn.is_handshaking() {
             return Err(io::ErrorKind::UnexpectedEof.into());

@@ -108,6 +108,8 @@ public final class GlassHost {
                 onEvent: @escaping (GlassHostEvent) -> Void) throws {
         events = EventBox(onEvent)
         var err: Int32 = 0
+        // For Wake-on-LAN: this Mac's adapters go to each viewer (v20).
+        WakeLAN.publish()
         let ctx = Unmanaged.passUnretained(events).toOpaque()
         let p: OpaquePointer?
         // A Mac host: view modes if the virtual display works here, and 4:4:4.

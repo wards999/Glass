@@ -75,6 +75,9 @@ pub struct Options {
     /// each frame shown as it arrives, not at the next fixed refresh. Off by
     /// default: on a screen without it, full screen would tear.
     pub variable_refresh: bool,
+    /// Send `Pace` (the timing lock, v20): off unless a scorecard trial
+    /// turns it on (`--try pace=0,1`).
+    pub pace: bool,
     /// A scorecard session (ADR 0033): the host streams its test scene, this
     /// viewer scores it and ends the session when the scene is over.
     pub scorecard: bool,
@@ -265,6 +268,7 @@ struct Shared {
     screen_hz: u32,
     frame_cap: AtomicU32,
     variable_refresh: bool,
+    pace: bool,
     /// Capture → screen p50 (µs, 0 = not yet), for keeping the sound with
     /// the picture (render thread → UI thread).
     picture_us: AtomicU32,
@@ -549,6 +553,7 @@ pub fn run(client: Client, prep: Prepared, opts: Options, banner: &str) -> Res<(
         screen_hz: hello.refresh_hz as u32,
         frame_cap: AtomicU32::new(0),
         variable_refresh: opts.variable_refresh,
+        pace: opts.pace,
         rule: opts.rule.unwrap_or(if client_os == HOST_OS_MAC {
             PcModifierRule::PcStyle
         } else {
@@ -1456,7 +1461,7 @@ fn render_loop(
                         record(r, &mut sc, p, shown, &mut last_shown);
                     }
                 }
-                if !pres.variable_refresh() {
+                if sh.pace && !pres.variable_refresh() {
                     if let Some((period, shift)) = lock.advise(clock::now_us()) {
                         c.pace(period, shift);
                         r.pace_sent += 1;

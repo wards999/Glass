@@ -529,16 +529,17 @@ private final class Pipeline {
     /// current picture (under lock), and when the last went (idle timer).
     var refinesLeft = 0
     private var lastRefine: UInt64 = 0
-    /// Passes per still picture, and the least time between two. 4:4:4
-    /// runs without low-latency rate control, which spreads a raised budget
-    /// over a long window: one pass never sharpened (m5-test55 scorecard, 0
-    /// of 6 changes, 34.6 dB), so two, 0.2 s apart (m5-test56: four, 0.1 s
-    /// apart, sharpened 6 of 6 but their bursts lost packets on the Mac's
-    /// Wi-Fi, 0.99 %, and each loss's keyframe started four more: 24
-    /// keyframes). 4:2:0: one pass (it sharpens), at most every 0.2 s (0.5 s
-    /// held a change back behind the one before: 552 ms, m5-test55).
-    let refinePasses: Int
-    let refineGapUs: UInt64
+    /// Passes per still picture (1, the frozen m5-test50 behaviour; more
+    /// only in a scorecard trial, `--try passes=1,2,4`), and the least time
+    /// between two (0.5 s, frozen). m5-test55: one pass never sharpened 4:4:4
+    /// (its encoder has no low-latency rate control); m5-test56: four
+    /// sharpened it but their bursts lost packets on the Mac's Wi-Fi, 0.99 %,
+    /// and each loss's keyframe started four more (24 keyframes).
+    var refinePasses: Int {
+        guard run.scorecard, let n = run.s.tuned(GLASS_TUNE_REFINE_PASSES) else { return 1 }
+        return min(max(n, 1), 8)
+    }
+    let refineGapUs: UInt64 = 500_000
     var forceKey = true // a new stream starts with an IDR
     var count = 0
     /// Capture runs here; encoding on the session queue. If the encoder is
@@ -577,8 +578,6 @@ private final class Pipeline {
         encoder = try HEVCEncoder(.init(width: display.width, height: display.height, fps: display.fps,
                                         bitrate: o.mbps * 1_000_000, chroma444: chroma444))
         converter = chroma444 ? Converter(width: display.width, height: display.height) : nil
-        refinePasses = chroma444 ? 2 : 1
-        refineGapUs = 200_000
         idle = DispatchSource.makeTimerSource(queue: run.q)
         let viewerHz = Int(run.viewerHz)
         // Twice the viewer's refresh (exactly it made motion uneven: the
@@ -687,8 +686,10 @@ private final class Pipeline {
             // Moved by the viewer's timing lock (only when frames are spaced
             // out here: at full rate they go as they're captured).
             var step: Int64 = 0
-            if gap > 0 {
-                paceDebt = max(min(paceDebt + Int64(run.s.takePaceShift()), 20_000), -20_000)
+            let asked = Int64(run.s.takePaceShift())
+            // Only in a trial that turns it on (`TUNE_PACE`).
+            if gap > 0, run.scorecard, run.s.tuned(GLASS_TUNE_PACE) == 1 {
+                paceDebt = max(min(paceDebt + asked, 20_000), -20_000)
                 step = max(min(paceDebt, paceStepUs), -paceStepUs)
                 paceDebt -= step
             }
@@ -773,7 +774,7 @@ private final class Pipeline {
                 }
             }
             if let qp = qualityQP, !key {
-                try encoder.encodeQuality(frame, ptsUs: captureUs, maxQP: qp, output: output)
+                try encoder.encodeQuality(frame, ptsUs: captureUs, maxQP: qp, topQuality: refinePasses > 1, output: output)
                 t.qpCapTaken = encoder.qpCapTaken
             } else {
                 try encoder.encode(frame, ptsUs: captureUs, keyframe: key, output: output)

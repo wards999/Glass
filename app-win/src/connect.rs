@@ -65,6 +65,7 @@ pub fn connect(args: &[String]) -> Res<()> {
         clipboard: true,
         hook_shortcuts: false,
         variable_refresh: false,
+        pace: false,
         scorecard: false,
     };
     let mut it = args.iter();
@@ -254,6 +255,10 @@ pub fn connect(args: &[String]) -> Res<()> {
     }
     save_mode(&modes_file, &addr, last_mode);
     println!("\n{report}");
+    if opts.scorecard {
+        // Against the earlier runs on this host and colour.
+        println!("{}", crate::scorehist::record(&report));
+    }
     if let Some(path) = log {
         let mut f = std::fs::OpenOptions::new()
             .create(true)
@@ -320,7 +325,8 @@ pub fn debug_keys(args: &[String]) -> Res<()> {
 /// (`TUNE_*` key, value) lists; at most 6.
 fn parse_trials(spec: &str) -> Res<Vec<Vec<(u8, u32)>>> {
     use glass_core::protocol::{
-        TUNE_LOAD_PCT, TUNE_REFINE_AFTER_INPUT_MS, TUNE_REFINE_AFTER_MS, TUNE_STILL_QP,
+        TUNE_LOAD_PCT, TUNE_PACE, TUNE_REFINE_AFTER_INPUT_MS, TUNE_REFINE_AFTER_MS,
+        TUNE_REFINE_PASSES, TUNE_STILL_QP,
     };
     let mut combos: Vec<Vec<(u8, u32)>> = vec![Vec::new()];
     for part in spec.split_whitespace() {
@@ -332,7 +338,11 @@ fn parse_trials(spec: &str) -> Res<Vec<Vec<(u8, u32)>>> {
             "wait" => TUNE_REFINE_AFTER_MS,
             "input" => TUNE_REFINE_AFTER_INPUT_MS,
             "load" => TUNE_LOAD_PCT,
-            _ => return Err(format!("--try: {k}: use qp, wait, input or load").into()),
+            "pace" => TUNE_PACE,
+            "passes" => TUNE_REFINE_PASSES,
+            _ => {
+                return Err(format!("--try: {k}: use qp, wait, input, load, pace or passes").into())
+            }
         };
         let values: Vec<u32> = vs
             .split(',')
@@ -361,7 +371,8 @@ fn parse_trials(spec: &str) -> Res<Vec<Vec<(u8, u32)>>> {
 
 fn trial_name(c: &[(u8, u32)]) -> String {
     use glass_core::protocol::{
-        TUNE_LOAD_PCT, TUNE_REFINE_AFTER_INPUT_MS, TUNE_REFINE_AFTER_MS, TUNE_STILL_QP,
+        TUNE_LOAD_PCT, TUNE_PACE, TUNE_REFINE_AFTER_INPUT_MS, TUNE_REFINE_AFTER_MS,
+        TUNE_REFINE_PASSES, TUNE_STILL_QP,
     };
     c.iter()
         .map(|&(k, v)| {
@@ -370,6 +381,8 @@ fn trial_name(c: &[(u8, u32)]) -> String {
                 TUNE_REFINE_AFTER_MS => "wait",
                 TUNE_REFINE_AFTER_INPUT_MS => "input",
                 TUNE_LOAD_PCT => "load",
+                TUNE_PACE => "pace",
+                TUNE_REFINE_PASSES => "passes",
                 _ => "?",
             };
             format!("{n}={v}")
@@ -410,7 +423,10 @@ fn run_trials(
         for &(k, v) in trial {
             c.send_tune(k, v);
         }
-        let (r, _) = viewer::run(c, prep, opts.clone(), &crate::banner())?;
+        // The timing lock is the viewer's half too: on only in its trial.
+        let mut o = opts.clone();
+        o.pace = trial.contains(&(glass_core::protocol::TUNE_PACE, 1));
+        let (r, _) = viewer::run(c, prep, o, &crate::banner())?;
         let card: String = r
             .lines()
             .skip_while(|l| !l.starts_with("scorecard"))

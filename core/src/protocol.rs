@@ -44,6 +44,13 @@ pub const TUNE_LOAD_PCT: u8 = 4;
 /// clipboard's file path (not a setting; the host makes the file and
 /// offers it, as if it had been copied).
 pub const TUNE_FILE_TEST_MB: u8 = 5;
+/// The send-timing lock (v20 `Pace`): 1 on. Off unless a trial turns it on
+/// (m5-test55: it made QUIETPC's motion less even; nothing yet shows it
+/// helps).
+pub const TUNE_PACE: u8 = 6;
+/// A still picture's quality passes on a Mac host (default 1; m5-test56:
+/// four sharpened 4:4:4 but flooded the Mac's Wi-Fi).
+pub const TUNE_REFINE_PASSES: u8 = 7;
 /// Keys are below this.
 pub const TUNE_KEYS: u8 = 8;
 

@@ -402,6 +402,19 @@
 #define GLASS_TUNE_FILE_TEST_MB 5
 
 /**
+ * The send-timing lock (v20 `Pace`): 1 on. Off unless a trial turns it on
+ * (m5-test55: it made QUIETPC's motion less even; nothing yet shows it
+ * helps).
+ */
+#define GLASS_TUNE_PACE 6
+
+/**
+ * A still picture's quality passes on a Mac host (default 1; m5-test56:
+ * four sharpened 4:4:4 but flooded the Mac's Wi-Fi).
+ */
+#define GLASS_TUNE_REFINE_PASSES 7
+
+/**
  * Keys are below this.
  */
 #define GLASS_TUNE_KEYS 8

@@ -337,6 +337,7 @@ protocol version, `fp` first 8 bytes of the fingerprint (hex), `ip`, `port`.
 Advisory only: trust comes from the pinned fingerprint, never from discovery.
 
 ## Changelog
+- v20 — Tune keys 6 (`pace`: the send-timing lock, 1 on; off unless a trial turns it on) and 7 (`passes`: a Mac host's quality passes per still picture, default 1), for `glass connect --scorecard --try`.
 - v20 — Recovery from loss without a keyframe: a host that can sets `host_caps` bit 3. After a loss, the viewer withholds frames as before, but sends LostFrames (type 29) with its last good frame's capture time instead of a KeyframeRequest. The host's encoder stops referring to the frames after it (NVENC reference invalidation) and its next frame carries packet flag bit 3 `RECOVERY`, which ends the withholding. With no recovery frame within max(150 ms, 2 × RTT), or if the host can't, the viewer asks for a keyframe as before.
 - v20 — Auto resolution: `Hello` caps bit 4 lets a host send a smaller size in the same shape (¾, ½) when the viewer's bitrate limit can't carry the full one (core `resladder`), announced with StreamChange as any size change.
 - v20 — HostWake (type 28, host → viewer, right after Welcome): the host's network adapters' hardware addresses and kinds, for Wake-on-LAN (ADR 0014). The viewer keeps them with the paired device (`wake.txt`) and its Wake button broadcasts the magic packet (UDP 9 and 7, to 255.255.255.255 and the host's last /24).

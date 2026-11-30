@@ -1689,9 +1689,14 @@ fn run_session<V: ViewerLink>(
     const PACE_STEP_US: i32 = 250;
     let pace_pending = std::cell::Cell::new(0i32);
     let pace = |s: &V| {
+        let asked = s.take_pace_shift();
+        // Only in a trial that turns it on (`TUNE_PACE`).
+        if tuned(s, glass_core::protocol::TUNE_PACE, 0) != 1 {
+            return (0, 0);
+        }
         let p = pace_pending
             .get()
-            .saturating_add(s.take_pace_shift())
+            .saturating_add(asked)
             .clamp(-20_000, 20_000);
         let step = p.clamp(-PACE_STEP_US, PACE_STEP_US);
         pace_pending.set(p - step);

@@ -23,6 +23,7 @@ const VERSION: &str = match option_env!("GLASS_VERSION") {
 #[cfg(windows)]
 pub mod connect;
 pub mod probe;
+pub mod scorehist;
 #[cfg(windows)]
 pub mod win;
 
@@ -199,6 +200,17 @@ fn results(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     std::fs::write(&file, &text)?;
     print!("{text}");
     eprintln!("(saved to {})", file.display());
+    Ok(())
+}
+
+/// `glass-cli scorecard-history FILE...`: earlier viewer reports (results
+/// files or session logs) into the scorecard history, oldest first, as
+/// reference runs.
+fn scorecard_history(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    for f in args {
+        let text = std::fs::read_to_string(f)?;
+        print!("{f}:\n{}", scorehist::record(&text));
+    }
     Ok(())
 }
 
@@ -392,6 +404,7 @@ pub fn cli_main() {
         Some("decode444-test") => win::decode444_test(&args[1..]),
         #[cfg(windows)]
         Some("connect") => connect::connect(&args[1..]),
+        Some("scorecard-history") => scorecard_history(&args[1..]),
         #[cfg(windows)]
         Some("list") => win::list(),
         #[cfg(windows)]

@@ -1006,6 +1006,7 @@ fn connect_worker(
                     clipboard: s.clipboard,
                     hook_shortcuts: s.hook_shortcuts,
                     variable_refresh: s.variable_refresh,
+                    pace: false,
                     scorecard: false,
                 };
                 let (report, m) = match viewer::run(c, prep, opts, &crate::banner()) {

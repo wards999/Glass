@@ -63,19 +63,21 @@ public final class HEVCEncoder {
     /// one frame the bitrate goes up eightfold (at least 400 Mbps) and, where
     /// the encoder takes it, QP is capped at `maxQP`; then both go back.
     /// The PC host does the same with NVENC's constant QP (ADR 0032).
-    public func encodeQuality(_ pb: CVPixelBuffer, ptsUs: UInt64, maxQP: Int, output: Output) throws {
+    public func encodeQuality(_ pb: CVPixelBuffer, ptsUs: UInt64, maxQP: Int, topQuality: Bool = false,
+                              output: Output) throws {
         guard let session else { return }
         let normal = bitrate
         applyRates(max(normal * 8, 400_000_000))
         let st = VTSessionSetProperty(session, key: kVTCompressionPropertyKey_MaxAllowedFrameQP,
                                       value: NSNumber(value: maxQP))
         qpCapTaken = st == noErr
-        // 4:4:4 (no low-latency rate control): ask for the top quality too.
-        if config.chroma444 {
+        // 4:4:4 (no low-latency rate control), in a multi-pass trial: ask
+        // for the top quality too.
+        if config.chroma444 && topQuality {
             VTSessionSetProperty(session, key: kVTCompressionPropertyKey_Quality, value: NSNumber(value: 1.0))
         }
         defer {
-            if config.chroma444 {
+            if config.chroma444 && topQuality {
                 VTSessionSetProperty(session, key: kVTCompressionPropertyKey_Quality, value: NSNumber(value: 0.5))
             }
             applyRates(normal)

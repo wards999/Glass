@@ -90,7 +90,8 @@ jobs:
           tool: cargo-fuzz
       - name: Fuzz the pre-pairing path
         working-directory: core
-        run: cargo fuzz run prepairing -- -max_total_time=60
+        # The prebuilt cargo-fuzz defaults to musl, which the sanitizer refuses.
+        run: cargo fuzz run prepairing --target x86_64-unknown-linux-gnu -- -max_total_time=60
 
   app-win:
     name: app-win (Windows)

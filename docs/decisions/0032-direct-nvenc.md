@@ -152,3 +152,12 @@ returning pictures after exactly 6,144, with no error; a 12.3 s freeze.
 Cause not found. The viewer now starts its decoder again and asks for a
 keyframe when it takes 60 frames in a row without a picture (well under a
 second), whatever the decoder; the results count it ("decoder restarts").
+
+## Addendum (2026-11-30): the Mac host's 4:4:4 quality frames
+VideoToolbox's 4:4:4 encoder has no low-latency rate control, so a single
+raised-budget frame barely gets more bits (m5-test55: 0 of 6 still pictures
+sharp, 34.6 dB). Four passes sharpened them but their bursts lost packets on
+the Mac's Wi-Fi, and without reference invalidation each loss cost a keyframe
+that re-armed four more (m5-test56: 24 keyframes). m5-test57 sends two passes
+0.2 s apart. Known gap: a few hundred ms to sharp in 4:4:4 from a Mac host;
+4:2:0 (low-latency rate control) is sharp at once.

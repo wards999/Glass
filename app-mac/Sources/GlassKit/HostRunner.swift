@@ -532,9 +532,11 @@ private final class Pipeline {
     /// Passes per still picture, and the least time between two. 4:4:4
     /// runs without low-latency rate control, which spreads a raised budget
     /// over a long window: one pass never sharpened (m5-test55 scorecard, 0
-    /// of 6 changes, 34.6 dB), so several, closer together. 4:2:0: one pass
-    /// (it sharpens), at most every 0.2 s (0.5 s held a change back behind
-    /// the one before: 552 ms, m5-test55).
+    /// of 6 changes, 34.6 dB), so two, 0.2 s apart (m5-test56: four, 0.1 s
+    /// apart, sharpened 6 of 6 but their bursts lost packets on the Mac's
+    /// Wi-Fi, 0.99 %, and each loss's keyframe started four more: 24
+    /// keyframes). 4:2:0: one pass (it sharpens), at most every 0.2 s (0.5 s
+    /// held a change back behind the one before: 552 ms, m5-test55).
     let refinePasses: Int
     let refineGapUs: UInt64
     var forceKey = true // a new stream starts with an IDR
@@ -575,8 +577,8 @@ private final class Pipeline {
         encoder = try HEVCEncoder(.init(width: display.width, height: display.height, fps: display.fps,
                                         bitrate: o.mbps * 1_000_000, chroma444: chroma444))
         converter = chroma444 ? Converter(width: display.width, height: display.height) : nil
-        refinePasses = chroma444 ? 4 : 1
-        refineGapUs = chroma444 ? 100_000 : 200_000
+        refinePasses = chroma444 ? 2 : 1
+        refineGapUs = 200_000
         idle = DispatchSource.makeTimerSource(queue: run.q)
         let viewerHz = Int(run.viewerHz)
         // Twice the viewer's refresh (exactly it made motion uneven: the

@@ -239,6 +239,18 @@
 #define GLASS_CLIP_TO_HELPER 7
 
 /**
+ * Broker → clipboard helper: a session started; capture the sound (and
+ * mute this PC's speakers) until `SOUND_OFF`.
+ */
+#define GLASS_SOUND_ON 13
+
+/**
+ * Broker → clipboard helper: the session ended; stop, restore the
+ * speakers, send the last `SoundSummary`.
+ */
+#define GLASS_SOUND_OFF 14
+
+/**
  * Connections from one address, and from all, in `GATE_WINDOW_US`.
  */
 #define GLASS_GATE_PER_ADDR 8
@@ -1503,6 +1515,19 @@ typedef struct {
   uint64_t busy_us;
   uint64_t rate_lo;
   uint64_t rate_hi;
+  /**
+   * The speed set, summed over the time copies moved (bytes): divided by
+   * `busy_us` it's the average speed allowed, to set against the speed
+   * reached (lower: something else held it back).
+   */
+  uint64_t rate_area;
+  /**
+   * The viewer's halvings of the speed by cause (`RateControl::halved`).
+   */
+  uint32_t halved_loss;
+  uint32_t halved_rtt;
+  uint32_t halved_slower;
+  uint32_t halved_spike;
 } GLASS_ClipProgress;
 
 /**

@@ -2849,6 +2849,7 @@ fn spawn_control(
                     sh.clip.moving(),
                 );
                 sh.clip.set_rate(r);
+                sh.clip.set_halved(file_rate.halved);
                 let mut f = Vec::with_capacity(8);
                 crate::protocol::encode_file_rate(r as u32, &mut f);
                 ok &= out.write_all(&f).is_ok();

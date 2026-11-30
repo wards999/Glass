@@ -333,6 +333,9 @@ pub const RATE_TICK_US: u64 = 250_000;
 /// nothing moving it drifts back to [`FILE_RATE`], so a new copy never
 /// starts at full blast.
 pub struct RateControl {
+    /// Halvings by cause: a lost frame or late packets, the round trip,
+    /// frames slower on average, one frame much slower (for the results).
+    pub halved: [u32; 4],
     rate: f64,
     base_rtt: u32,
     base_rtt_since: u64,
@@ -344,6 +347,7 @@ pub struct RateControl {
 impl Default for RateControl {
     fn default() -> Self {
         Self {
+            halved: [0; 4],
             rate: FILE_RATE as f64,
             base_rtt: u32::MAX,
             base_rtt_since: 0,
@@ -383,12 +387,18 @@ impl RateControl {
         let base = self.base_frame;
         let over = |d: u32, slack: u32| base != u32::MAX && d > base.saturating_add(slack);
         let (avg, hi) = frames.map_or((0, 0), |(_, a, h)| (a, h));
-        let worse = bad > self.last_bad
-            || (self.base_rtt != u32::MAX && rtt_us > self.base_rtt.saturating_add(10_000))
-            || over(avg, FRAME_SLACK_US)
-            || over(hi, FRAME_SPIKE_US);
+        let why = [
+            bad > self.last_bad,
+            self.base_rtt != u32::MAX && rtt_us > self.base_rtt.saturating_add(10_000),
+            over(avg, FRAME_SLACK_US),
+            over(hi, FRAME_SPIKE_US),
+        ];
+        let worse = why.iter().any(|&w| w);
         self.last_bad = bad;
         if worse {
+            if let Some(i) = why.iter().position(|&w| w) {
+                self.halved[i] += 1;
+            }
             self.rate /= 2.0;
         } else if moving && !over(avg, FRAME_WARN_US) {
             self.rate *= 1.3;
@@ -458,6 +468,15 @@ pub struct ClipProgress {
     pub busy_us: u64,
     pub rate_lo: u64,
     pub rate_hi: u64,
+    /// The speed set, summed over the time copies moved (bytes): divided by
+    /// `busy_us` it's the average speed allowed, to set against the speed
+    /// reached (lower: something else held it back).
+    pub rate_area: u64,
+    /// The viewer's halvings of the speed by cause (`RateControl::halved`).
+    pub halved_loss: u32,
+    pub halved_rtt: u32,
+    pub halved_slower: u32,
+    pub halved_spike: u32,
 }
 
 impl ClipProgress {
@@ -472,12 +491,22 @@ impl ClipProgress {
         let mb = |b: u64| b as f64 / 1e6;
         let secs = self.busy_us as f64 / 1e6;
         let avg = if secs > 0.0 { mb(all) / secs } else { 0.0 };
+        let allowed = if secs > 0.0 {
+            mb(self.rate_area) / secs
+        } else {
+            0.0
+        };
+        let halved = self.halved_loss + self.halved_rtt + self.halved_slower + self.halved_spike;
         Some(format!(
-            " | file data: {:.1} MB sent, {:.1} MB received in {secs:.1} s ({avg:.1} MB/s), speed set {:.1}–{:.1} MB/s",
+            " | file data: {:.1} MB sent, {:.1} MB received in {secs:.1} s ({avg:.1} MB/s), speed set {:.1}–{:.1} MB/s (average {allowed:.1}) | speed halved {halved} times: {} lost or late, {} round trip, {} frames slower, {} frame spikes",
             mb(self.bytes_out),
             mb(self.bytes_in),
             mb(self.rate_lo),
             mb(self.rate_hi),
+            self.halved_loss,
+            self.halved_rtt,
+            self.halved_slower,
+            self.halved_spike,
         ))
     }
 }
@@ -553,6 +582,8 @@ struct Counts {
     rate_hi: AtomicU64,
     /// When the speed was last set (µs), for `busy_us`.
     rate_at: AtomicU64,
+    rate_area: AtomicU64,
+    halved: [AtomicU32; 4],
 }
 
 /// Clipboard state for one session, both ways.
@@ -713,12 +744,20 @@ impl ClipLink {
             if last > 0 {
                 let d = now.saturating_sub(last).min(1_000_000);
                 n.busy_us.fetch_add(d, Ordering::Relaxed);
+                n.rate_area.fetch_add(r * d / 1_000_000, Ordering::Relaxed);
             }
             n.rate_hi.fetch_max(r, Ordering::Relaxed);
             let lo = n.rate_lo.load(Ordering::Relaxed);
             if lo == 0 || r < lo {
                 n.rate_lo.store(r, Ordering::Relaxed);
             }
+        }
+    }
+
+    /// The viewer's halvings so far, by cause (`RateControl::halved`).
+    pub fn set_halved(&self, h: [u32; 4]) {
+        for (a, v) in self.n.halved.iter().zip(h) {
+            a.store(v, Ordering::Relaxed);
         }
     }
 
@@ -779,6 +818,11 @@ impl ClipLink {
             busy_us: l(&n.busy_us),
             rate_lo: l(&n.rate_lo),
             rate_hi: l(&n.rate_hi),
+            rate_area: l(&n.rate_area),
+            halved_loss: c(&n.halved[0]),
+            halved_rtt: c(&n.halved[1]),
+            halved_slower: c(&n.halved[2]),
+            halved_spike: c(&n.halved[3]),
         }
     }
 

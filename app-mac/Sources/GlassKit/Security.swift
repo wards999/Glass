@@ -164,6 +164,12 @@ public final class GlassBrowser {
     /// fresh browse sends a query, which the PC answers correctly).
     private var vanished: [String: Date] = [:]
     private var lastRestart = Date.distantPast
+    /// Asks the network afresh every minute. A PC's announcement can be lost
+    /// (multicast over a mesh's wireless link: QUIETPC after its service was
+    /// updated, 2026-11-30), and macOS then only asks again on its own ever
+    /// longer schedule, so the PC stayed off the list. A device that is
+    /// still there answers at once; one that isn't gets the usual grace.
+    private var refresh: Timer?
     private let graceSeconds: TimeInterval = 15
     public var onChange: (([DiscoveredHost]) -> Void)?
 
@@ -172,6 +178,10 @@ public final class GlassBrowser {
     public func start() {
         guard browser == nil else { return }
         startBrowser()
+        refresh?.invalidate()
+        refresh = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
+            self?.askAgain()
+        }
     }
 
     private func startBrowser() {
@@ -229,6 +239,8 @@ public final class GlassBrowser {
     }
 
     public func stop() {
+        refresh?.invalidate()
+        refresh = nil
         browser?.cancel()
         browser = nil
         vanished = [:]

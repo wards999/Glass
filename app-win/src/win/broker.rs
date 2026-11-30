@@ -79,6 +79,22 @@ struct Screen {
     /// session is on: written from the clipboard pipe's thread, so file
     /// data never queues with the video.
     clip_to_viewer: Mutex<Option<glass_core::clipboard::FrameWriter>>,
+    /// The viewer's sound, for the clipboard helper's frames while a
+    /// session is on (M4b step 4).
+    sound_to_viewer: Mutex<Option<glass_core::net::AudioOut>>,
+    /// The clipboard helper's last sound results line.
+    sound_line: Mutex<String>,
+}
+
+/// Tells the clipboard helper to start or stop the sound.
+fn sound_switch(out: &Out, on: bool) {
+    let mut g = lock(out);
+    if let Some((f, buf)) = g.as_mut() {
+        glass_core::media_link::encode_sound_switch(on, buf);
+        if write_message(f, buf).is_err() {
+            *g = None;
+        }
+    }
 }
 
 fn read_screen(mut rx: File, tx: mpsc::Sender<Msg>, screen: Arc<Screen>) {
@@ -133,8 +149,19 @@ fn read_screen(mut rx: File, tx: mpsc::Sender<Msg>, screen: Arc<Screen>) {
 
 fn read_clip(mut rx: File, screen: Arc<Screen>) {
     let mut buf = Vec::new();
+    let mut pcm: Vec<f32> = Vec::with_capacity(glass_core::audio::FRAME_LEN);
     while let Ok(kind) = read_message(&mut rx, &mut buf) {
         match ToBroker::decode(kind, &buf) {
+            Some(ToBroker::Sound { capture_us, pcm: b }) => {
+                pcm.clear();
+                pcm.extend(b.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes(*c)));
+                if pcm.len() == glass_core::audio::FRAME_LEN {
+                    if let Some(o) = lock(&screen.sound_to_viewer).as_ref() {
+                        o.send(&pcm, capture_us);
+                    }
+                }
+            }
+            Some(ToBroker::SoundSummary(s)) => *lock(&screen.sound_line) = s.to_string(),
             Some(ToBroker::ClipFrame(f)) => {
                 if let Some(to) = lock(&screen.clip_to_viewer).as_ref() {
                     to(f);
@@ -321,6 +348,10 @@ pub fn run(
             true
         })));
         *lock(&screen.clip_to_viewer) = Some(session.clip_sender());
+        // The sound, captured by the clipboard helper as the user.
+        lock(&screen.sound_line).clear();
+        *lock(&screen.sound_to_viewer) = Some(session.audio_out());
+        sound_switch(&clip_out, true);
         let start = ToHelper::Start {
             hello: session.viewer,
             peer: session.peer_tcp.to_string(),
@@ -472,8 +503,10 @@ pub fn run(
             }
         }
         end.store(false, Ordering::Relaxed);
-        // The helper puts the screen back and sends its part of the results.
+        // The helper puts the screen back and sends its part of the results;
+        // the clipboard helper stops the sound and sends its line.
         send(&screen_out, &ToHelper::Stop);
+        sound_switch(&clip_out, false);
         let until = clock::now_us() + 3_000_000;
         while helper_report.is_empty() && clock::now_us() < until {
             match rx.recv_timeout(Duration::from_millis(50)) {
@@ -484,6 +517,7 @@ pub fn run(
         }
         session.relay_clipboard(None);
         *lock(&screen.clip_to_viewer) = None;
+        *lock(&screen.sound_to_viewer) = None;
         let secs = (clock::now_us() - t0) as f64 / 1e6;
         let c = session.counters();
         let ic = c.input;
@@ -571,6 +605,24 @@ pub fn run(
                 "no clipboard helper (nobody signed in on this PC's screen)".to_string()
             } else {
                 clip_line
+            }
+        );
+        // The clipboard helper's sound line comes after it stops.
+        let until = clock::now_us() + 1_000_000;
+        while lock(&screen.sound_line).is_empty()
+            && lock(&clip_out).is_some()
+            && clock::now_us() < until
+        {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let sound_line = lock(&screen.sound_line).clone();
+        let _ = writeln!(
+            r,
+            "  {}",
+            if sound_line.is_empty() {
+                "sound (M4b): none (nobody signed in on this PC's screen)".to_string()
+            } else {
+                sound_line
             }
         );
         drop(session);

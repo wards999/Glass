@@ -10,7 +10,9 @@
 //!   messages to and from the viewer.
 
 use super::*;
-use glass_core::media_link::{read_message, write_message, ToBroker, ToHelper, CLIP_TO_HELPER};
+use glass_core::media_link::{
+    read_message, write_message, ToBroker, ToHelper, CLIP_TO_HELPER, SOUND_OFF, SOUND_ON,
+};
 use glass_core::net::{InputSink, ViewerHello};
 use std::fs::File;
 use std::sync::atomic::{AtomicBool, AtomicU32};
@@ -298,8 +300,43 @@ pub fn screen(args: &[String]) -> Res<()> {
     }
 }
 
+/// The sound's way to the service: frames over the clipboard pipe.
+struct PipeSound {
+    tx: Arc<Mutex<File>>,
+    /// The frame being written (reused).
+    buf: Mutex<(Vec<u8>, Vec<u8>)>,
+    ok: Arc<AtomicBool>,
+}
+
+impl super::sound::Sink for PipeSound {
+    fn send(&self, pcm: &[f32], capture_ts_us: u64) -> bool {
+        let mut g = lock(&self.buf);
+        let (bytes, out) = &mut *g;
+        bytes.clear();
+        for v in pcm {
+            bytes.extend_from_slice(&v.to_le_bytes());
+        }
+        ToBroker::Sound {
+            capture_us: capture_ts_us,
+            pcm: bytes,
+        }
+        .encode(out);
+        let ok = write_message(&mut *lock(&self.tx), out).is_ok();
+        if !ok {
+            self.ok.store(false, Ordering::Relaxed);
+        }
+        ok
+    }
+    fn connected(&self) -> bool {
+        self.ok.load(Ordering::Relaxed)
+    }
+}
+
 /// `glass-cli clip-agent [--pipes NAME]`: the clipboard helper, as the
-/// signed-in user.
+/// signed-in user. It also captures the sound during a session (M4b step
+/// 4): Windows plays it in this session, which the service can't hear.
+/// LATER(M4b): a helper that starts mid-session gets sound from the next
+/// session on.
 pub fn clipboard(args: &[String]) -> Res<()> {
     let a = parse(args)?;
     let link = pipe::connect(&format!("{}-clip", a.pipes), 60_000)?;
@@ -324,13 +361,40 @@ pub fn clipboard(args: &[String]) -> Res<()> {
             return;
         }
     });
+    let ok = Arc::new(AtomicBool::new(true));
+    let mut sound: Option<super::sound::Capture> = None;
+    let sound_line = |c: &super::sound::Capture| {
+        let mut out = Vec::new();
+        ToBroker::SoundSummary(&c.line()).encode(&mut out);
+        let _ = write_message(&mut *lock(&tx), &out);
+    };
     let mut rx = link.rx;
     let mut buf = Vec::new();
     while let Ok(kind) = read_message(&mut rx, &mut buf) {
-        if kind == CLIP_TO_HELPER {
-            if let Ok((m, _)) = glass_core::protocol::Message::decode(&buf) {
-                clip_link.on_message(&m);
+        match kind {
+            CLIP_TO_HELPER => {
+                if let Ok((m, _)) = glass_core::protocol::Message::decode(&buf) {
+                    clip_link.on_message(&m);
+                }
             }
+            SOUND_ON => {
+                drop(sound.take()); // a session without its SOUND_OFF
+                sound = Some(super::sound::Capture::start(
+                    PipeSound {
+                        tx: tx.clone(),
+                        buf: Mutex::new((Vec::new(), Vec::new())),
+                        ok: ok.clone(),
+                    },
+                    true,
+                ));
+            }
+            SOUND_OFF => {
+                if let Some(mut c) = sound.take() {
+                    c.finish(); // speakers back, then the final counts
+                    sound_line(&c);
+                }
+            }
+            _ => {}
         }
     }
     Ok(()) // the service is gone

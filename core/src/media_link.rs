@@ -85,6 +85,15 @@ pub enum ToBroker<'a> {
     ClipFrame(&'a [u8]),
     /// Clipboard helper: its results line.
     ClipSummary(&'a str),
+    /// Clipboard helper: one 10 ms sound frame (M4b step 4), interleaved
+    /// stereo f32 little-endian, captured at `capture_us` (QPC µs, the same
+    /// clock in every process).
+    Sound {
+        capture_us: u64,
+        pcm: &'a [u8],
+    },
+    /// Clipboard helper: its sound results line.
+    SoundSummary(&'a str),
 }
 
 const START: u8 = 1;
@@ -100,6 +109,12 @@ const PACE: u8 = 11;
 const LOST_FRAMES: u8 = 12;
 /// Broker → clipboard helper: a clipboard control message from the viewer.
 pub const CLIP_TO_HELPER: u8 = 7;
+/// Broker → clipboard helper: a session started; capture the sound (and
+/// mute this PC's speakers) until `SOUND_OFF`.
+pub const SOUND_ON: u8 = 13;
+/// Broker → clipboard helper: the session ended; stop, restore the
+/// speakers, send the last `SoundSummary`.
+pub const SOUND_OFF: u8 = 14;
 
 const DISPLAY: u8 = 20;
 const FRAME: u8 = 21;
@@ -110,6 +125,8 @@ const NOTICE: u8 = 25;
 const REPORT: u8 = 26;
 const CLIP_FRAME: u8 = 40;
 const CLIP_SUMMARY: u8 = 41;
+const SOUND: u8 = 42;
+const SOUND_SUMMARY: u8 = 43;
 
 fn begin(out: &mut Vec<u8>, kind: u8) {
     out.clear();
@@ -345,6 +362,15 @@ impl<'a> ToBroker<'a> {
                 begin(out, CLIP_SUMMARY);
                 out.extend_from_slice(t.as_bytes());
             }
+            ToBroker::Sound { capture_us, pcm } => {
+                begin(out, SOUND);
+                out.extend_from_slice(&capture_us.to_le_bytes());
+                out.extend_from_slice(pcm);
+            }
+            ToBroker::SoundSummary(t) => {
+                begin(out, SOUND_SUMMARY);
+                out.extend_from_slice(t.as_bytes());
+            }
         }
         finish(out);
     }
@@ -389,6 +415,11 @@ impl<'a> ToBroker<'a> {
             REPORT => ToBroker::Report(std::str::from_utf8(b.rest()).ok()?),
             CLIP_FRAME => ToBroker::ClipFrame(b.rest()),
             CLIP_SUMMARY => ToBroker::ClipSummary(std::str::from_utf8(b.rest()).ok()?),
+            SOUND => ToBroker::Sound {
+                capture_us: b.u64()?,
+                pcm: b.rest(),
+            },
+            SOUND_SUMMARY => ToBroker::SoundSummary(std::str::from_utf8(b.rest()).ok()?),
             _ => return None,
         })
     }
@@ -398,6 +429,13 @@ impl<'a> ToBroker<'a> {
 pub fn encode_clip_to_helper(frame: &[u8], out: &mut Vec<u8>) {
     begin(out, CLIP_TO_HELPER);
     out.extend_from_slice(frame);
+    finish(out);
+}
+
+/// Broker → clipboard helper: start (`SOUND_ON`) or stop (`SOUND_OFF`) the
+/// sound.
+pub fn encode_sound_switch(on: bool, out: &mut Vec<u8>) {
+    begin(out, if on { SOUND_ON } else { SOUND_OFF });
     finish(out);
 }
 
@@ -518,6 +556,11 @@ mod tests {
             ToBroker::Report("  encode p50 7 ms\n"),
             ToBroker::ClipFrame(&[0, 5, 19, 0, 0, 0, 9]),
             ToBroker::ClipSummary("text and pictures: 1 sent"),
+            ToBroker::Sound {
+                capture_us: 1 << 41,
+                pcm: &[0, 0, 128, 63, 0, 0, 128, 191],
+            },
+            ToBroker::SoundSummary("sound (M4b): 100 frames sent"),
         ];
         let mut out = Vec::new();
         for m in msgs {

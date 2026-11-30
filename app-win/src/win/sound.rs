@@ -10,8 +10,9 @@
 //!   still hears it on most devices, since Windows mutes after the mix it
 //!   captures; `MUTE_OK` reports whether it did here.
 //!
-//! LATER(M4b step 4): the service's sessions (capture in the user's
-//! session helper).
+//! - The service's sessions (M4b step 4): the clipboard helper, in the
+//!   signed-in user's session, captures and passes the frames to the
+//!   service over its pipe (`helper.rs`, `broker.rs`).
 
 use glass_core::audio::FRAME_LEN;
 use glass_core::clock;
@@ -38,6 +39,23 @@ pub struct SoundCounters {
     pub error: std::sync::Mutex<Option<String>>,
 }
 
+/// Where the frames go: the session itself, or the service's pipe.
+pub trait Sink: Send + 'static {
+    /// One 10 ms frame captured at `capture_ts_us`.
+    fn send(&self, pcm: &[f32], capture_ts_us: u64) -> bool;
+    /// False once nobody takes frames any more.
+    fn connected(&self) -> bool;
+}
+
+impl Sink for AudioOut {
+    fn send(&self, pcm: &[f32], capture_ts_us: u64) -> bool {
+        AudioOut::send(self, pcm, capture_ts_us)
+    }
+    fn connected(&self) -> bool {
+        AudioOut::connected(self)
+    }
+}
+
 /// Captures until dropped.
 pub struct Capture {
     stop: Arc<AtomicBool>,
@@ -47,7 +65,7 @@ pub struct Capture {
 
 impl Capture {
     /// `mute`: silence this PC's speakers while capturing.
-    pub fn start(out: AudioOut, mute: bool) -> Self {
+    pub fn start(out: impl Sink, mute: bool) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let counters = Arc::new(SoundCounters::default());
         let (s, c) = (stop.clone(), counters.clone());
@@ -66,6 +84,15 @@ impl Capture {
             stop,
             thread,
             counters,
+        }
+    }
+
+    /// Stops capturing and waits until the speakers are back; the counters
+    /// stay readable.
+    pub fn finish(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
         }
     }
 
@@ -114,7 +141,7 @@ fn e(what: &'static str) -> impl Fn(windows::core::Error) -> String {
     move |err| format!("{what}: {err}")
 }
 
-fn run(out: &AudioOut, mute: bool, stop: &AtomicBool, c: &SoundCounters) -> Result<(), String> {
+fn run(out: &impl Sink, mute: bool, stop: &AtomicBool, c: &SoundCounters) -> Result<(), String> {
     // SAFETY: plain WASAPI calls on this thread's COM objects; buffers are
     // read only between GetBuffer and ReleaseBuffer, for the frames given.
     unsafe {

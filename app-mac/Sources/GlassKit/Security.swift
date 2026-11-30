@@ -154,44 +154,83 @@ public final class GlassBrowser {
     private var browser: NWBrowser?
     /// The last full record per device name (main queue).
     private var known: [String: DiscoveredHost] = [:]
+    /// Devices that just dropped out of the list, and when (main queue).
+    /// Windows announces a Glass PC with the cache-flush bit on the shared
+    /// `_glass._tcp` entry (seen on the wire from QUIETPC22, 2026-11-30;
+    /// RFC 6762 forbids it on shared records), so macOS throws away every
+    /// other PC's entry until it next asks: QUIETPC vanished for about 5
+    /// minutes whenever QUIETPC22 started sharing. A device that drops out
+    /// stays listed for `graceSeconds` while the list is asked for again (a
+    /// fresh browse sends a query, which the PC answers correctly).
+    private var vanished: [String: Date] = [:]
+    private var lastRestart = Date.distantPast
+    private let graceSeconds: TimeInterval = 15
     public var onChange: (([DiscoveredHost]) -> Void)?
 
     public init() {}
 
     public func start() {
         guard browser == nil else { return }
+        startBrowser()
+    }
+
+    private func startBrowser() {
         let b = NWBrowser(for: .bonjourWithTXTRecord(type: "_glass._tcp", domain: nil), using: .tcp)
         b.browseResultsChangedHandler = { [weak self] results, _ in
-            guard let self else { return }
-            // A device still listed but whose record came without its
-            // address (the TXT can lag, e.g. across a mesh hop) keeps the
-            // last full one instead of vanishing for minutes (m5-test55:
-            // QUIETPC left the list when QUIETPC22 started sharing).
-            var hosts: [DiscoveredHost] = []
-            var seen = Set<String>()
-            for r in results {
-                guard case let .service(name, _, _, _) = r.endpoint else { continue }
-                seen.insert(name)
-                if case let .bonjour(txt) = r.metadata, let ip = txt["ip"] {
-                    let port = txt["port"].flatMap { UInt16($0) } ?? GlassClient.defaultPort
-                    let h = DiscoveredHost(name: name, address: ip, port: port, fingerprintPrefix: txt["fp"],
-                                           version: txt["v"], os: txt["os"])
-                    self.known[name] = h
-                    hosts.append(h)
-                } else if let h = self.known[name] {
-                    hosts.append(h)
-                }
-            }
-            // Gone from the network: forgotten.
-            self.known = self.known.filter { seen.contains($0.key) }
-            self.onChange?(hosts.sorted { $0.name < $1.name })
+            self?.update(results)
         }
         b.start(queue: .main)
         browser = b
     }
 
+    private func update(_ results: Set<NWBrowser.Result>) {
+        // A device still listed but whose record came without its address
+        // (the TXT can lag) keeps the last full one.
+        var hosts: [DiscoveredHost] = []
+        var seen = Set<String>()
+        for r in results {
+            guard case let .service(name, _, _, _) = r.endpoint else { continue }
+            seen.insert(name)
+            if case let .bonjour(txt) = r.metadata, let ip = txt["ip"] {
+                let port = txt["port"].flatMap { UInt16($0) } ?? GlassClient.defaultPort
+                let h = DiscoveredHost(name: name, address: ip, port: port, fingerprintPrefix: txt["fp"],
+                                       version: txt["v"], os: txt["os"])
+                known[name] = h
+                hosts.append(h)
+            } else if let h = known[name] {
+                hosts.append(h)
+            }
+        }
+        // Dropped out: kept for a few seconds while the list is asked for
+        // again; gone for good after that.
+        let now = Date()
+        for name in seen { vanished[name] = nil }
+        for (name, h) in known where !seen.contains(name) {
+            let since = vanished[name] ?? now
+            vanished[name] = since
+            if now.timeIntervalSince(since) < graceSeconds { hosts.append(h) }
+        }
+        vanished = vanished.filter { now.timeIntervalSince($0.value) < graceSeconds }
+        known = known.filter { seen.contains($0.key) || vanished[$0.key] != nil }
+        if !vanished.isEmpty, now.timeIntervalSince(lastRestart) >= 3 {
+            lastRestart = now
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.askAgain() }
+        }
+        onChange?(hosts.sorted { $0.name < $1.name })
+    }
+
+    /// A fresh browse: macOS queries the network instead of trusting what
+    /// it threw away.
+    private func askAgain() {
+        guard browser != nil else { return } // stopped meanwhile
+        browser?.cancel()
+        browser = nil
+        startBrowser()
+    }
+
     public func stop() {
         browser?.cancel()
         browser = nil
+        vanished = [:]
     }
 }

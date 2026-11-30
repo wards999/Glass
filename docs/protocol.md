@@ -336,6 +336,13 @@ Hosts advertise `_glass._tcp` (Windows: the system responder). TXT: `v`
 protocol version, `fp` first 8 bytes of the fingerprint (hex), `ip`, `port`.
 Advisory only: trust comes from the pinned fingerprint, never from discovery.
 
+Windows' responder announces a new service with the cache-flush bit set on
+the shared `_glass._tcp` PTR record (captured 2026-11-30; RFC 6762 section
+10.2 forbids it on shared records). macOS honours it and drops every other
+Glass PC until it next queries, minutes later. The Mac viewer therefore
+keeps a device that drops out listed for 15 s and browses again at once;
+the other PCs answer a query correctly.
+
 ## Changelog
 - v20 — Tune keys 6 (`pace`: the send-timing lock, 1 on; off unless a trial turns it on) and 7 (`passes`: a Mac host's quality passes per still picture, default 1), for `glass connect --scorecard --try`.
 - v20 — Recovery from loss without a keyframe: a host that can sets `host_caps` bit 3. After a loss, the viewer withholds frames as before, but sends LostFrames (type 29) with its last good frame's capture time instead of a KeyframeRequest. The host's encoder stops referring to the frames after it (NVENC reference invalidation) and its next frame carries packet flag bit 3 `RECOVERY`, which ends the withholding. With no recovery frame within max(150 ms, 2 × RTT), or if the host can't, the viewer asks for a keyframe as before.

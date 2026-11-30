@@ -415,9 +415,18 @@
 #define GLASS_TUNE_REFINE_PASSES 7
 
 /**
+ * A Mac host's encoder lets go of the session queue after every frame: 1
+ * on. While the screen kept changing in 4:4:4 the encoder never let go, so
+ * the session loop never read the viewer's switch back to 4:2:0
+ * (2026-11-30). Off unless a trial turns it on, until a scorecard shows it
+ * no worse. Hosts that don't know a key ignore it.
+ */
+#define GLASS_TUNE_YIELD 8
+
+/**
  * Keys are below this.
  */
-#define GLASS_TUNE_KEYS 8
+#define GLASS_TUNE_KEYS 9
 
 /**
  * Default TCP control port; the host's UDP media socket uses the same number.

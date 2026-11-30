@@ -51,8 +51,14 @@ pub const TUNE_PACE: u8 = 6;
 /// A still picture's quality passes on a Mac host (default 1; m5-test56:
 /// four sharpened 4:4:4 but flooded the Mac's Wi-Fi).
 pub const TUNE_REFINE_PASSES: u8 = 7;
+/// A Mac host's encoder lets go of the session queue after every frame: 1
+/// on. While the screen kept changing in 4:4:4 the encoder never let go, so
+/// the session loop never read the viewer's switch back to 4:2:0
+/// (2026-11-30). Off unless a trial turns it on, until a scorecard shows it
+/// no worse. Hosts that don't know a key ignore it.
+pub const TUNE_YIELD: u8 = 8;
 /// Keys are below this.
-pub const TUNE_KEYS: u8 = 8;
+pub const TUNE_KEYS: u8 = 9;
 
 /// Default TCP control port; the host's UDP media socket uses the same number.
 pub const DEFAULT_PORT: u16 = 47800;

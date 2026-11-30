@@ -326,7 +326,7 @@ pub fn debug_keys(args: &[String]) -> Res<()> {
 fn parse_trials(spec: &str) -> Res<Vec<Vec<(u8, u32)>>> {
     use glass_core::protocol::{
         TUNE_LOAD_PCT, TUNE_PACE, TUNE_REFINE_AFTER_INPUT_MS, TUNE_REFINE_AFTER_MS,
-        TUNE_REFINE_PASSES, TUNE_STILL_QP,
+        TUNE_REFINE_PASSES, TUNE_STILL_QP, TUNE_YIELD,
     };
     let mut combos: Vec<Vec<(u8, u32)>> = vec![Vec::new()];
     for part in spec.split_whitespace() {
@@ -340,8 +340,11 @@ fn parse_trials(spec: &str) -> Res<Vec<Vec<(u8, u32)>>> {
             "load" => TUNE_LOAD_PCT,
             "pace" => TUNE_PACE,
             "passes" => TUNE_REFINE_PASSES,
+            "yield" => TUNE_YIELD,
             _ => {
-                return Err(format!("--try: {k}: use qp, wait, input, load, pace or passes").into())
+                return Err(
+                    format!("--try: {k}: use qp, wait, input, load, pace, passes or yield").into(),
+                )
             }
         };
         let values: Vec<u32> = vs
@@ -372,7 +375,7 @@ fn parse_trials(spec: &str) -> Res<Vec<Vec<(u8, u32)>>> {
 fn trial_name(c: &[(u8, u32)]) -> String {
     use glass_core::protocol::{
         TUNE_LOAD_PCT, TUNE_PACE, TUNE_REFINE_AFTER_INPUT_MS, TUNE_REFINE_AFTER_MS,
-        TUNE_REFINE_PASSES, TUNE_STILL_QP,
+        TUNE_REFINE_PASSES, TUNE_STILL_QP, TUNE_YIELD,
     };
     c.iter()
         .map(|&(k, v)| {
@@ -383,6 +386,7 @@ fn trial_name(c: &[(u8, u32)]) -> String {
                 TUNE_LOAD_PCT => "load",
                 TUNE_PACE => "pace",
                 TUNE_REFINE_PASSES => "passes",
+                TUNE_YIELD => "yield",
                 _ => "?",
             };
             format!("{n}={v}")

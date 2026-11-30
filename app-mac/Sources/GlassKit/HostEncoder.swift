@@ -70,7 +70,14 @@ public final class HEVCEncoder {
         let st = VTSessionSetProperty(session, key: kVTCompressionPropertyKey_MaxAllowedFrameQP,
                                       value: NSNumber(value: maxQP))
         qpCapTaken = st == noErr
+        // 4:4:4 (no low-latency rate control): ask for the top quality too.
+        if config.chroma444 {
+            VTSessionSetProperty(session, key: kVTCompressionPropertyKey_Quality, value: NSNumber(value: 1.0))
+        }
         defer {
+            if config.chroma444 {
+                VTSessionSetProperty(session, key: kVTCompressionPropertyKey_Quality, value: NSNumber(value: 0.5))
+            }
             applyRates(normal)
             if st == noErr {
                 VTSessionSetProperty(session, key: kVTCompressionPropertyKey_MaxAllowedFrameQP, value: NSNumber(value: 51))

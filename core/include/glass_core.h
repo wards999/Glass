@@ -931,7 +931,18 @@ typedef struct GLASS_Pairing GLASS_Pairing;
  */
 typedef struct GLASS_PcmRing GLASS_PcmRing;
 
+/**
+ * The send-timing lock (v20, `phaselock`) for a viewer that presents on
+ * its own schedule (opaque).
+ */
+typedef struct GLASS_PhaseLockHandle GLASS_PhaseLockHandle;
+
 typedef struct GLASS_Replay GLASS_Replay;
+
+/**
+ * Auto resolution's ladder (§5e, `resladder`; opaque).
+ */
+typedef struct GLASS_ResLadderHandle GLASS_ResLadderHandle;
 
 /**
  * The test card: `height` rows that repeat (the scroll wraps), grey.
@@ -1730,6 +1741,84 @@ uint32_t glass_client_info_changes(const GLASS_Client *c);
  */
 void glass_client_set_mode(const GLASS_Client *c, uint8_t mode, bool allow_444);
 
+GLASS_ResLadderHandle *glass_resladder_new(void);
+
+/**
+ * # Safety
+ * `p` from `glass_resladder_new`, or null.
+ */
+void glass_resladder_free(GLASS_ResLadderHandle *p);
+
+/**
+ * Once per rate-control tick: the viewer's limit (bits/s, 0 none), the
+ * full size and the frame rate. The new rung (0 full size) when it steps,
+ * else -1.
+ *
+ * # Safety
+ * `p` from `glass_resladder_new`.
+ */
+int32_t glass_resladder_tick(GLASS_ResLadderHandle *p,
+                             uint64_t now_us,
+                             uint64_t limit_bps,
+                             uint32_t full_w,
+                             uint32_t full_h,
+                             uint32_t fps);
+
+/**
+ * The size of rung `rung` of `w`×`h` (same shape, even): written to the
+ * outs.
+ *
+ * # Safety
+ * The outs valid.
+ */
+void glass_resladder_size(uint32_t w, uint32_t h, uint32_t rung, uint32_t *out_w, uint32_t *out_h);
+
+/**
+ * Hosts listening from now on accept viewers from any address (`true`) or
+ * only the local network and VPNs (`false`, the default; M6b).
+ */
+void glass_set_accept_anywhere(bool on);
+
+/**
+ * A send-timing lock for a screen refreshing `screen_hz` times a second.
+ */
+GLASS_PhaseLockHandle *glass_phaselock_new(uint32_t screen_hz);
+
+/**
+ * # Safety
+ * `p` from `glass_phaselock_new`, or null.
+ */
+void glass_phaselock_free(GLASS_PhaseLockHandle *p);
+
+/**
+ * A frame was ready at `ready_us` and its refresh's present deadline was
+ * `deadline_us` (`clock` µs).
+ *
+ * # Safety
+ * `p` from `glass_phaselock_new`.
+ */
+void glass_phaselock_landed(GLASS_PhaseLockHandle *p, uint64_t ready_us, uint64_t deadline_us);
+
+/**
+ * Once a second: true with the period and shift to send the host
+ * (`glass_client_pace`).
+ *
+ * # Safety
+ * `p` from `glass_phaselock_new`; the outs valid.
+ */
+bool glass_phaselock_advise(GLASS_PhaseLockHandle *p,
+                            uint64_t now_us,
+                            uint32_t *period_ns,
+                            int32_t *shift_us);
+
+/**
+ * This screen's refresh period and a shift for the host's sending (v20).
+ *
+ * # Safety
+ * `c` from `glass_client_connect`.
+ */
+void glass_client_pace(const GLASS_Client *c, uint32_t period_ns, int32_t shift_us);
+
 /**
  * At most `hz` frames a second from the host (0: no cap; v19, the Rate
  * menu).
@@ -2047,6 +2136,15 @@ void glass_scene_fill(const GLASS_Scene *s,
  * `s` from `glass_host_accept`.
  */
 uint32_t glass_session_frame_cap(const GLASS_HostSession *s);
+
+/**
+ * The send shift the viewer asked for since the last call (µs; negative:
+ * earlier; `Pace`, v20).
+ *
+ * # Safety
+ * `s` from `glass_host_accept`.
+ */
+int32_t glass_session_take_pace_shift(const GLASS_HostSession *s);
 
 /**
  * When the viewer last pressed or let go of a key (µs; 0 never): typing

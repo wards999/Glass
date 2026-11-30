@@ -161,6 +161,15 @@ private final class HostSessionRun {
     var current: GLASS_StreamInfo
     /// The encoder couldn't make 4:4:4 here: don't try again this session.
     var no444 = false
+    /// Auto resolution (§5e, the viewer's `CAP_AUTO_RES`): the ladder and
+    /// its rung (0 full size). The Mac's capture draws the screen at the
+    /// rung's size on the GPU (resizing the virtual display would rearrange
+    /// the Mac's windows at every step).
+    private var ladder: OpaquePointer?
+    var rung = 0
+    var rungChanges = 0
+    /// The view's full size before the rung (set in `configure`).
+    var fullSize = (w: 0, h: 0)
     var virtualDisp: HostDisplay?
     var virtualNote = ""
     var history: [String] = []
@@ -280,6 +289,13 @@ private final class HostSessionRun {
                 note = " (virtual display unavailable: showing the Mac's screen)"
             }
         }
+        fullSize = (w: disp.width, h: disp.height)
+        if rung > 0 && !scorecard {
+            var rw: UInt32 = 0, rh: UInt32 = 0
+            glass_resladder_size(UInt32(disp.width), UInt32(disp.height), UInt32(rung), &rw, &rh)
+            disp = HostDisplay(id: disp.id, width: Int(rw), height: Int(rh), fps: disp.fps, bounds: disp.bounds)
+            note += " (auto resolution: \(Int(rw))x\(Int(rh)))"
+        }
         let use444 = allow444 && !no444 && o.allow444 && (viewer.caps & UInt8(GLASS_CAP_HEVC_444)) != 0
         let info = GLASS_StreamInfo(codec: UInt8(GLASS_CODEC_HEVC),
                                     chroma: UInt8(use444 ? GLASS_CHROMA_444 : GLASS_CHROMA_420),
@@ -381,6 +397,19 @@ private final class HostSessionRun {
             if let req = q.sync(execute: { s.takeModeRequest() }) {
                 configure(mode: req.mode, allow444: req.allow444)
             }
+            // Auto resolution, after the frame rate and the bitrate.
+            if (viewer.caps & UInt8(GLASS_CAP_AUTO_RES)) != 0, !scorecard {
+                if ladder == nil { ladder = glass_resladder_new() }
+                let ours = runner.options.mbps * 1_000_000
+                let limit = totals.rateChanges > 0 && totals.rateNow < ours ? totals.rateNow : 0
+                let r = glass_resladder_tick(ladder, GlassClock.nowUs(), UInt64(max(limit, 0)),
+                                             UInt32(fullSize.w), UInt32(fullSize.h), UInt32(max(totals.sendHz, 1)))
+                if r >= 0, r != rung {
+                    rung = Int(r)
+                    rungChanges += 1
+                    configure(mode: current.mode, allow444: current.chroma == UInt8(GLASS_CHROMA_444))
+                }
+            }
             // Asked for 4:4:4 but the encoder made 4:2:0: say so and switch,
             // rather than leave the viewer failing to decode.
             if current.chroma == UInt8(GLASS_CHROMA_444),
@@ -395,6 +424,7 @@ private final class HostSessionRun {
             }
             Thread.sleep(forTimeInterval: 0.1)
         }
+        if let l = ladder { glass_resladder_free(l); ladder = nil }
         cursorTimer.cancel()
         clipTimer?.cancel()
         audio?.stop()
@@ -499,6 +529,14 @@ private final class Pipeline {
     /// current picture (under lock), and when the last went (idle timer).
     var refinesLeft = 0
     private var lastRefine: UInt64 = 0
+    /// Passes per still picture, and the least time between two. 4:4:4
+    /// runs without low-latency rate control, which spreads a raised budget
+    /// over a long window: one pass never sharpened (m5-test55 scorecard, 0
+    /// of 6 changes, 34.6 dB), so several, closer together. 4:2:0: one pass
+    /// (it sharpens), at most every 0.2 s (0.5 s held a change back behind
+    /// the one before: 552 ms, m5-test55).
+    let refinePasses: Int
+    let refineGapUs: UInt64
     var forceKey = true // a new stream starts with an IDR
     var count = 0
     /// Capture runs here; encoding on the session queue. If the encoder is
@@ -516,6 +554,11 @@ private final class Pipeline {
     let minGapUs: UInt64
     let sendHz: Int
     private var lastSent: UInt64 = 0
+    /// The viewer's send-timing shifts not yet applied (µs; v20, `Pace`):
+    /// spread over frames, at most `paceStepUs` each, so no interval is
+    /// visibly uneven (as the PC host).
+    private var paceDebt: Int64 = 0
+    private let paceStepUs: Int64 = 250
 
     init(run: HostSessionRun, display: HostDisplay, chroma444: Bool) throws {
         self.run = run
@@ -532,6 +575,8 @@ private final class Pipeline {
         encoder = try HEVCEncoder(.init(width: display.width, height: display.height, fps: display.fps,
                                         bitrate: o.mbps * 1_000_000, chroma444: chroma444))
         converter = chroma444 ? Converter(width: display.width, height: display.height) : nil
+        refinePasses = chroma444 ? 4 : 1
+        refineGapUs = chroma444 ? 100_000 : 200_000
         idle = DispatchSource.makeTimerSource(queue: run.q)
         let viewerHz = Int(run.viewerHz)
         // Twice the viewer's refresh (exactly it made motion uneven: the
@@ -550,7 +595,7 @@ private final class Pipeline {
             if lastCapture > 0, captureUs > lastCapture { t.interval.push(UInt32(clamping: captureUs - lastCapture)) }
             lastCapture = captureUs
             lastFrame = pb
-            refinesLeft = 1
+            refinesLeft = refinePasses
             if pending != nil { t.stale += 1 }
             pending = (pb, captureUs)
             let kick = !busy
@@ -575,13 +620,13 @@ private final class Pipeline {
                 // screen stayed blurry after a lost frame).
                 self.lock.withLock {
                     self.lastCapture = now
-                    self.refinesLeft = 1
+                    self.refinesLeft = self.refinePasses
                 }
                 self.encodeAndSend(pb, now, force: true)
             } else {
-                // Still for 60 ms: the picture once more at high quality, at
-                // most every 0.5 s (as the PC host, ADR 0032; three passes at
-                // the normal budget never sharpened photos there).
+                // Still for 60 ms: the picture once more at high quality (as
+                // the PC host, ADR 0032; three passes at the normal budget
+                // never sharpened photos there). Passes and spacing above.
                 let now = GlassClock.nowUs()
                 // Typing holds it back; a click or a wheel step doesn't (it
                 // asks for new content: m5-test49, as the PC host).
@@ -594,7 +639,7 @@ private final class Pipeline {
                 let afterInputUs = UInt64(tuned(GLASS_TUNE_REFINE_AFTER_INPUT_MS, 300) * 1000)
                 let quietInput = lastKey == 0 || now &- lastKey >= afterInputUs
                 let go: Bool = self.lock.withLock {
-                    guard self.refinesLeft > 0, quietInput, now &- last >= afterUs, now &- self.lastRefine >= 500_000 else { return false }
+                    guard self.refinesLeft > 0, quietInput, now &- last >= afterUs, now &- self.lastRefine >= self.refineGapUs else { return false }
                     self.refinesLeft -= 1
                     return true
                 }
@@ -637,7 +682,15 @@ private final class Pipeline {
             lock.unlock()
             // (m5-test46's lever and grid here made it worse: 41 fps, 157
             // late per 1000 against m5-test45's 82 fps and 1.3: as before.)
-            lastSent = now
+            // Moved by the viewer's timing lock (only when frames are spaced
+            // out here: at full rate they go as they're captured).
+            var step: Int64 = 0
+            if gap > 0 {
+                paceDebt = max(min(paceDebt + Int64(run.s.takePaceShift()), 20_000), -20_000)
+                step = max(min(paceDebt, paceStepUs), -paceStepUs)
+                paceDebt -= step
+            }
+            lastSent = UInt64(max(Int64(now) + step, 0))
             encodeAndSend(pb, ts, force: false)
         }
     }

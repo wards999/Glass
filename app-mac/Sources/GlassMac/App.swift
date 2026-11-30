@@ -352,6 +352,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let clipNote = NSTextField(wrappingLabelWithString: "Shared: text, pictures and files copied on one computer can be pasted on the other, both ways, while a session is on. Pictures and files are sent only when you paste them. Changes apply from the next session.")
         clipNote.font = .systemFont(ofSize: 11)
         clipNote.textColor = .secondaryLabelColor
+        let resolution = NSSegmentedControl(labels: ["Always full size", "Auto"], trackingMode: .selectOne,
+                                            target: self, action: #selector(pickResolution(_:)))
+        resolution.selectedSegment = UserDefaults.standard.bool(forKey: "autoResolution") ? 1 : 0
+        resolution.segmentDistribution = .fillEqually
+        let resNote = NSTextField(wrappingLabelWithString: "Auto: when the network can't carry the full size (after the frame rate and the bitrate have come down), the other computer draws its screen smaller, at \u{00BE} or half size in the same shape, and goes back up when there's room. Always full size: the sharpest picture, whatever the network. Changes apply from the next session.")
+        resNote.font = .systemFont(ofSize: 11)
+        resNote.textColor = .secondaryLabelColor
+        let network = NSSegmentedControl(labels: ["Local network and VPN", "Anywhere"], trackingMode: .selectOne,
+                                         target: self, action: #selector(pickNetwork(_:)))
+        network.selectedSegment = UserDefaults.standard.bool(forKey: "acceptAnywhere") ? 1 : 0
+        network.segmentDistribution = .fillEqually
+        let netNote = NSTextField(wrappingLabelWithString: "Who may ask to connect when this Mac allows connections. Local network and VPN (recommended): only addresses on home and office networks and VPNs such as Tailscale. Anywhere: also addresses from the internet, if a port is forwarded to this Mac. Away from home, use a VPN rather than forwarding a port. Everyone still has to pair first. Changes apply the next time connections are allowed.")
+        netNote.font = .systemFont(ofSize: 11)
+        netNote.textColor = .secondaryLabelColor
         let resultsButton = NSButton(title: "Last session\u{2019}s results\u{2026}", target: self,
                                      action: #selector(showLastResults))
         resultsButton.bezelStyle = .rounded
@@ -363,6 +377,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                                heading("When viewing, start in"), radios,
                                heading("Colour"), colour, note,
                                heading("Clipboard"), clipboard, clipNote,
+                               heading("Resolution"), resolution, resNote,
+                               heading("Network"), network, netNote,
                                heading("Session results"), resultsButton,
                                heading("Paired devices")]
         let peers = GlassDevice.shared?.peers ?? []
@@ -435,6 +451,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     @objc private func showLastResults() {
         closeSettings()
         showResults(lastSessionResults ?? SessionLog.latest() ?? "No session yet.")
+    }
+
+    @objc private func pickResolution(_ sender: NSSegmentedControl) {
+        UserDefaults.standard.set(sender.selectedSegment == 1, forKey: "autoResolution")
+    }
+
+    @objc private func pickNetwork(_ sender: NSSegmentedControl) {
+        UserDefaults.standard.set(sender.selectedSegment == 1, forKey: "acceptAnywhere")
     }
 
     @objc private func pickClipboard(_ sender: NSSegmentedControl) {

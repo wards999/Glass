@@ -110,6 +110,9 @@ public final class GlassHost {
         var err: Int32 = 0
         // For Wake-on-LAN: this Mac's adapters go to each viewer (v20).
         WakeLAN.publish()
+        // Who may connect (M6b, Settings > Network): the local network and
+        // VPNs unless Anywhere is chosen.
+        glass_set_accept_anywhere(UserDefaults.standard.bool(forKey: "acceptAnywhere"))
         let ctx = Unmanaged.passUnretained(events).toOpaque()
         let p: OpaquePointer?
         // A Mac host: view modes if the virtual display works here, and 4:4:4.
@@ -185,6 +188,8 @@ public final class GlassHostSession {
     public var inputSeq: UInt32 { ptr.map { glass_session_input_seq($0) } ?? 0 }
     /// The viewer's frame-rate cap (frames a second; 0 none).
     public var frameCap: UInt32 { ptr.map { glass_session_frame_cap($0) } ?? 0 }
+    /// The send shift the viewer asked for since the last call (µs; `Pace`).
+    public func takePaceShift() -> Int32 { ptr.map { glass_session_take_pace_shift($0) } ?? 0 }
     /// When the viewer last pressed or let go of a key (µs; 0 never).
     public var lastKeyUs: UInt64 { ptr.map { glass_session_last_key_us($0) } ?? 0 }
     /// The viewer's trial value for `TUNE_*` `key` (scorecard sessions).

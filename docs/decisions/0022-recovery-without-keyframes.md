@@ -46,3 +46,16 @@ What we found:
 ## Consequences
 - One less burst every 10 s on a Windows host.
 - A lost frame still costs a keyframe round trip, now measured.
+
+## Addendum (2026-11-30, m5-test53 to m5-test56): reference invalidation
+- Built (protocol v20): the viewer reports its last good frame
+  (`LostFrames`), a Windows host on the direct NVENC path invalidates the
+  frames after it and marks its next frame `RECOVERY`. Checked on the RTX
+  4070 (`nvenc-test`: FFmpeg decodes the stream with the lost frames left
+  out, 4:2:0 and 4:4:4) and in a real session (m5-test53, QUIETPC 4:4:4: one
+  loss recovered, a 41 ms hitch). The recovery re-arms the still picture's
+  quality frame (m5-test55: the lost frames had held it).
+- **The Mac host: LIMIT.** VideoToolbox has no reference invalidation (only
+  a forced keyframe), so a Mac host doesn't advertise `HOST_CAP_RFI` and a
+  loss there still costs a keyframe. The PC → Mac direction gets it (the
+  viewer's half is in core).

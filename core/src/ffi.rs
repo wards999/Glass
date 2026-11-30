@@ -509,6 +509,138 @@ pub unsafe extern "C" fn glass_client_set_mode(c: *const Client, mode: u8, allow
     (*c).set_mode(mode, allow_444)
 }
 
+/// Auto resolution's ladder (§5e, `resladder`; opaque).
+pub struct ResLadderHandle(crate::resladder::ResLadder);
+
+#[no_mangle]
+pub extern "C" fn glass_resladder_new() -> *mut ResLadderHandle {
+    Box::into_raw(Box::new(ResLadderHandle(crate::resladder::ResLadder::new(
+        0,
+    ))))
+}
+
+/// # Safety
+/// `p` from `glass_resladder_new`, or null.
+#[no_mangle]
+pub unsafe extern "C" fn glass_resladder_free(p: *mut ResLadderHandle) {
+    if !p.is_null() {
+        drop(Box::from_raw(p));
+    }
+}
+
+/// Once per rate-control tick: the viewer's limit (bits/s, 0 none), the
+/// full size and the frame rate. The new rung (0 full size) when it steps,
+/// else -1.
+///
+/// # Safety
+/// `p` from `glass_resladder_new`.
+#[no_mangle]
+pub unsafe extern "C" fn glass_resladder_tick(
+    p: *mut ResLadderHandle,
+    now_us: u64,
+    limit_bps: u64,
+    full_w: u32,
+    full_h: u32,
+    fps: u32,
+) -> i32 {
+    (*p).0
+        .tick(now_us, limit_bps as f64, (full_w, full_h), fps)
+        .map_or(-1, |r| r as i32)
+}
+
+/// The size of rung `rung` of `w`×`h` (same shape, even): written to the
+/// outs.
+///
+/// # Safety
+/// The outs valid.
+#[no_mangle]
+pub unsafe extern "C" fn glass_resladder_size(
+    w: u32,
+    h: u32,
+    rung: u32,
+    out_w: *mut u32,
+    out_h: *mut u32,
+) {
+    let (rw, rh) = crate::resladder::rung_size(w, h, rung as usize);
+    *out_w = rw;
+    *out_h = rh;
+}
+
+static ACCEPT_ANYWHERE: AtomicBool = AtomicBool::new(false);
+
+/// Hosts listening from now on accept viewers from any address (`true`) or
+/// only the local network and VPNs (`false`, the default; M6b).
+#[no_mangle]
+pub extern "C" fn glass_set_accept_anywhere(on: bool) {
+    ACCEPT_ANYWHERE.store(on, Ordering::Relaxed);
+}
+
+/// The send-timing lock (v20, `phaselock`) for a viewer that presents on
+/// its own schedule (opaque).
+pub struct PhaseLockHandle(crate::phaselock::PhaseLock);
+
+/// A send-timing lock for a screen refreshing `screen_hz` times a second.
+#[no_mangle]
+pub extern "C" fn glass_phaselock_new(screen_hz: u32) -> *mut PhaseLockHandle {
+    Box::into_raw(Box::new(PhaseLockHandle(crate::phaselock::PhaseLock::new(
+        screen_hz,
+    ))))
+}
+
+/// # Safety
+/// `p` from `glass_phaselock_new`, or null.
+#[no_mangle]
+pub unsafe extern "C" fn glass_phaselock_free(p: *mut PhaseLockHandle) {
+    if !p.is_null() {
+        drop(Box::from_raw(p));
+    }
+}
+
+/// A frame was ready at `ready_us` and its refresh's present deadline was
+/// `deadline_us` (`clock` µs).
+///
+/// # Safety
+/// `p` from `glass_phaselock_new`.
+#[no_mangle]
+pub unsafe extern "C" fn glass_phaselock_landed(
+    p: *mut PhaseLockHandle,
+    ready_us: u64,
+    deadline_us: u64,
+) {
+    (*p).0.landed(ready_us, deadline_us)
+}
+
+/// Once a second: true with the period and shift to send the host
+/// (`glass_client_pace`).
+///
+/// # Safety
+/// `p` from `glass_phaselock_new`; the outs valid.
+#[no_mangle]
+pub unsafe extern "C" fn glass_phaselock_advise(
+    p: *mut PhaseLockHandle,
+    now_us: u64,
+    period_ns: *mut u32,
+    shift_us: *mut i32,
+) -> bool {
+    match (*p).0.advise(now_us) {
+        Some((pn, sh)) => {
+            *period_ns = pn;
+            *shift_us = sh;
+            true
+        }
+        None => false,
+    }
+}
+
+/// This screen's refresh period and a shift for the host's sending (v20).
+///
+/// # Safety
+/// `c` from `glass_client_connect`.
+#[no_mangle]
+pub unsafe extern "C" fn glass_client_pace(c: *const Client, period_ns: u32, shift_us: i32) {
+    (*c).pace(period_ns, shift_us)
+}
+
 /// At most `hz` frames a second from the host (0: no cap; v19, the Rate
 /// menu).
 ///
@@ -916,8 +1048,9 @@ pub unsafe extern "C" fn glass_host_listen(
         ask: None, // LATER: "ask before each connection" on the Mac.
         host_os,
         host_caps,
-        // The local network and VPNs only (M6b). LATER(M6b): a Mac setting.
-        anywhere: false,
+        // The local network and VPNs only unless the app says otherwise
+        // (M6b, `glass_set_accept_anywhere`).
+        anywhere: ACCEPT_ANYWHERE.load(Ordering::Relaxed),
         events: Box::new(move |e| {
             let f = events;
             let c = event_c(e);
@@ -1164,6 +1297,16 @@ pub unsafe extern "C" fn glass_scene_fill(
 #[no_mangle]
 pub unsafe extern "C" fn glass_session_frame_cap(s: *const HostSession) -> u32 {
     (*s).frame_cap().unwrap_or(0)
+}
+
+/// The send shift the viewer asked for since the last call (µs; negative:
+/// earlier; `Pace`, v20).
+///
+/// # Safety
+/// `s` from `glass_host_accept`.
+#[no_mangle]
+pub unsafe extern "C" fn glass_session_take_pace_shift(s: *const HostSession) -> i32 {
+    (*s).take_pace_shift()
 }
 
 /// When the viewer last pressed or let go of a key (µs; 0 never): typing

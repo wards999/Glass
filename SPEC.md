@@ -725,8 +725,10 @@ captures and encodes.
    control after the frame rate and bitrate. *Built (m5-test53, core
    `resladder`): full, ¾, ½ in the locked shape, opt-in (Windows viewer
    Settings → Resolution → Auto); a Windows host with the virtual display
-   renders at the rung's size. Not yet: the Mac host, the Mac viewer's
-   setting, GPU downscaling without the virtual display.*
+   renders at the rung's size. m5-test56: the Mac viewer's setting, and
+   the Mac host (its capture draws the screen at the rung's size on the
+   GPU; resizing its virtual display would rearrange its windows). Not yet:
+   a PC host without the virtual display.*
 3. **M7 – Clarity (rest):** a scene-change burst and still-region
    refinement on the Windows host.
 4. **M8 – Extras:**
@@ -734,7 +736,8 @@ captures and encodes.
      bitrate changes without a keyframe, still pictures at high quality.
      Reference-frame invalidation instead of a keyframe after a loss
      (ADR 0022): *built (m5-test53, protocol v20 LostFrames/RECOVERY);
-     a Windows host on the direct path; the Mac host still sends a keyframe.*
+     a Windows host on the direct path. The Mac host: LIMIT, VideoToolbox
+     has no reference invalidation (ADR 0022 addendum).*
    - **The MTU probe** (DF bit, falling back to 1200-byte datagrams) with a
      warning when a VPN routes local traffic (ADR 0023).
 

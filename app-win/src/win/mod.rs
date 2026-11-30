@@ -1683,7 +1683,20 @@ fn run_session<V: ViewerLink>(
             now
         }
     };
-    let pace = |s: &V| (s.pace_period_ns().unwrap_or(0), s.take_pace_shift());
+    // A shift is spread over frames, at most `PACE_STEP_US` each, so no
+    // single interval is visibly uneven (m5-test55: whole shifts of up to
+    // 4.5 ms in one frame, 11.4 late per 1000 against 3.8-9.5).
+    const PACE_STEP_US: i32 = 250;
+    let pace_pending = std::cell::Cell::new(0i32);
+    let pace = |s: &V| {
+        let p = pace_pending
+            .get()
+            .saturating_add(s.take_pace_shift())
+            .clamp(-20_000, 20_000);
+        let step = p.clamp(-PACE_STEP_US, PACE_STEP_US);
+        pace_pending.set(p - step);
+        (s.pace_period_ns().unwrap_or(0), step)
+    };
     // The encoder's own lever: when a frame takes longer to encode than 80 %
     // of the gap between frames, the next step down (the viewer's refresh,
     // then half, a third); each is a whole number of the viewer's refreshes,

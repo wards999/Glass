@@ -100,6 +100,9 @@ public final class GlassClient {
             hello.scale_pct = UInt16(clamping: Int((s.backingScaleFactor * 100).rounded()))
         }
         hello.caps = UInt8(GLASS_CAP_HEVC_444) | (fullColour ? 0 : UInt8(GLASS_CAP_PREFER_420))
+        // Auto resolution (§5e, Settings): the host may send a smaller size
+        // in the same shape when the link can't carry the full one.
+        if UserDefaults.standard.bool(forKey: "autoResolution") { hello.caps |= UInt8(GLASS_CAP_AUTO_RES) }
         hello.mode = mode
         guard let p = glass_client_connect(device.ptr, host, port, hello, &err) else {
             throw ConnectFailure(code: err, host: host)
@@ -258,6 +261,11 @@ public final class GlassClient {
     /// Asks the host for view mode `mode`; `allow444` false asks for 4:2:0.
     public func setMode(_ mode: UInt8, allow444: Bool) {
         with(()) { glass_client_set_mode($0, mode, allow444) }
+    }
+
+    /// This screen's refresh period and a shift for the host's sending (v20).
+    public func pace(periodNs: UInt32, shiftUs: Int32) {
+        with(()) { glass_client_pace($0, periodNs, shiftUs) }
     }
 
     /// At most `hz` frames a second from the host (0: no cap; the Rate menu).

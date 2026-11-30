@@ -65,7 +65,9 @@ impl PhaseLock {
                 if refreshes >= 30 && at_us > t0 && at_us - t0 >= 1_000_000 {
                     let p = (at_us - t0) * 1_000 / refreshes;
                     let n = self.nominal_ns as u64;
-                    if p.abs_diff(n) <= n / 10 {
+                    // Within 2 % (m5-test55: 182 Hz measured on 165 Hz
+                    // slipped inside 10 %).
+                    if p.abs_diff(n) <= n / 50 {
                         self.period_ns = p as u32;
                     }
                 }
@@ -202,6 +204,11 @@ mod tests {
         pl.refresh(0, 1_000_000);
         // Twice as many refreshes as the time allows (m5-test53).
         pl.refresh(660, 3_000_000);
+        assert!((pl.period_ns() as i64 - 6_060_606).abs() < 10);
+        // 182 Hz on a 165 Hz screen (m5-test55).
+        let mut pl = PhaseLock::new(165);
+        pl.refresh(0, 1_000_000);
+        pl.refresh(364, 3_000_000);
         assert!((pl.period_ns() as i64 - 6_060_606).abs() < 10);
     }
 

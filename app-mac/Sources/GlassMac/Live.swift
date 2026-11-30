@@ -159,6 +159,12 @@ final class LiveViewer: NSObject, NSWindowDelegate {
     private var worst: [Moment] = []
     private var stopReason: String?
     private var superseded = 0
+    /// Send timing locked to this screen (v20): the lock, `Pace` messages
+    /// sent and the sum of their shifts (µs). Main thread.
+    private let phaseLock = PhaseLock(screenHz: NSScreen.main?.maximumFramesPerSecond ?? 60)
+    private var paceSent = 0
+    private var paceTotalUs = 0
+    private var pacePeriodNs: UInt32 = 0
     private var submittedCount = 0 // handed to Core Animation (presented = confirmed on screen)
     private var decodeErrors = 0
     private var usingHardware = false
@@ -727,6 +733,12 @@ final class LiveViewer: NSObject, NSWindowDelegate {
                 }
             }
         }
+        if let a = phaseLock.advise(nowUs: now) {
+            client.pace(periodNs: a.0, shiftUs: a.1)
+            paceSent += 1
+            paceTotalUs += Int(a.1)
+            pacePeriodNs = a.0
+        }
         if now - lastOverlay >= 250_000 {
             lastOverlay = now
             updateOverlay(now)
@@ -794,6 +806,9 @@ final class LiveViewer: NSObject, NSWindowDelegate {
         renderer.encode(pb, to: drawable.texture, in: cb, fit: true)
         let submitted = GlassClock.nowUs()
         lock.withLock { submittedCount += 1 }
+        // This is the refresh's present deadline (a few ms before it): how
+        // long the frame had been ready by then, for the timing lock.
+        if t.decodeEnd > 0 { phaseLock.landed(readyUs: t.decodeEnd, deadlineUs: submitted) }
         let client = self.client
         // On time: shown one refresh after the deadline it was presented
         // for, which is macOS's own pipeline even straight to the display
@@ -965,6 +980,10 @@ final class LiveViewer: NSObject, NSWindowDelegate {
             out.append("Live: \(client.hostName) \(client.host):\(client.port) (paired, encrypted)  \(streamDesc), \(String(format: "%.1f", secs)) s (\(reason == SessionLog.running ? reason : "ended: \(reason)"))")
             out.append(String(format: "  received %ld frames (%.1f fps), submitted %ld, presented %ld (%.1f fps), superseded %ld, decode errors %ld",
                               s.frames, Double(s.frames) / secs, submittedCount, s.presented, Double(s.presented) / secs, superseded, decodeErrors))
+            if paceSent > 0 {
+                out.append(String(format: "  send timing: locked to this screen (%.3f Hz; %ld adjustments, %+.1f ms in all)",
+                                  1e9 / Double(max(pacePeriodNs, 1)), paceSent, Double(paceTotalUs) / 1000))
+            }
             out.append(String(format: "  FEC (M4): rebuilt %llu lost packets in %llu frames | NACK: %llu asks, %llu packets resent, %llu frames saved | packet loss seen %.2f%% | hitches after a loss: %llu (avg %.0f ms, max %.0f ms)",
                               st.rx.recovered, st.rx.frames_recovered,
                               st.rx.nacks, st.rx.resent, st.rx.frames_nacked,

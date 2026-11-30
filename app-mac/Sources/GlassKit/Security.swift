@@ -152,6 +152,8 @@ public struct DiscoveredHost: Equatable {
 /// routers (client isolation, mDNS filtering) hide hosts from each other.
 public final class GlassBrowser {
     private var browser: NWBrowser?
+    /// The last full record per device name (main queue).
+    private var known: [String: DiscoveredHost] = [:]
     public var onChange: (([DiscoveredHost]) -> Void)?
 
     public init() {}
@@ -160,14 +162,29 @@ public final class GlassBrowser {
         guard browser == nil else { return }
         let b = NWBrowser(for: .bonjourWithTXTRecord(type: "_glass._tcp", domain: nil), using: .tcp)
         b.browseResultsChangedHandler = { [weak self] results, _ in
-            let hosts = results.compactMap { r -> DiscoveredHost? in
-                guard case let .service(name, _, _, _) = r.endpoint,
-                      case let .bonjour(txt) = r.metadata,
-                      let ip = txt["ip"] else { return nil }
-                let port = txt["port"].flatMap { UInt16($0) } ?? GlassClient.defaultPort
-                return DiscoveredHost(name: name, address: ip, port: port, fingerprintPrefix: txt["fp"], version: txt["v"], os: txt["os"])
-            }.sorted { $0.name < $1.name }
-            self?.onChange?(hosts)
+            guard let self else { return }
+            // A device still listed but whose record came without its
+            // address (the TXT can lag, e.g. across a mesh hop) keeps the
+            // last full one instead of vanishing for minutes (m5-test55:
+            // QUIETPC left the list when QUIETPC22 started sharing).
+            var hosts: [DiscoveredHost] = []
+            var seen = Set<String>()
+            for r in results {
+                guard case let .service(name, _, _, _) = r.endpoint else { continue }
+                seen.insert(name)
+                if case let .bonjour(txt) = r.metadata, let ip = txt["ip"] {
+                    let port = txt["port"].flatMap { UInt16($0) } ?? GlassClient.defaultPort
+                    let h = DiscoveredHost(name: name, address: ip, port: port, fingerprintPrefix: txt["fp"],
+                                           version: txt["v"], os: txt["os"])
+                    self.known[name] = h
+                    hosts.append(h)
+                } else if let h = self.known[name] {
+                    hosts.append(h)
+                }
+            }
+            // Gone from the network: forgotten.
+            self.known = self.known.filter { seen.contains($0.key) }
+            self.onChange?(hosts.sorted { $0.name < $1.name })
         }
         b.start(queue: .main)
         browser = b

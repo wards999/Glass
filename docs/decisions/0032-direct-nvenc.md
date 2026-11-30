@@ -161,3 +161,5 @@ the Mac's Wi-Fi, and without reference invalidation each loss cost a keyframe
 that re-armed four more (m5-test56: 24 keyframes). m5-test57 sends two passes
 0.2 s apart. Known gap: a few hundred ms to sharp in 4:4:4 from a Mac host;
 4:2:0 (low-latency rate control) is sharp at once.
+- m5-test58: one pass against two compared in one scorecard run (`--try
+  passes=1,2`): 0 and 1 of 6 sharp. Frozen at one pass; known gap.

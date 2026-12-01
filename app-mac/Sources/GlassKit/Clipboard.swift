@@ -183,7 +183,10 @@ public final class ClipboardSync: NSObject, NSPasteboardItemDataProvider {
         guard let first = items.first else { return }
         first.setString("1", forType: Self.marker)
         first.setString("1", forType: Self.transient)
-        pb.clearContents()
+        // This Mac only: Universal Clipboard (Handoff) would ask for the
+        // data at once to offer it to an iPhone or iPad, so a file copied
+        // on the other computer came over before it was pasted (m5-test71).
+        pb.prepareForNewContents(with: .currentHostOnly)
         pb.writeObjects(items)
         seen = pb.changeCount
         offer = o

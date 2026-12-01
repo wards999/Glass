@@ -550,7 +550,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         if found.isEmpty && asleep.isEmpty {
             // During a session it's still (no searching animation) and says so.
             let session: String? = beingViewed ? hostStatus : viewer != nil ? "Viewing another device." : nil
-            let empty = EmptyState(session: session)
+            let empty = EmptyState(session: session, detail: browser.note)
             empty.onEnd = { [weak self] in self?.endSession() }
             add(empty)
             return
@@ -1265,13 +1265,14 @@ final class EmptyState: LayerView {
     @objc private func endTapped() { onEnd() }
 
     /// `session`: in a session (says who), so no searching animation.
-    init(session: String? = nil) {
+    /// `detail`: what macOS says about the search, when it isn't running.
+    init(session: String? = nil, detail: String = "") {
         super.init()
         endButton = NSButton(title: "End session", target: nil, action: nil)
         let radar = RadarView(animated: session == nil)
         let title = NSTextField(labelWithString: session == nil ? "Looking for devices\u{2026}" : "In a session")
         title.font = .systemFont(ofSize: 15, weight: .semibold)
-        let note = NSTextField(labelWithString: session ?? "Turn on sharing on your Mac or PC and it appears here.")
+        let note = NSTextField(labelWithString: session ?? (detail.isEmpty ? "Turn on sharing on your Mac or PC and it appears here." : detail))
         note.font = .systemFont(ofSize: 12)
         note.textColor = .secondaryLabelColor
         note.lineBreakMode = .byTruncatingTail

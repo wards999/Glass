@@ -151,7 +151,11 @@ public struct DiscoveredHost: Equatable {
 /// Lists Glass hosts via Bonjour. Typing an address always works too; some
 /// routers (client isolation, mDNS filtering) hide hosts from each other.
 public final class GlassBrowser {
+    /// The search that keeps running, and a fresh one asked alongside it
+    /// (`askAgain`); each one's latest results (main queue).
     private var browser: NWBrowser?
+    private var fresh: NWBrowser?
+    private var results: [ObjectIdentifier: Set<NWBrowser.Result>] = [:]
     /// The last full record per device name (main queue).
     private var known: [String: DiscoveredHost] = [:]
     /// Devices that just dropped out of the list, and when (main queue).
@@ -161,45 +165,88 @@ public final class GlassBrowser {
     /// other PC's entry until it next asks: QUIETPC vanished for about 5
     /// minutes whenever QUIETPC22 started sharing. A device that drops out
     /// stays listed for `graceSeconds` while the list is asked for again (a
-    /// fresh browse sends a query, which the PC answers correctly).
+    /// fresh search sends a query, which the PC answers correctly).
     private var vanished: [String: Date] = [:]
-    private var lastRestart = Date.distantPast
+    private var lastAsk = Date.distantPast
     /// Asks the network afresh every minute. A PC's announcement can be lost
     /// (multicast over a mesh's wireless link: QUIETPC after its service was
     /// updated, 2026-11-30), and macOS then only asks again on its own ever
     /// longer schedule, so the PC stayed off the list. A device that is
     /// still there answers at once; one that isn't gets the usual grace.
+    ///
+    /// The running search is never thrown away for the fresh one unless the
+    /// fresh one finds something (2026-12-01, m5-test71: replacing it every
+    /// minute, and a second after any device dropped out, left the list
+    /// empty until Glass was restarted: macOS stops answering a search
+    /// that is restarted too often). At most one fresh search every
+    /// `askEvery` seconds.
     private var refresh: Timer?
-    private let graceSeconds: TimeInterval = 15
+    private let graceSeconds: TimeInterval = 45
+    private let askEvery: TimeInterval = 20
+    /// What macOS says about the search when it isn't simply running
+    /// ("" when it is), for the empty list.
+    public private(set) var note = ""
     public var onChange: (([DiscoveredHost]) -> Void)?
 
     public init() {}
 
     public func start() {
         guard browser == nil else { return }
-        startBrowser()
+        browser = makeBrowser()
         refresh?.invalidate()
         refresh = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
             self?.askAgain()
         }
     }
 
-    private func startBrowser() {
+    private func makeBrowser() -> NWBrowser {
         let b = NWBrowser(for: .bonjourWithTXTRecord(type: "_glass._tcp", domain: nil), using: .tcp)
-        b.browseResultsChangedHandler = { [weak self] results, _ in
-            self?.update(results)
+        let id = ObjectIdentifier(b)
+        b.browseResultsChangedHandler = { [weak self] r, _ in
+            guard let self else { return }
+            self.results[id] = r
+            self.update()
+        }
+        b.stateUpdateHandler = { [weak self, weak b] state in
+            guard let self, let b else { return }
+            switch state {
+            case .ready:
+                if b === self.browser { self.note = "" }
+            case .waiting(let e):
+                if b === self.browser { self.note = "macOS says the search is waiting: \(e.localizedDescription)" }
+            case .failed(let e):
+                // A failed search is no use: start another (rate-limited).
+                if b === self.browser {
+                    self.note = "macOS stopped the search: \(e.localizedDescription)"
+                    self.results[id] = nil
+                    b.cancel()
+                    self.browser = nil
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
+                        guard let self, self.refresh != nil, self.browser == nil else { return }
+                        self.browser = self.makeBrowser()
+                    }
+                } else if b === self.fresh {
+                    self.dropFresh()
+                }
+            default:
+                break
+            }
+            self.update()
         }
         b.start(queue: .main)
-        browser = b
+        return b
     }
 
-    private func update(_ results: Set<NWBrowser.Result>) {
+    private func update() {
+        // Both searches' devices while a fresh one runs alongside.
+        var all = Set<NWBrowser.Result>()
+        for r in results.values { all.formUnion(r) }
         // A device still listed but whose record came without its address
         // (the TXT can lag) keeps the last full one.
         var hosts: [DiscoveredHost] = []
         var seen = Set<String>()
-        for r in results {
-            guard case let .service(name, _, _, _) = r.endpoint else { continue }
+        for r in all {
+            guard case let .service(name, _, _, _) = r.endpoint, !seen.contains(name) else { continue }
             seen.insert(name)
             if case let .bonjour(txt) = r.metadata, let ip = txt["ip"] {
                 let port = txt["port"].flatMap { UInt16($0) } ?? GlassClient.defaultPort
@@ -211,8 +258,8 @@ public final class GlassBrowser {
                 hosts.append(h)
             }
         }
-        // Dropped out: kept for a few seconds while the list is asked for
-        // again; gone for good after that.
+        // Dropped out: kept a while as the list is asked for again; gone
+        // for good after that.
         let now = Date()
         for name in seen { vanished[name] = nil }
         for (name, h) in known where !seen.contains(name) {
@@ -222,26 +269,54 @@ public final class GlassBrowser {
         }
         vanished = vanished.filter { now.timeIntervalSince($0.value) < graceSeconds }
         known = known.filter { seen.contains($0.key) || vanished[$0.key] != nil }
-        if !vanished.isEmpty, now.timeIntervalSince(lastRestart) >= 3 {
-            lastRestart = now
+        if !vanished.isEmpty {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.askAgain() }
         }
         onChange?(hosts.sorted { $0.name < $1.name })
     }
 
-    /// A fresh browse: macOS queries the network instead of trusting what
-    /// it threw away.
+    /// A fresh search alongside the running one: macOS queries the network
+    /// instead of trusting what it threw away. After 10 s the fresh one
+    /// takes over if it found anything; otherwise it goes and the running
+    /// one stays.
     private func askAgain() {
-        guard browser != nil else { return } // stopped meanwhile
-        browser?.cancel()
-        browser = nil
-        startBrowser()
+        guard refresh != nil, fresh == nil, Date().timeIntervalSince(lastAsk) >= askEvery else { return }
+        lastAsk = Date()
+        let f = makeBrowser()
+        fresh = f
+        DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self, weak f] in
+            guard let self, let f, f === self.fresh else { return }
+            let found = !(self.results[ObjectIdentifier(f)] ?? []).isEmpty
+            if found || self.browser == nil {
+                if let old = self.browser {
+                    self.results[ObjectIdentifier(old)] = nil
+                    old.cancel()
+                }
+                self.browser = f
+                self.fresh = nil
+                if found { self.note = "" }
+            } else {
+                self.dropFresh()
+            }
+            self.update()
+        }
+    }
+
+    private func dropFresh() {
+        guard let f = fresh else { return }
+        results[ObjectIdentifier(f)] = nil
+        f.cancel()
+        fresh = nil
     }
 
     public func stop() {
         refresh?.invalidate()
         refresh = nil
-        browser?.cancel()
+        dropFresh()
+        if let b = browser {
+            results[ObjectIdentifier(b)] = nil
+            b.cancel()
+        }
         browser = nil
         vanished = [:]
     }

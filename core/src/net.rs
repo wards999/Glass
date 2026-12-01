@@ -1869,6 +1869,8 @@ struct ClientShared {
     lost_good: AtomicU64,
     /// Losses recovered without a keyframe.
     rfi_recoveries: AtomicU64,
+    /// `TUNE_FILE_CUT` + 1 from a scorecard trial (0: the default).
+    file_cut: AtomicU32,
     /// Where `HostWake` is kept: this device, the host's fingerprint and
     /// address.
     wake_to: (Arc<Device>, Fingerprint, Ipv4Addr),
@@ -2212,6 +2214,7 @@ impl Client {
             rfi: host_caps & crate::protocol::HOST_CAP_RFI != 0,
             lost_good: AtomicU64::new(0),
             rfi_recoveries: AtomicU64::new(0),
+            file_cut: AtomicU32::new(0),
             keyframe_requests: AtomicU32::new(0),
             queue_full: AtomicU64::new(0),
             rx: AtomicRx::default(),
@@ -2370,6 +2373,11 @@ impl Client {
 
     /// A trial value for the host (`TUNE_*`; scorecard sessions only).
     pub fn send_tune(&self, key: u8, value: u32) {
+        if key == crate::protocol::TUNE_FILE_CUT {
+            self.shared
+                .file_cut
+                .store(value.saturating_add(1), Ordering::Relaxed);
+        }
         let _ = send_control(&self.ctl, Control::Tune { key, value });
     }
 
@@ -2841,6 +2849,10 @@ fn spawn_control(
                 };
                 last_report = (st.data_expected, st.data_missing);
                 ok &= send_control(&out, rep).is_ok();
+                file_rate.keep = match sh.file_cut.load(Ordering::Relaxed) {
+                    0 => 0.5,
+                    c => (c - 1).clamp(10, 95) as f64 / 100.0,
+                };
                 let r = file_rate.tick(
                     now,
                     st.frames_lost + st.late,

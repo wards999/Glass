@@ -336,6 +336,9 @@ pub struct RateControl {
     /// Halvings by cause: a lost frame or late packets, the round trip,
     /// frames slower on average, one frame much slower (for the results).
     pub halved: [u32; 4],
+    /// The share of the speed kept when frames come slower or the round
+    /// trip rises (`TUNE_FILE_CUT`; 0.5 by default). Loss and spikes halve.
+    pub keep: f64,
     rate: f64,
     base_rtt: u32,
     base_rtt_since: u64,
@@ -348,6 +351,7 @@ impl Default for RateControl {
     fn default() -> Self {
         Self {
             halved: [0; 4],
+            keep: 0.5,
             rate: FILE_RATE as f64,
             base_rtt: u32::MAX,
             base_rtt_since: 0,
@@ -396,10 +400,10 @@ impl RateControl {
         let worse = why.iter().any(|&w| w);
         self.last_bad = bad;
         if worse {
-            if let Some(i) = why.iter().position(|&w| w) {
-                self.halved[i] += 1;
-            }
-            self.rate /= 2.0;
+            let i = why.iter().position(|&w| w).unwrap_or(0);
+            self.halved[i] += 1;
+            // The picture slowing a little: cut by the trial's share.
+            self.rate *= if i == 1 || i == 2 { self.keep } else { 0.5 };
         } else if moving && !over(avg, FRAME_WARN_US) {
             self.rate *= 1.3;
         } else if !moving {
@@ -1395,6 +1399,20 @@ mod tests {
             v = tick(&mut r, 1, 3_000, None, false);
         }
         assert!((v as i64 - FILE_RATE as i64).abs() < 100_000, "{v}");
+        // A gentler cut (`TUNE_FILE_CUT` 70): frames slower keep 70 %; a
+        // lost frame still halves.
+        let mut g = RateControl {
+            keep: 0.7,
+            ..RateControl::default()
+        };
+        for _ in 0..60 {
+            v = tick(&mut g, 1, 3_000, calm, true);
+        }
+        assert_eq!(v, FILE_RATE_MAX);
+        let s = tick(&mut g, 1, 3_000, Some((7_000, 8_000, 9_000)), true);
+        assert!((s as f64 - FILE_RATE_MAX as f64 * 0.7).abs() < 2.0, "{s}");
+        let w = tick(&mut g, 2, 3_000, calm, true);
+        assert!((w as f64 - s as f64 * 0.5).abs() < 2.0, "{w}");
         // Never below the floor.
         for i in 0..40 {
             v = tick(&mut r, 2 + i, 3_000, calm, true);

@@ -325,7 +325,7 @@ pub fn debug_keys(args: &[String]) -> Res<()> {
 /// (`TUNE_*` key, value) lists; at most 6.
 fn parse_trials(spec: &str) -> Res<Vec<Vec<(u8, u32)>>> {
     use glass_core::protocol::{
-        TUNE_LOAD_PCT, TUNE_PACE, TUNE_REFINE_AFTER_INPUT_MS, TUNE_REFINE_AFTER_MS,
+        TUNE_FILE_CUT, TUNE_LOAD_PCT, TUNE_PACE, TUNE_REFINE_AFTER_INPUT_MS, TUNE_REFINE_AFTER_MS,
         TUNE_REFINE_PASSES, TUNE_STILL_QP, TUNE_YIELD,
     };
     let mut combos: Vec<Vec<(u8, u32)>> = vec![Vec::new()];
@@ -341,10 +341,12 @@ fn parse_trials(spec: &str) -> Res<Vec<Vec<(u8, u32)>>> {
             "pace" => TUNE_PACE,
             "passes" => TUNE_REFINE_PASSES,
             "yield" => TUNE_YIELD,
+            "filecut" => TUNE_FILE_CUT,
             _ => {
-                return Err(
-                    format!("--try: {k}: use qp, wait, input, load, pace, passes or yield").into(),
+                return Err(format!(
+                    "--try: {k}: use qp, wait, input, load, pace, passes, yield or filecut"
                 )
+                .into())
             }
         };
         let values: Vec<u32> = vs
@@ -374,7 +376,7 @@ fn parse_trials(spec: &str) -> Res<Vec<Vec<(u8, u32)>>> {
 
 fn trial_name(c: &[(u8, u32)]) -> String {
     use glass_core::protocol::{
-        TUNE_LOAD_PCT, TUNE_PACE, TUNE_REFINE_AFTER_INPUT_MS, TUNE_REFINE_AFTER_MS,
+        TUNE_FILE_CUT, TUNE_LOAD_PCT, TUNE_PACE, TUNE_REFINE_AFTER_INPUT_MS, TUNE_REFINE_AFTER_MS,
         TUNE_REFINE_PASSES, TUNE_STILL_QP, TUNE_YIELD,
     };
     c.iter()
@@ -387,6 +389,7 @@ fn trial_name(c: &[(u8, u32)]) -> String {
                 TUNE_PACE => "pace",
                 TUNE_REFINE_PASSES => "passes",
                 TUNE_YIELD => "yield",
+                TUNE_FILE_CUT => "filecut",
                 _ => "?",
             };
             format!("{n}={v}")

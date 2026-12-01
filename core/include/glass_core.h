@@ -437,9 +437,18 @@
 #define GLASS_TUNE_YIELD 8
 
 /**
+ * File copies: the % of their speed kept when the picture's frames come
+ * slower or the round trip rises (default 50: halved). A lost frame or a
+ * big spike still halves. The viewer's own setting (it steers file speed);
+ * it sends it too, and hosts ignore it. 2026-12-01: a copy to QUIETPC was
+ * held to 14 MB/s, halved 119 times for frames 4 ms slower.
+ */
+#define GLASS_TUNE_FILE_CUT 9
+
+/**
  * Keys are below this.
  */
-#define GLASS_TUNE_KEYS 9
+#define GLASS_TUNE_KEYS 10
 
 /**
  * Default TCP control port; the host's UDP media socket uses the same number.

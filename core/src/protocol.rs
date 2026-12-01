@@ -58,8 +58,14 @@ pub const TUNE_REFINE_PASSES: u8 = 7;
 /// the Mac: no worse in 4:2:0 or 4:4:4. Hosts that don't know a key ignore
 /// it.
 pub const TUNE_YIELD: u8 = 8;
+/// File copies: the % of their speed kept when the picture's frames come
+/// slower or the round trip rises (default 50: halved). A lost frame or a
+/// big spike still halves. The viewer's own setting (it steers file speed);
+/// it sends it too, and hosts ignore it. 2026-12-01: a copy to QUIETPC was
+/// held to 14 MB/s, halved 119 times for frames 4 ms slower.
+pub const TUNE_FILE_CUT: u8 = 9;
 /// Keys are below this.
-pub const TUNE_KEYS: u8 = 9;
+pub const TUNE_KEYS: u8 = 10;
 
 /// Default TCP control port; the host's UDP media socket uses the same number.
 pub const DEFAULT_PORT: u16 = 47800;

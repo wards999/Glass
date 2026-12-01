@@ -139,6 +139,15 @@ impl Capture {
         })
     }
 
+    /// The size Windows says the captured screen is now (Windows Graphics
+    /// Capture only; for the results).
+    pub fn shown_size(&self) -> Option<(u32, u32)> {
+        match self {
+            Capture::Wgc(c) => monitor_size(c.hmon),
+            _ => None,
+        }
+    }
+
     pub fn size(&self) -> (u32, u32) {
         match self {
             Capture::Wgc(c) => c.size(),

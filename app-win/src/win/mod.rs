@@ -460,6 +460,8 @@ struct HostRun {
     /// last frame of another size.
     recaptures: u32,
     wrong_size: (u32, u32),
+    /// What Windows said the screen's size was then (diagnosis, m5-test80).
+    wrong_shown: Option<(u32, u32)>,
     /// Frames the frame-rate cap didn't send (a newer one went instead),
     /// and the rate it sends at.
     capped: u32,
@@ -584,6 +586,7 @@ impl HostRun {
             skipped: 0,
             recaptures: 0,
             wrong_size: (0, 0),
+            wrong_shown: None,
             capped: 0,
             send_hz: 0,
             enc_avg_us: 0.0,
@@ -1295,7 +1298,9 @@ pub(crate) fn media_session<V: ViewerLink>(
             // as the wrong size, the picture froze and the pointer mapped
             // to the new size. Up to 2 s.
             let mut found = None;
+            let mut waited_ms = 0;
             for i in 0..40 {
+                waited_ms = i * 50;
                 found = capture::monitors()?.into_iter().find(|m| m.name == vs.name);
                 let at = matches!((&found, size), (Some(m), Some((vw, vh, _))) if m.width == vw && m.height == vh);
                 if !resized || at {
@@ -1309,6 +1314,9 @@ pub(crate) fn media_session<V: ViewerLink>(
             // Already at the size (captured again after frames of another
             // size): not a refusal.
             let at_size = matches!((&found, size), (Some(m), Some((vw, vh, _))) if m.width == vw && m.height == vh);
+            let shown_note = found
+                .as_ref()
+                .map_or("?".into(), |m| format!("{}x{}", m.width, m.height));
             match found.map(|nm| capture_again(gpu, &nm, a.desktops).map(|c| (nm, c))) {
                 Some(Ok((nm, c))) => {
                     *cap = c;
@@ -1342,7 +1350,9 @@ pub(crate) fn media_session<V: ViewerLink>(
                 ));
                 let _ = writeln!(
                     report,
-                    "  view changed ({why}): the virtual display resized in place to {w}x{h} @ {fps} Hz\n"
+                    "  view changed ({why}): asked {}, Windows showed {} after {waited_ms} ms; captured at {w}x{h} @ {fps} Hz\n",
+                    size.map_or("?".into(), |(a, b, _)| format!("{a}x{b}")),
+                    shown_note,
                 );
             } else {
                 say(&format!(
@@ -2119,6 +2129,7 @@ fn run_session<V: ViewerLink>(
             if frame.size != cap_size {
                 run.skipped += 1;
                 run.wrong_size = frame.size;
+                run.wrong_shown = cap.shown_size();
                 // The capture now has another size (it follows the screen),
                 // or frames stay another size for 1 s: this session part
                 // starts again at the capture's size (the caller keeps the
@@ -2369,8 +2380,11 @@ fn host_report<V: ViewerLink>(
             match run.recaptures {
                 0 => String::new(),
                 n => format!(
-                    " (another size, {}x{}: started again at it {n} times)",
-                    run.wrong_size.0, run.wrong_size.1
+                    " (another size, {}x{}, Windows said {}: started again at it {n} times)",
+                    run.wrong_size.0,
+                    run.wrong_size.1,
+                    run.wrong_shown
+                        .map_or("?".into(), |(a, b)| format!("{a}x{b}"))
                 ),
             },
             run.refines,

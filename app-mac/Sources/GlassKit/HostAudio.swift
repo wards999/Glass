@@ -21,6 +21,16 @@ public final class HostAudio: NSObject, SCStreamOutput, SCStreamDelegate {
     private var _frames: UInt64 = 0
     private var _silent: UInt64 = 0
     private var _problem: String?
+    /// Frames not sent: the viewer had its sound off (v21).
+    private var _off: UInt64 = 0
+    /// Played on this Mac's speakers for a while (the viewer's choice).
+    private var _playedHere = false
+    /// From a frame's last sample (ScreenCaptureKit's time) to handing it
+    /// on (µs): sum, count, worst. ScreenCaptureKit's own delay, for A/V.
+    private var _handSum: UInt64 = 0
+    private var _handN: UInt64 = 0
+    private var _handMax: UInt64 = 0
+    private var stopped = false
     private var mute: OutputMute?
 
     /// `out` from `GlassHostSession.audioOut()`; freed here.
@@ -35,10 +45,19 @@ public final class HostAudio: NSObject, SCStreamOutput, SCStreamDelegate {
     public var silent: UInt64 { lock.withLock { _silent } }
     public var problem: String? { lock.withLock { _problem } }
     /// The Mac's output was muted for the session.
-    public var muted: Bool { mute?.mutedOnce ?? false }
+    public var muted: Bool { lock.withLock { mute?.mutedOnce ?? false } }
+    public var offFrames: UInt64 { lock.withLock { _off } }
+    public var playedHere: Bool { lock.withLock { _playedHere } }
+    /// For the results: how long ScreenCaptureKit held each frame.
+    public var handoverLine: String {
+        lock.withLock {
+            String(format: "handed on %.1f ms after a frame's last sample (worst %.1f)",
+                   Double(_handSum) / Double(max(_handN, 1)) / 1e3, Double(_handMax) / 1e3)
+        }
+    }
 
     public func start(display: CGDirectDisplayID) {
-        mute = OutputMute()
+        lock.withLock { mute = OutputMute() }
         SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: true) { [self] content, error in
             guard let content, let d = content.displays.first(where: { $0.displayID == display }) ?? content.displays.first else {
                 note("no display for sound capture: \(error?.localizedDescription ?? "none")")
@@ -71,7 +90,26 @@ public final class HostAudio: NSObject, SCStreamOutput, SCStreamDelegate {
     public func stop() {
         stream?.stopCapture { _ in }
         stream = nil
-        mute?.restore()
+        lock.withLock {
+            stopped = true
+            mute?.restore()
+        }
+    }
+
+    /// The viewer's choice (v21): its sound played there with this Mac's
+    /// speakers silent, nowhere (still silent), or here.
+    private func follow(_ mode: UInt8) {
+        lock.withLock {
+            guard !stopped, let m = mute else { return }
+            if mode == UInt8(GLASS_SOUND_MODE_HOST) {
+                if m.active {
+                    m.restore()
+                    _playedHere = true
+                }
+            } else if !m.active, m.mutedOnce {
+                mute = OutputMute() // silent again
+            }
+        }
     }
 
     public func stream(_ stream: SCStream, didStopWithError error: Error) {
@@ -124,6 +162,9 @@ public final class HostAudio: NSObject, SCStreamOutput, SCStreamDelegate {
         let pts = CMSampleBufferGetPresentationTimeStamp(sb)
         let endUs = (pts.isValid ? UInt64(max(0, pts.seconds * 1e6)) : GlassClock.nowUs()) + UInt64(n) * 1_000_000 / 48_000
         let len = Int(GLASS_AUDIO_FRAME_LEN)
+        let mode = glass_audio_out_mode(out)
+        follow(mode)
+        let now = GlassClock.nowUs()
         var used = 0
         while pending.count - used >= len {
             let waitingAfter = (pending.count - used - len) / 2
@@ -137,10 +178,17 @@ public final class HostAudio: NSObject, SCStreamOutput, SCStreamDelegate {
             used += len
             let sent = frame.withUnsafeBufferPointer { glass_audio_out_send(out, $0.baseAddress, len, ts) }
             if sent {
+                let end = ts &+ 10_000
+                let d = now > end ? now - end : 0
                 lock.withLock {
                     _frames += 1
                     if !loud { _silent += 1 }
+                    _handSum += d
+                    _handN += 1
+                    _handMax = max(_handMax, d)
                 }
+            } else if mode != UInt8(GLASS_SOUND_MODE_VIEWER) {
+                lock.withLock { _off += 1 }
             }
         }
         if used > 0 { pending.removeFirst(used) }
@@ -154,6 +202,8 @@ final class OutputMute {
     private var was: UInt32 = 0
     private var done = false
     private(set) var mutedOnce = false
+    /// Muted now (not yet restored).
+    var active: Bool { done }
 
     init() {
         var addr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultOutputDevice,

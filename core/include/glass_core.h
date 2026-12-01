@@ -257,6 +257,13 @@
 #define GLASS_SOUND_OFF 14
 
 /**
+ * Broker → clipboard helper: where the viewer wants the sound (one byte,
+ * `protocol::SOUND_*`, v21). Sent on each change and every second while
+ * not `SOUND_MODE_VIEWER`; `SOUND_ON` starts at `SOUND_MODE_VIEWER`.
+ */
+#define GLASS_SOUND_MODE 15
+
+/**
  * Connections from one address, and from all, in `GATE_WINDOW_US`.
  */
 #define GLASS_GATE_PER_ADDR 8
@@ -350,9 +357,22 @@
  * can decode in `Hello`, picks a view mode (`SetMode`), and the host
  * announces new stream parameters mid-session (`StreamChange`).
  * v4 = M6: mutual TLS 1.3, pinned certificates, PIN pairing, AES-GCM sealed
- * datagrams. v3 = M3: input, cursor, `HostNotice`.
+ * datagrams. v3 = M3: input, cursor, `HostNotice`. 21: `Sound` (the
+ * viewer's sound on/off).
  */
-#define GLASS_PROTOCOL_VERSION 20
+#define GLASS_PROTOCOL_VERSION 21
+
+/**
+ * `Sound` modes (v21): the host's sound goes to the viewer (the default;
+ * the host's speakers silent), nowhere (the viewer turned it off; the
+ * host's speakers stay silent), or to the host's own speakers (off here,
+ * played there: the viewer's setting).
+ */
+#define GLASS_SOUND_MODE_VIEWER 0
+
+#define GLASS_SOUND_MODE_OFF 1
+
+#define GLASS_SOUND_MODE_HOST 2
 
 /**
  * Most "seen by" ids a `Hello` carries (no-loop rule).
@@ -454,9 +474,17 @@
 #define GLASS_TUNE_FILE_CUT 9
 
 /**
+ * The Windows viewer's sound output (1: Windows' low-latency shared mode
+ * at the device's smallest period, when it has one; 0 the usual 10 ms).
+ * The viewer's own setting; hosts ignore it. 2026-12-01 loopback: sound
+ * 37 ms behind the picture, 22 of them the output's, 38 ms queued.
+ */
+#define GLASS_TUNE_SOUND_LOW 10
+
+/**
  * Keys are below this.
  */
-#define GLASS_TUNE_KEYS 10
+#define GLASS_TUNE_KEYS 11
 
 /**
  * Default TCP control port; the host's UDP media socket uses the same number.
@@ -1894,6 +1922,15 @@ void glass_client_pace(const GLASS_Client *c, uint32_t period_ns, int32_t shift_
 void glass_client_set_frame_cap(const GLASS_Client *c, uint16_t hz);
 
 /**
+ * Where the host's sound goes (`GLASS_SOUND_MODE_*`, v21): to this viewer, off,
+ * or played on the host.
+ *
+ * # Safety
+ * `c` from `glass_client_connect`.
+ */
+void glass_client_set_sound_mode(const GLASS_Client *c, uint8_t mode);
+
+/**
  * This machine's network adapters for Wake-on-LAN: `count` entries of 7
  * bytes (MAC address, then kind: 1 wired, 2 Wi-Fi). Sent to each viewer.
  *
@@ -2468,6 +2505,12 @@ bool glass_audio_out_send(const GLASS_AudioOut *a,
 /**
  * # Safety
  * `a` from `glass_session_audio_out`, not used after.
+ */
+uint8_t glass_audio_out_mode(const GLASS_AudioOut *a);
+
+/**
+ * # Safety
+ * `a` from `glass_session_audio_out`, not used again.
  */
 void glass_audio_out_free(GLASS_AudioOut *a);
 

@@ -273,6 +273,12 @@ public final class GlassClient {
         with(()) { glass_client_set_frame_cap($0, hz) }
     }
 
+    /// Where the host's sound goes (v21, `GLASS_SOUND_MODE_*`): here, off,
+    /// or on the host's own speakers.
+    public func setSoundMode(_ mode: UInt8) {
+        with(()) { glass_client_set_sound_mode($0, mode) }
+    }
+
     public func requestKeyframe() {
         with(()) { glass_client_request_keyframe($0) }
     }

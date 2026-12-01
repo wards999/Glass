@@ -115,6 +115,10 @@ pub const SOUND_ON: u8 = 13;
 /// Broker → clipboard helper: the session ended; stop, restore the
 /// speakers, send the last `SoundSummary`.
 pub const SOUND_OFF: u8 = 14;
+/// Broker → clipboard helper: where the viewer wants the sound (one byte,
+/// `protocol::SOUND_*`, v21). Sent on each change and every second while
+/// not `SOUND_MODE_VIEWER`; `SOUND_ON` starts at `SOUND_MODE_VIEWER`.
+pub const SOUND_MODE: u8 = 15;
 
 const DISPLAY: u8 = 20;
 const FRAME: u8 = 21;
@@ -436,6 +440,13 @@ pub fn encode_clip_to_helper(frame: &[u8], out: &mut Vec<u8>) {
 /// sound.
 pub fn encode_sound_switch(on: bool, out: &mut Vec<u8>) {
     begin(out, if on { SOUND_ON } else { SOUND_OFF });
+    finish(out);
+}
+
+/// Broker → clipboard helper: `SOUND_MODE`.
+pub fn encode_sound_mode(mode: u8, out: &mut Vec<u8>) {
+    begin(out, SOUND_MODE);
+    out.push(mode);
     finish(out);
 }
 

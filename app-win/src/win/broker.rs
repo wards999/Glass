@@ -97,6 +97,17 @@ fn sound_switch(out: &Out, on: bool) {
     }
 }
 
+/// Tells the clipboard helper where the viewer wants the sound (v21).
+fn sound_mode(out: &Out, mode: u8) {
+    let mut g = lock(out);
+    if let Some((f, buf)) = g.as_mut() {
+        glass_core::media_link::encode_sound_mode(mode, buf);
+        if write_message(f, buf).is_err() {
+            *g = None;
+        }
+    }
+}
+
 fn read_screen(mut rx: File, tx: mpsc::Sender<Msg>, screen: Arc<Screen>) {
     let _ = tx.send(Msg::ScreenUp);
     loop {
@@ -377,7 +388,19 @@ pub fn run(
         let mut gap_since: Option<u64> = None;
         let mut gaps = StatRing::new();
         let mut error = None;
+        // The viewer's sound on/off (v21), passed on to the helper: on each
+        // change, and every second while off (a helper that joins late).
+        let sound_out = session.audio_out();
+        let (mut mode_sent, mut mode_again) = (glass_core::protocol::SOUND_MODE_VIEWER, 0u64);
         while session.connected() && !stop.load(Ordering::Relaxed) && !end.load(Ordering::Relaxed) {
+            let m = sound_out.mode();
+            let now = clock::now_us();
+            if m != mode_sent || (m != glass_core::protocol::SOUND_MODE_VIEWER && now >= mode_again)
+            {
+                sound_mode(&clip_out, m);
+                mode_sent = m;
+                mode_again = now + 1_000_000;
+            }
             match rx.recv_timeout(Duration::from_millis(2)) {
                 Ok(Msg::Frame {
                     key,

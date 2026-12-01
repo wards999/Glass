@@ -651,6 +651,16 @@ pub unsafe extern "C" fn glass_client_set_frame_cap(c: *const Client, hz: u16) {
     (*c).set_frame_cap(hz)
 }
 
+/// Where the host's sound goes (`GLASS_SOUND_MODE_*`, v21): to this viewer, off,
+/// or played on the host.
+///
+/// # Safety
+/// `c` from `glass_client_connect`.
+#[no_mangle]
+pub unsafe extern "C" fn glass_client_set_sound_mode(c: *const Client, mode: u8) {
+    (*c).set_sound_mode(mode)
+}
+
 /// This machine's network adapters for Wake-on-LAN: `count` entries of 7
 /// bytes (MAC address, then kind: 1 wired, 2 Wi-Fi). Sent to each viewer.
 ///
@@ -1772,6 +1782,16 @@ pub unsafe extern "C" fn glass_audio_out_send(
 
 /// # Safety
 /// `a` from `glass_session_audio_out`, not used after.
+#[no_mangle]
+pub unsafe extern "C" fn glass_audio_out_mode(a: *const crate::net::AudioOut) -> u8 {
+    if a.is_null() {
+        return crate::protocol::SOUND_MODE_VIEWER;
+    }
+    (*a).mode()
+}
+
+/// # Safety
+/// `a` from `glass_session_audio_out`, not used again.
 #[no_mangle]
 pub unsafe extern "C" fn glass_audio_out_free(a: *mut crate::net::AudioOut) {
     if !a.is_null() {

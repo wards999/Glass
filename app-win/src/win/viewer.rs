@@ -81,6 +81,9 @@ pub struct Options {
     /// A scorecard session (ADR 0033): the host streams its test scene, this
     /// viewer scores it and ends the session when the scene is over.
     pub scorecard: bool,
+    /// With the sound off here, the host plays it on its own speakers
+    /// (Settings; off: silent on both machines).
+    pub sound_on_host: bool,
 }
 
 /// The display scaling of the monitor at `r` (percent; 0 if unknown).
@@ -276,6 +279,20 @@ struct Shared {
     /// (ms), and why it isn't playing, for the results.
     sound_output_ms: AtomicU32,
     sound_problem: Mutex<Option<String>>,
+    /// The output's low-latency period (µs; 0: the usual), trial `soundlow`.
+    sound_period_us: AtomicU32,
+    sound_low_note: Mutex<Option<String>>,
+    /// The bar's Sound menu (v21): on here, the volume (%), and where the
+    /// sound goes while off (`Options::sound_on_host`).
+    sound_on: AtomicBool,
+    volume: AtomicU32,
+    sound_on_host: bool,
+    /// What the player applies (an `f32`'s bits; 0 while off).
+    gain: Arc<AtomicU32>,
+    /// Sound against picture, once a second while both come (ms): the sum
+    /// of sound minus picture, samples, lowest, highest, and the sum of the
+    /// sound queued here.
+    av: Mutex<[f64; 5]>,
     clipboard: bool,
     /// The keyboard hook is wanted (`Options::hook_shortcuts`).
     hook: bool,
@@ -383,6 +400,8 @@ struct Ui {
     player: Option<super::play::Player>,
     audio_floor_ms: f64,
     last_sync_us: u64,
+    /// The sound's mode was sent to the host (v21; only when off).
+    sound_sent: bool,
 }
 
 thread_local! {
@@ -547,6 +566,16 @@ pub fn run(client: Client, prep: Prepared, opts: Options, banner: &str) -> Res<(
         picture_us: AtomicU32::new(0),
         sound_output_ms: AtomicU32::new(0),
         sound_problem: Mutex::new(None),
+        sound_period_us: AtomicU32::new(0),
+        sound_low_note: Mutex::new(None),
+        sound_on: AtomicBool::new(load_sound_pref().0),
+        volume: AtomicU32::new(load_sound_pref().1),
+        sound_on_host: opts.sound_on_host,
+        gain: Arc::new(AtomicU32::new({
+            let (on, vol) = load_sound_pref();
+            (if on { vol as f32 / 100.0 } else { 0.0 }).to_bits()
+        })),
+        av: Mutex::new([0.0, 0.0, f64::MAX, f64::MIN, 0.0]),
         clipboard: opts.clipboard,
         hook: opts.hook_shortcuts,
         scorecard: opts.scorecard,
@@ -787,13 +816,55 @@ fn session_report(sh: &Shared, r: &Report, head: &ReportHead, reason: &str) -> S
         Some(e) => format!("not played here: {e}"),
         None => match sh.sound_output_ms.load(Ordering::Relaxed) {
             0 => "none came".to_string(),
-            ms => format!("played here, the output's own delay {ms} ms"),
+            ms => match sh.sound_period_us.load(Ordering::Relaxed) {
+                0 => match sh
+                    .sound_low_note
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone()
+                {
+                    Some(n) => format!(
+                        "played here, the output's own delay {ms} ms (low-latency mode: {n})"
+                    ),
+                    None => format!("played here, the output's own delay {ms} ms"),
+                },
+                p => format!(
+                    "played here, the output's own delay {ms} ms (low-latency period {:.1} ms)",
+                    p as f64 / 1e3
+                ),
+            },
         },
     };
     let _ = writeln!(
         out,
         "  {} | {played}",
         glass_core::audio::describe(&sh.client.audio_stats())
+    );
+    // Sound against picture (v21: as the Mac viewer says it), over the
+    // session, from capture on the host to the speakers and the screen.
+    let av = *sh.av.lock().unwrap_or_else(|e| e.into_inner());
+    if av[1] > 0.0 {
+        let d = av[0] / av[1];
+        let _ = writeln!(
+            out,
+            "  A/V (M4b): sound {:.0} ms {} the picture on average ({:+.0} to {:+.0} ms over {} s) | sound queued here {:.0} ms on average",
+            d.abs(),
+            if d >= 0.0 { "behind" } else { "ahead of" },
+            av[2],
+            av[3],
+            av[1],
+            av[4] / av[1]
+        );
+    }
+    let on = sh.sound_on.load(Ordering::Relaxed);
+    let _ = writeln!(
+        out,
+        "  sound here (v21): {}",
+        match (on, sh.sound_on_host) {
+            (true, _) => format!("on, volume {}%", sh.volume.load(Ordering::Relaxed)),
+            (false, false) => "off (silent on both)".into(),
+            (false, true) => "off here, played on the host".into(),
+        }
     );
     let _ = writeln!(
         out,
@@ -1568,6 +1639,7 @@ unsafe fn create_window(sh: &Arc<Shared>, mon: RECT, work: RECT, fullscreen: boo
             player: None,
             audio_floor_ms: 20.0,
             last_sync_us: 0,
+            sound_sent: false,
         })
     });
     with_ui(|ui| ui.layout());
@@ -1602,6 +1674,40 @@ fn load_handle_frac() -> f64 {
         .unwrap_or(0.5)
 }
 
+/// The bar's Sound menu, kept between sessions: on, and the volume (%).
+fn load_sound_pref() -> (bool, u32) {
+    let s = glass_core::identity::default_dir()
+        .and_then(|d| std::fs::read_to_string(d.join("viewer-sound.txt")).ok())
+        .unwrap_or_default();
+    let mut it = s.split_whitespace();
+    let on = it.next() != Some("off");
+    let vol = it
+        .next()
+        .and_then(|v| v.parse().ok())
+        .filter(|v| (1..=100).contains(v))
+        .unwrap_or(100);
+    (on, vol)
+}
+
+fn save_sound_pref(on: bool, vol: u32) {
+    if let Some(d) = glass_core::identity::default_dir() {
+        let on = if on { "on" } else { "off" };
+        let _ = std::fs::write(d.join("viewer-sound.txt"), format!("{on} {vol}"));
+    }
+}
+
+/// The bar's Sound button.
+fn sound_label(sh: &Shared) -> String {
+    if !sh.sound_on.load(Ordering::Relaxed) {
+        "Sound off".into()
+    } else {
+        match sh.volume.load(Ordering::Relaxed) {
+            100 => "Sound".into(),
+            v => format!("Sound \u{00B7} {v}%"),
+        }
+    }
+}
+
 fn save_handle_frac(f: f64) {
     if let Some(d) = glass_core::identity::default_dir() {
         let _ = std::fs::write(d.join("bar-handle.txt"), format!("{f:.3}"));
@@ -1614,9 +1720,17 @@ impl Ui {
     /// viewer does: sound a little late is far less noticeable than early).
     fn tick_sound(&mut self) {
         let sh = self.sh.clone();
+        if !self.sound_sent {
+            // Off from the last session: tell the host at once (v21).
+            self.sound_sent = true;
+            if !sh.sound_on.load(Ordering::Relaxed) {
+                self.apply_sound();
+            }
+        }
         if self.player.is_none() {
             if let Some(ring) = sh.client.audio_ring() {
-                self.player = Some(super::play::Player::start(ring));
+                let low = sh.client.trial(glass_core::protocol::TUNE_SOUND_LOW) == Some(1);
+                self.player = Some(super::play::Player::start(ring, sh.gain.clone(), low));
             }
             return;
         }
@@ -1629,6 +1743,11 @@ impl Ui {
         }
         let out_ms = p.output_ms.load(Ordering::Relaxed);
         sh.sound_output_ms.store(out_ms, Ordering::Relaxed);
+        sh.sound_period_us
+            .store(p.period_us.load(Ordering::Relaxed), Ordering::Relaxed);
+        if let Some(n) = p.low_note.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+            *sh.sound_low_note.lock().unwrap_or_else(|e| e.into_inner()) = Some(n);
+        }
         let now = clock::now_us();
         let picture_ms = sh.picture_us.load(Ordering::Relaxed) as f64 / 1e3;
         if now < self.last_sync_us + 1_000_000 || picture_ms <= 0.0 || out_ms == 0 {
@@ -1640,10 +1759,91 @@ impl Ui {
             return;
         }
         let sound = st.latency_ms as f64 + out_ms as f64;
+        if sh.sound_on.load(Ordering::Relaxed) {
+            // For the results: how far the sound is behind the picture.
+            let d = sound - picture_ms;
+            let mut av = sh.av.lock().unwrap_or_else(|e| e.into_inner());
+            av[0] += d;
+            av[1] += 1.0;
+            av[2] = av[2].min(d);
+            av[3] = av[3].max(d);
+            av[4] += st.queued_ms as f64;
+        }
         let want = st.queued_ms as f64 + (picture_ms + 5.0 - sound);
         self.audio_floor_ms += (want.clamp(20.0, 80.0) - self.audio_floor_ms) * 0.5;
         sh.client
             .set_audio_min_target((self.audio_floor_ms * 1_000.0) as u64);
+    }
+
+    /// Puts the Sound menu's choice into effect: the volume here, and where
+    /// the host sends it (v21), and keeps it for next time.
+    fn apply_sound(&mut self) {
+        let sh = &self.sh;
+        let on = sh.sound_on.load(Ordering::Relaxed);
+        let vol = sh.volume.load(Ordering::Relaxed);
+        let gain = if on { vol as f32 / 100.0 } else { 0.0 };
+        sh.gain.store(gain.to_bits(), Ordering::Relaxed);
+        sh.client.set_sound_mode(match (on, sh.sound_on_host) {
+            (true, _) => glass_core::protocol::SOUND_MODE_VIEWER,
+            (false, false) => glass_core::protocol::SOUND_MODE_OFF,
+            (false, true) => glass_core::protocol::SOUND_MODE_HOST,
+        });
+        save_sound_pref(on, vol);
+        self.update_bar();
+    }
+
+    /// The bar's Sound menu: on or off, and the volume.
+    fn sound_menu(&mut self) {
+        const VOLUMES: [u32; 5] = [100, 75, 50, 25, 10];
+        let on = self.sh.sound_on.load(Ordering::Relaxed);
+        let vol = self.sh.volume.load(Ordering::Relaxed);
+        let off_label = if self.sh.sound_on_host {
+            "Sound off here (plays on the host)"
+        } else {
+            "Sound off (silent on both)"
+        };
+        let chosen = unsafe {
+            let Ok(menu) = CreatePopupMenu() else { return };
+            let add = |id: usize, label: &str, checked: bool| {
+                let w: Vec<u16> = label.encode_utf16().chain(Some(0)).collect();
+                let f = if checked {
+                    MF_STRING | MF_CHECKED
+                } else {
+                    MF_STRING
+                };
+                let _ = AppendMenuW(menu, f, id, PCWSTR(w.as_ptr()));
+            };
+            add(1, "Sound on", on);
+            add(2, off_label, !on);
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+            for (i, v) in VOLUMES.iter().enumerate() {
+                add(10 + i, &format!("Volume {v}%"), on && *v == vol);
+            }
+            let mut p = POINT::default();
+            let _ = GetCursorPos(&mut p);
+            let _ = SetForegroundWindow(self.hwnd);
+            let r = TrackPopupMenu(
+                menu,
+                TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
+                p.x,
+                p.y,
+                None,
+                self.hwnd,
+                None,
+            );
+            let _ = DestroyMenu(menu);
+            r.0 as usize
+        };
+        match chosen {
+            1 => self.sh.sound_on.store(true, Ordering::Relaxed),
+            2 => self.sh.sound_on.store(false, Ordering::Relaxed),
+            i @ 10..=14 => {
+                self.sh.sound_on.store(true, Ordering::Relaxed);
+                self.sh.volume.store(VOLUMES[i - 10], Ordering::Relaxed);
+            }
+            _ => return,
+        }
+        self.apply_sound();
     }
 
     /// The viewer's client area in screen coordinates.
@@ -1698,6 +1898,7 @@ impl Ui {
                 HOST_OS_WINDOWS => "PC's screen",
                 _ => "Host's screen",
             },
+            &sound_label(&self.sh),
         );
         self.last_bar_status_us = clock::now_us();
     }
@@ -2000,6 +2201,7 @@ impl Ui {
             }
             bar::ID_KEYS => self.keys_menu(),
             bar::ID_RATE => self.rate_menu(),
+            bar::ID_SOUND => self.sound_menu(),
             bar::ID_PIN => {
                 if let Some(b) = &mut self.bar {
                     b.pinned = !b.pinned;

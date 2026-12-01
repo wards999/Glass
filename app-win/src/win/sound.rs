@@ -17,13 +17,15 @@
 use glass_core::audio::FRAME_LEN;
 use glass_core::clock;
 use glass_core::net::AudioOut;
+use glass_core::protocol::{SOUND_MODE_HOST, SOUND_MODE_VIEWER};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::Media::Audio::{
-    eConsole, eRender, IAudioCaptureClient, IAudioClient, IMMDeviceEnumerator, MMDeviceEnumerator,
-    AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
-    AUDCLNT_STREAMFLAGS_LOOPBACK, AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, WAVEFORMATEX,
+    eConsole, eRender, IAudioCaptureClient, IAudioClient, IMMDevice, IMMDeviceEnumerator,
+    MMDeviceEnumerator, AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED,
+    AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM, AUDCLNT_STREAMFLAGS_LOOPBACK,
+    AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, WAVEFORMATEX,
 };
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED,
@@ -36,6 +38,15 @@ pub struct SoundCounters {
     pub silent_frames: AtomicU64,
     /// The speakers were muted for the session (and restored).
     pub muted: AtomicBool,
+    /// Frames not sent: the viewer had the sound off (v21).
+    pub off_frames: AtomicU64,
+    /// Played on this PC's speakers for a while (the viewer's choice).
+    pub played_here: AtomicBool,
+    /// From a frame's last sample (the device's own capture time) to
+    /// handing it on (µs): sum, count, worst.
+    pub handover_sum_us: AtomicU64,
+    pub handover_n: AtomicU64,
+    pub handover_max_us: AtomicU64,
     pub error: std::sync::Mutex<Option<String>>,
 }
 
@@ -45,6 +56,10 @@ pub trait Sink: Send + 'static {
     fn send(&self, pcm: &[f32], capture_ts_us: u64) -> bool;
     /// False once nobody takes frames any more.
     fn connected(&self) -> bool;
+    /// Where the viewer wants the sound (`protocol::SOUND_*`, v21).
+    fn mode(&self) -> u8 {
+        SOUND_MODE_VIEWER
+    }
 }
 
 impl Sink for AudioOut {
@@ -53,6 +68,9 @@ impl Sink for AudioOut {
     }
     fn connected(&self) -> bool {
         AudioOut::connected(self)
+    }
+    fn mode(&self) -> u8 {
+        AudioOut::mode(self)
     }
 }
 
@@ -102,16 +120,31 @@ impl Capture {
         let err = c.error.lock().unwrap_or_else(|e| e.into_inner()).clone();
         match err {
             Some(e) => format!("sound (M4b): not captured: {e}"),
-            None => format!(
-                "sound (M4b): {} frames sent ({} silent) | this PC's speakers {}",
-                c.frames.load(Ordering::Relaxed),
-                c.silent_frames.load(Ordering::Relaxed),
-                if c.muted.load(Ordering::Relaxed) {
-                    "muted during the session"
-                } else {
-                    "left as they were"
-                }
-            ),
+            None => {
+                let l = |a: &AtomicU64| a.load(Ordering::Relaxed);
+                let off = match l(&c.off_frames) {
+                    0 => String::new(),
+                    n => format!(", {n} not sent (sound off on the viewer)"),
+                };
+                let n = l(&c.handover_n).max(1);
+                format!(
+                    "sound (M4b): {} frames sent ({} silent){off} | handed on {:.1} ms after a frame's last sample (worst {:.1}) | this PC's speakers {}{}",
+                    l(&c.frames),
+                    l(&c.silent_frames),
+                    l(&c.handover_sum_us) as f64 / n as f64 / 1e3,
+                    l(&c.handover_max_us) as f64 / 1e3,
+                    if c.muted.load(Ordering::Relaxed) {
+                        "muted during the session"
+                    } else {
+                        "left as they were"
+                    },
+                    if c.played_here.load(Ordering::Relaxed) {
+                        ", played here while the viewer had its sound off"
+                    } else {
+                        ""
+                    }
+                )
+            }
         }
     }
 }
@@ -139,6 +172,20 @@ impl Drop for Muted {
 
 fn e(what: &'static str) -> impl Fn(windows::core::Error) -> String {
     move |err| format!("{what}: {err}")
+}
+
+/// Mutes `dev`'s output now (restored when the result is dropped).
+///
+/// # Safety
+/// COM is initialised on this thread.
+unsafe fn mute_now(dev: &IMMDevice, c: &SoundCounters) -> Option<Muted> {
+    let v = dev
+        .Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None)
+        .ok()?;
+    let was = v.GetMute().ok()?;
+    v.SetMute(true, std::ptr::null()).ok()?;
+    c.muted.store(true, Ordering::Relaxed);
+    Some(Muted(v, was))
 }
 
 fn run(out: &impl Sink, mute: bool, stop: &AtomicBool, c: &SoundCounters) -> Result<(), String> {
@@ -173,26 +220,27 @@ fn run(out: &impl Sink, mute: bool, stop: &AtomicBool, c: &SoundCounters) -> Res
             )
             .map_err(e("loopback"))?;
         let cap: IAudioCaptureClient = client.GetService().map_err(e("capture"))?;
-        let _muted = if mute {
-            dev.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None)
-                .ok()
-                .and_then(|v| {
-                    let was = v.GetMute().ok()?;
-                    v.SetMute(true, std::ptr::null()).ok()?;
-                    c.muted.store(true, Ordering::Relaxed);
-                    Some(Muted(v, was))
-                })
-        } else {
-            None
-        };
+        let mut muted = if mute { mute_now(&dev, c) } else { None };
         client.Start().map_err(e("start"))?;
 
         // Interleaved stereo waiting to fill a frame.
         let mut fifo: Vec<f32> = Vec::with_capacity(FRAME_LEN * 8);
+        // When the fifo's first sample was captured (µs, `clock` base).
+        let mut fifo_ts = 0u64;
         let silence = [0f32; FRAME_LEN];
         let mut last_data = clock::now_us();
         let mut next_silence = last_data;
         while !stop.load(Ordering::Relaxed) && out.connected() {
+            // The viewer's choice (v21): played there with these speakers
+            // silent, nowhere (still silent), or here.
+            let m = out.mode();
+            if m == SOUND_MODE_HOST {
+                if muted.take().is_some() {
+                    c.played_here.store(true, Ordering::Relaxed);
+                }
+            } else if mute && muted.is_none() {
+                muted = mute_now(&dev, c);
+            }
             let mut got = false;
             loop {
                 let n = cap.GetNextPacketSize().map_err(e("read"))?;
@@ -201,8 +249,25 @@ fn run(out: &impl Sink, mute: bool, stop: &AtomicBool, c: &SoundCounters) -> Res
                 }
                 let mut data = std::ptr::null_mut();
                 let (mut frames, mut flags) = (0u32, 0u32);
-                cap.GetBuffer(&mut data, &mut frames, &mut flags, None, None)
-                    .map_err(e("read"))?;
+                // The device's own time for the packet's first sample (100 ns,
+                // the performance counter `clock::now_us` uses).
+                let mut qpc = 0u64;
+                cap.GetBuffer(
+                    &mut data,
+                    &mut frames,
+                    &mut flags,
+                    None,
+                    Some(std::ptr::addr_of_mut!(qpc)),
+                )
+                .map_err(e("read"))?;
+                if fifo.is_empty() {
+                    // AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR (4): no good time.
+                    fifo_ts = if qpc != 0 && flags & 4 == 0 {
+                        qpc / 10
+                    } else {
+                        clock::now_us()
+                    };
+                }
                 let len = frames as usize * 2;
                 if flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 || data.is_null() {
                     fifo.resize(fifo.len() + len, 0.0);
@@ -217,13 +282,21 @@ fn run(out: &impl Sink, mute: bool, stop: &AtomicBool, c: &SoundCounters) -> Res
                 last_data = now;
             }
             // While sound flows: a frame whenever 10 ms are here, stamped
-            // with when its first sample was captured.
+            // with when its first sample was captured (the device's time).
             let mut sent = 0;
             while fifo.len() >= FRAME_LEN {
-                let behind = (fifo.len() / 2) as u64 * 1_000_000 / 48_000;
-                out.send(&fifo[..FRAME_LEN], now.saturating_sub(behind));
+                if m == SOUND_MODE_VIEWER {
+                    out.send(&fifo[..FRAME_LEN], fifo_ts);
+                    c.frames.fetch_add(1, Ordering::Relaxed);
+                    let d = now.saturating_sub(fifo_ts + 10_000);
+                    c.handover_sum_us.fetch_add(d, Ordering::Relaxed);
+                    c.handover_n.fetch_add(1, Ordering::Relaxed);
+                    c.handover_max_us.fetch_max(d, Ordering::Relaxed);
+                } else {
+                    c.off_frames.fetch_add(1, Ordering::Relaxed);
+                }
                 fifo.drain(..FRAME_LEN);
-                c.frames.fetch_add(1, Ordering::Relaxed);
+                fifo_ts += 10_000;
                 sent += 1;
             }
             if sent > 0 {
@@ -235,9 +308,13 @@ fn run(out: &impl Sink, mute: bool, stop: &AtomicBool, c: &SoundCounters) -> Res
                 let k = fifo.len().min(FRAME_LEN);
                 frame[..k].copy_from_slice(&fifo[..k]);
                 fifo.clear();
-                out.send(&frame, now);
-                c.frames.fetch_add(1, Ordering::Relaxed);
-                c.silent_frames.fetch_add(1, Ordering::Relaxed);
+                if m == SOUND_MODE_VIEWER {
+                    out.send(&frame, now);
+                    c.frames.fetch_add(1, Ordering::Relaxed);
+                    c.silent_frames.fetch_add(1, Ordering::Relaxed);
+                } else {
+                    c.off_frames.fetch_add(1, Ordering::Relaxed);
+                }
                 next_silence += 10_000;
                 if now > next_silence + 50_000 {
                     next_silence = now + 10_000; // after a stall: no burst

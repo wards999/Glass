@@ -495,7 +495,9 @@ private final class HostSessionRun {
                           t.rateChanges,
                           t.rateLow > 0 && t.rateLow < ours ? String(format: ", lowest %.1f Mbps", Double(t.rateLow) / 1e6) : ""))
         if let a = audio {
-            out.append("  sound (M4b): \(a.frames) frames sent (\(a.silent) silent) | this Mac's speakers \(a.muted ? "muted during the session" : "not muted (this output has no mute)")\(a.problem.map { " | \($0)" } ?? "")")
+            let off = a.offFrames > 0 ? ", \(a.offFrames) not sent (sound off on the viewer)" : ""
+            let here = a.playedHere ? ", played here while the viewer had its sound off" : ""
+            out.append("  sound (M4b): \(a.frames) frames sent (\(a.silent) silent)\(off) | \(a.handoverLine) | this Mac's speakers \(a.muted ? "muted during the session" : "not muted (this output has no mute)")\(here)\(a.problem.map { " | \($0)" } ?? "")")
         }
         if !running, !t.psnrY.isEmpty {
             func p50(_ a: [Double]) -> Double { a.sorted()[a.count / 2] }

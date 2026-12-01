@@ -8,8 +8,17 @@
 /// can decode in `Hello`, picks a view mode (`SetMode`), and the host
 /// announces new stream parameters mid-session (`StreamChange`).
 /// v4 = M6: mutual TLS 1.3, pinned certificates, PIN pairing, AES-GCM sealed
-/// datagrams. v3 = M3: input, cursor, `HostNotice`.
-pub const PROTOCOL_VERSION: u8 = 20;
+/// datagrams. v3 = M3: input, cursor, `HostNotice`. 21: `Sound` (the
+/// viewer's sound on/off).
+pub const PROTOCOL_VERSION: u8 = 21;
+
+/// `Sound` modes (v21): the host's sound goes to the viewer (the default;
+/// the host's speakers silent), nowhere (the viewer turned it off; the
+/// host's speakers stay silent), or to the host's own speakers (off here,
+/// played there: the viewer's setting).
+pub const SOUND_MODE_VIEWER: u8 = 0;
+pub const SOUND_MODE_OFF: u8 = 1;
+pub const SOUND_MODE_HOST: u8 = 2;
 
 /// Most "seen by" ids a `Hello` carries (no-loop rule).
 pub const MAX_SEEN_BY: usize = 8;
@@ -66,8 +75,13 @@ pub const TUNE_YIELD: u8 = 8;
 /// frames 4 ms slower; m5-test68's A/B to QUIETPC: 70 copied 36.3/37.6 MB/s
 /// against 28.8/35.6.
 pub const TUNE_FILE_CUT: u8 = 9;
+/// The Windows viewer's sound output (1: Windows' low-latency shared mode
+/// at the device's smallest period, when it has one; 0 the usual 10 ms).
+/// The viewer's own setting; hosts ignore it. 2026-12-01 loopback: sound
+/// 37 ms behind the picture, 22 of them the output's, 38 ms queued.
+pub const TUNE_SOUND_LOW: u8 = 10;
 /// Keys are below this.
-pub const TUNE_KEYS: u8 = 10;
+pub const TUNE_KEYS: u8 = 11;
 
 /// Default TCP control port; the host's UDP media socket uses the same number.
 pub const DEFAULT_PORT: u16 = 47800;
@@ -520,6 +534,11 @@ pub enum Control {
     LostFrames {
         good_capture_us: u64,
     },
+    /// Client -> host (v21): where the host's sound goes (`SOUND_*`). Sent
+    /// after Welcome when it isn't `SOUND_MODE_VIEWER`, and on each change.
+    Sound {
+        mode: u8,
+    },
 }
 
 /// Largest encoded control message (including the 2-byte length).
@@ -554,6 +573,7 @@ impl Control {
             Control::Pace { .. } => 27,
             Control::HostWake { .. } => 28,
             Control::LostFrames { .. } => 29,
+            Control::Sound { .. } => 30,
         }
     }
 
@@ -606,6 +626,7 @@ impl Control {
                 put(&shift_us.to_be_bytes());
             }
             Control::LostFrames { good_capture_us } => put(&good_capture_us.to_be_bytes()),
+            Control::Sound { mode } => put(&[mode]),
             Control::HostWake { count, addrs } => {
                 put(&[count]);
                 for a in addrs {
@@ -707,6 +728,7 @@ impl Control {
             27 => 8,
             28 => 1 + 7 * crate::wake::WAKE_MAX,
             29 => 8,
+            30 => 1,
             _ => return Err(ControlError::Malformed),
         };
         if b.len() != want {
@@ -774,6 +796,7 @@ impl Control {
             29 => Control::LostFrames {
                 good_capture_us: u64_at(0),
             },
+            30 => Control::Sound { mode: b[0] },
             28 => Control::HostWake {
                 count: b[0].min(crate::wake::WAKE_MAX as u8),
                 addrs: std::array::from_fn(|i| {
@@ -1139,6 +1162,9 @@ mod tests {
             },
             Control::LostFrames {
                 good_capture_us: 123_456_789_012,
+            },
+            Control::Sound {
+                mode: SOUND_MODE_HOST,
             },
             Control::HostWake {
                 count: 2,

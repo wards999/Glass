@@ -11,6 +11,9 @@ final class ControlBar: NSVisualEffectView {
         case keys([UInt8])
         /// The Rate menu (v19): at most this many frames a second, 0 none.
         case rate(UInt16)
+        /// The Sound menu (v21): on or off, and the volume (%).
+        case sound(Bool)
+        case volume(Int)
     }
 
     var onCommand: (Command) -> Void = { _ in }
@@ -29,6 +32,10 @@ final class ControlBar: NSVisualEffectView {
     private let rateMenu = NSPopUpButton(frame: .zero, pullsDown: true)
     private var rates: [UInt16] = []
     private static let rateTag = 200
+    /// The Sound menu (v21): on, off, the volume.
+    private let soundMenu = NSPopUpButton(frame: .zero, pullsDown: true)
+    private static let soundTag = 300
+    private static let volumes = [100, 75, 50, 25, 10]
     private static let shortcutTag = 100
     /// The weak-link test mode (M5), orange while on.
     private let testLink = NSButton()
@@ -127,6 +134,21 @@ final class ControlBar: NSVisualEffectView {
         rateMenu.action = #selector(rateChosen)
         rateMenu.toolTip = "How many frames a second the host sends at most: this screen's refresh, or half or a third of it (less load and bandwidth, still even)."
 
+        soundMenu.bezelStyle = .rounded
+        soundMenu.addItem(withTitle: "Sound")
+        soundMenu.addItem(withTitle: "Sound on")
+        soundMenu.lastItem?.tag = Self.soundTag
+        soundMenu.addItem(withTitle: "Sound off (silent on both)")
+        soundMenu.lastItem?.tag = Self.soundTag + 1
+        soundMenu.menu?.addItem(.separator())
+        for (i, v) in Self.volumes.enumerated() {
+            soundMenu.addItem(withTitle: "Volume \(v)%")
+            soundMenu.lastItem?.tag = Self.soundTag + 10 + i
+        }
+        soundMenu.target = self
+        soundMenu.action = #selector(soundChosen)
+        soundMenu.toolTip = "The other computer's sound, played here: on or off, and how loud. Where it goes while off is in Settings."
+
         button(stats, "Stats", #selector(statsTapped), toggle: true)
         button(testLink, "Weak Wi-Fi test", #selector(testLinkTapped), toggle: true)
         testLink.toolTip = "Test mode: what arrives goes through a pretend 15 Mbps link, to try rate control. Logged in the results."
@@ -139,10 +161,10 @@ final class ControlBar: NSVisualEffectView {
         status.lineBreakMode = .byTruncatingTail
         status.setContentCompressionResistancePriority(.init(1), for: .horizontal)
 
-        for c in [views, colour, full, keysMenu, rateMenu, stats, testLink, pin, disconnect] as [NSControl] { c.refusesFirstResponder = true }
+        for c in [views, colour, full, keysMenu, rateMenu, soundMenu, stats, testLink, pin, disconnect] as [NSControl] { c.refusesFirstResponder = true }
         // Only one view to pick (a PC host shares its own screen): no switch.
         views.isHidden = modes.count < 2
-        let buttons = NSStackView(views: [views, colour, full, keysMenu, rateMenu, stats, testLink, pin, disconnect])
+        let buttons = NSStackView(views: [views, colour, full, keysMenu, rateMenu, soundMenu, stats, testLink, pin, disconnect])
         buttons.orientation = .horizontal
         buttons.spacing = 8
         // The status on its own line under the buttons: the bar had grown
@@ -205,6 +227,30 @@ final class ControlBar: NSVisualEffectView {
             item.state = item.tag == tag ? .on : .off
         }
         onCommand(.rate(rates[i]))
+    }
+    /// Shows the sound's state: the button's title and the ticks.
+    func setSound(on: Bool, volume: Int, offOnHost: Bool) {
+        soundMenu.item(at: 0)?.title = !on ? "Sound off" : volume == 100 ? "Sound" : "Sound \u{00B7} \(volume)%"
+        for item in soundMenu.itemArray where item.tag >= Self.soundTag {
+            switch item.tag - Self.soundTag {
+            case 0: item.state = on ? .on : .off
+            case 1:
+                item.state = on ? .off : .on
+                item.title = offOnHost ? "Sound off here (plays on the host)" : "Sound off (silent on both)"
+            case let i where i >= 10 && i - 10 < Self.volumes.count:
+                item.state = on && Self.volumes[i - 10] == volume ? .on : .off
+            default: break
+            }
+        }
+    }
+    @objc private func soundChosen() {
+        guard let tag = soundMenu.selectedItem?.tag else { return }
+        switch tag - Self.soundTag {
+        case 0: onCommand(.sound(true))
+        case 1: onCommand(.sound(false))
+        case let i where i >= 10 && i - 10 < Self.volumes.count: onCommand(.volume(Self.volumes[i - 10]))
+        default: break
+        }
     }
     @objc private func pinTapped() { pinned.toggle() }
     @objc private func disconnectTapped() { onCommand(.disconnect) }

@@ -480,6 +480,8 @@ struct HostShared {
     mode_req: AtomicU32,
     /// The viewer's frame-rate cap (`FrameCap`): hz + 1, 0 = never sent.
     frame_cap: AtomicU32,
+    /// Where the sound goes (`Sound`, v21; `SOUND_*`).
+    sound_mode: std::sync::atomic::AtomicU8,
     /// `Pace` (v20): the viewer's refresh period (ns, 0 unknown) and the
     /// shift still to apply (µs).
     pace_period_ns: AtomicU32,
@@ -527,6 +529,9 @@ impl AudioOut {
     /// 48 kHz) captured at `capture_ts_us` (this machine's clock). False if
     /// the viewer isn't reachable yet or encoding failed.
     pub fn send(&self, pcm: &[f32], capture_ts_us: u64) -> bool {
+        if self.mode() != crate::protocol::SOUND_MODE_VIEWER {
+            return false; // the viewer turned the sound off
+        }
         let Some(peer) = unpack_v4(self.sh.peer.load(Ordering::Relaxed)) else {
             return false;
         };
@@ -553,6 +558,12 @@ impl AudioOut {
 
     pub fn connected(&self) -> bool {
         self.sh.connected.load(Ordering::Relaxed) && !self.sh.stop.load(Ordering::Relaxed)
+    }
+
+    /// Where the viewer wants the sound (`SOUND_*`, v21): the capture
+    /// unmutes this machine's speakers for `SOUND_MODE_HOST`.
+    pub fn mode(&self) -> u8 {
+        self.sh.sound_mode.load(Ordering::Relaxed)
     }
 }
 
@@ -837,6 +848,7 @@ impl HostListener {
             mode_req: AtomicU32::new(0),
             tune: Default::default(),
             frame_cap: AtomicU32::new(0),
+            sound_mode: std::sync::atomic::AtomicU8::new(crate::protocol::SOUND_MODE_VIEWER),
             pace_period_ns: AtomicU32::new(0),
             pace_shift_us: std::sync::atomic::AtomicI32::new(0),
             scorecard: viewer.caps & crate::protocol::CAP_SCORECARD != 0,
@@ -997,6 +1009,9 @@ impl HostListener {
                         }
                         Message::Control(Control::FrameCap { hz }) => {
                             sh.frame_cap.store(hz as u32 + 1, Ordering::Relaxed);
+                        }
+                        Message::Control(Control::Sound { mode }) => {
+                            sh.sound_mode.store(mode, Ordering::Relaxed);
                         }
                         Message::Control(Control::Pace {
                             period_ns,
@@ -1869,8 +1884,9 @@ struct ClientShared {
     lost_good: AtomicU64,
     /// Losses recovered without a keyframe.
     rfi_recoveries: AtomicU64,
-    /// `TUNE_FILE_CUT` + 1 from a scorecard trial (0: the default).
-    file_cut: AtomicU32,
+    /// A scorecard trial's values for this viewer's own settings
+    /// (`TUNE_FILE_CUT`, `TUNE_SOUND_LOW`): value + 1, 0 = the default.
+    trials: [AtomicU32; crate::protocol::TUNE_KEYS as usize],
     /// Where `HostWake` is kept: this device, the host's fingerprint and
     /// address.
     wake_to: (Arc<Device>, Fingerprint, Ipv4Addr),
@@ -2214,7 +2230,7 @@ impl Client {
             rfi: host_caps & crate::protocol::HOST_CAP_RFI != 0,
             lost_good: AtomicU64::new(0),
             rfi_recoveries: AtomicU64::new(0),
-            file_cut: AtomicU32::new(0),
+            trials: Default::default(),
             keyframe_requests: AtomicU32::new(0),
             queue_full: AtomicU64::new(0),
             rx: AtomicRx::default(),
@@ -2359,6 +2375,11 @@ impl Client {
         let _ = send_control(&self.ctl, Control::FrameCap { hz });
     }
 
+    /// Where the host's sound goes (`SOUND_*`, v21).
+    pub fn set_sound_mode(&self, mode: u8) {
+        let _ = send_control(&self.ctl, Control::Sound { mode });
+    }
+
     /// This screen's refresh period, and a shift for the host's sending
     /// (`phaselock`).
     pub fn pace(&self, period_ns: u32, shift_us: i32) {
@@ -2373,16 +2394,27 @@ impl Client {
 
     /// A trial value for the host (`TUNE_*`; scorecard sessions only).
     pub fn send_tune(&self, key: u8, value: u32) {
-        if key == crate::protocol::TUNE_FILE_CUT {
-            self.shared
-                .file_cut
-                .store(value.saturating_add(1), Ordering::Relaxed);
+        if let Some(t) = self.shared.trials.get(key as usize) {
+            t.store(value.saturating_add(1), Ordering::Relaxed);
         }
         let _ = send_control(&self.ctl, Control::Tune { key, value });
     }
 
     pub fn host(&self) -> SocketAddrV4 {
         self.host
+    }
+
+    /// A scorecard trial's value for `key` (`TUNE_*`), if one was sent.
+    pub fn trial(&self, key: u8) -> Option<u32> {
+        match self
+            .shared
+            .trials
+            .get(key as usize)?
+            .load(Ordering::Relaxed)
+        {
+            0 => None,
+            v => Some(v - 1),
+        }
     }
 
     /// The paired host we're connected to.
@@ -2849,7 +2881,9 @@ fn spawn_control(
                 };
                 last_report = (st.data_expected, st.data_missing);
                 ok &= send_control(&out, rep).is_ok();
-                file_rate.keep = match sh.file_cut.load(Ordering::Relaxed) {
+                file_rate.keep = match sh.trials[crate::protocol::TUNE_FILE_CUT as usize]
+                    .load(Ordering::Relaxed)
+                {
                     0 => crate::clipboard::FILE_KEEP,
                     c => (c - 1).clamp(10, 95) as f64 / 100.0,
                 };

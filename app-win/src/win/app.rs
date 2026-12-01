@@ -90,6 +90,9 @@ struct Settings {
     anywhere: bool,
     /// Auto resolution when viewing (§5e; off: always the full size).
     auto_res: bool,
+    /// With the viewer's sound off, the host plays it on its own speakers
+    /// (off: silent on both machines; v21).
+    sound_on_host: bool,
 }
 
 impl Settings {
@@ -109,6 +112,7 @@ impl Settings {
             variable_refresh: false,
             anywhere: false,
             auto_res: false,
+            sound_on_host: false,
         };
         for line in std::fs::read_to_string(Self::path())
             .unwrap_or_default()
@@ -124,6 +128,7 @@ impl Settings {
                 Some(("vrr", v)) => s.variable_refresh = v == "1",
                 Some(("anywhere", v)) => s.anywhere = v == "1",
                 Some(("autores", v)) => s.auto_res = v == "1",
+                Some(("soundoff", v)) => s.sound_on_host = v == "host",
                 _ => {}
             }
         }
@@ -140,13 +145,14 @@ impl Settings {
         let _ = std::fs::write(
             Self::path(),
             format!(
-                "theme={theme}\nview={}\ncolour={colour}\nclipboard={}\nhookkeys={}\nvrr={}\nanywhere={}\nautores={}\n",
+                "theme={theme}\nview={}\ncolour={colour}\nclipboard={}\nhookkeys={}\nvrr={}\nanywhere={}\nautores={}\nsoundoff={}\n",
                 self.view,
                 self.clipboard as u8,
                 self.hook_shortcuts as u8,
                 self.variable_refresh as u8,
                 self.anywhere as u8,
-                self.auto_res as u8
+                self.auto_res as u8,
+                if self.sound_on_host { "host" } else { "silent" }
             ),
         );
     }
@@ -1008,6 +1014,7 @@ fn connect_worker(
                     variable_refresh: s.variable_refresh,
                     pace: false,
                     scorecard: false,
+                    sound_on_host: s.sound_on_host,
                 };
                 let (report, m) = match viewer::run(c, prep, opts, &crate::banner()) {
                     Ok(r) => r,
@@ -2228,6 +2235,20 @@ impl GlassApp {
                     );
                     ui.label(
                         RichText::new("Auto: when the network can't carry the full size (after the frame rate and the bitrate have come down), a PC host with the virtual display draws its screen smaller, at \u{00BE} or half size in the same shape, and goes back up when there's room. Text is drawn at that size, not shrunk. Always full size: the sharpest picture, whatever the network. Changes apply from the next session.")
+                            .size(12.5)
+                            .color(p.weak),
+                    );
+                    ui.add_space(10.0);
+
+                    section(ui, "Sound off in the viewer", p);
+                    segmented(
+                        ui,
+                        &mut s.sound_on_host,
+                        &[(false, "Silent on both"), (true, "Play on the host")],
+                        p,
+                    );
+                    ui.label(
+                        RichText::new("While viewing, the other computer's sound plays here and its own speakers are silent. Turn it off from Sound in the viewer's bar (which also sets the volume). Silent on both: then nothing plays anywhere. Play on the host: it plays on the other computer's own speakers instead. Changes apply from the next session.")
                             .size(12.5)
                             .color(p.weak),
                     );

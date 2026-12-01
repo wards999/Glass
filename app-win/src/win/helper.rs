@@ -11,7 +11,8 @@
 
 use super::*;
 use glass_core::media_link::{
-    read_message, write_message, ToBroker, ToHelper, CLIP_TO_HELPER, SOUND_OFF, SOUND_ON,
+    read_message, write_message, ToBroker, ToHelper, CLIP_TO_HELPER, SOUND_MODE, SOUND_OFF,
+    SOUND_ON,
 };
 use glass_core::net::{InputSink, ViewerHello};
 use std::fs::File;
@@ -306,6 +307,8 @@ struct PipeSound {
     /// The frame being written (reused).
     buf: Mutex<(Vec<u8>, Vec<u8>)>,
     ok: Arc<AtomicBool>,
+    /// The viewer's sound mode, from the broker (`SOUND_MODE`, v21).
+    mode: Arc<std::sync::atomic::AtomicU8>,
 }
 
 impl super::sound::Sink for PipeSound {
@@ -329,6 +332,9 @@ impl super::sound::Sink for PipeSound {
     }
     fn connected(&self) -> bool {
         self.ok.load(Ordering::Relaxed)
+    }
+    fn mode(&self) -> u8 {
+        self.mode.load(Ordering::Relaxed)
     }
 }
 
@@ -360,6 +366,7 @@ pub fn clipboard(args: &[String]) -> Res<()> {
         }
     });
     let ok = Arc::new(AtomicBool::new(true));
+    let mode = Arc::new(std::sync::atomic::AtomicU8::new(0));
     let mut sound: Option<super::sound::Capture> = None;
     let sound_line = |c: &super::sound::Capture| {
         let mut out = Vec::new();
@@ -382,14 +389,21 @@ pub fn clipboard(args: &[String]) -> Res<()> {
                 if let Some(mut c) = sound.take() {
                     c.finish();
                 }
+                mode.store(glass_core::protocol::SOUND_MODE_VIEWER, Ordering::Relaxed);
                 sound = Some(super::sound::Capture::start(
                     PipeSound {
                         tx: tx.clone(),
                         buf: Mutex::new((Vec::new(), Vec::new())),
                         ok: ok.clone(),
+                        mode: mode.clone(),
                     },
                     true,
                 ));
+            }
+            SOUND_MODE => {
+                if let Some(&m) = buf.first() {
+                    mode.store(m, Ordering::Relaxed);
+                }
             }
             SOUND_OFF => {
                 if let Some(mut c) = sound.take() {

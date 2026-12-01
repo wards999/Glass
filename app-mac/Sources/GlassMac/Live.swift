@@ -134,6 +134,15 @@ final class LiveViewer: NSObject, NSWindowDelegate {
     private var audioLine = ""
     private var audioLatencyMs = 0.0
     private var outputLatencyMs = 0.0
+    /// The bar's Sound menu (v21), kept between sessions: on here, the
+    /// volume (%), and where it goes while off (Settings).
+    private var soundOn = UserDefaults.standard.object(forKey: "soundOn") as? Bool ?? true
+    private var soundVolume = UserDefaults.standard.object(forKey: "soundVolume") as? Int ?? 100
+    private let soundOffOnHost = UserDefaults.standard.bool(forKey: "soundOffOnHost")
+    /// Sound against picture, once a second while both come (ms; under
+    /// `lock`): the sum of sound minus picture, samples, lowest, highest,
+    /// and the sum of the sound queued here.
+    private var av: [Double] = [0, 0, .greatestFiniteMagnitude, -.greatestFiniteMagnitude, 0]
     /// The sound held to wait for the picture (ms), adjusted once a second.
     private var audioFloorMs = 20.0
     private var lastSync: UInt64 = 0
@@ -243,6 +252,9 @@ final class LiveViewer: NSObject, NSWindowDelegate {
         let bar = ControlBar(hostIsMac: client.hostIsMac, viewsOK: Int32(client.hostCaps) & GLASS_HOST_CAP_VIEW_MODES != 0,
                              fullColourOK: Int32(client.hostCaps) & GLASS_HOST_CAP_444 != 0)
         bar.onCommand = { [weak self] c in self?.barCommand(c) }
+        bar.setSound(on: soundOn, volume: soundVolume, offOnHost: soundOffOnHost)
+        // Off from the last session: tell the host at once (v21).
+        if !soundOn { client.setSoundMode(soundMode) }
         bar.isHidden = true
         bar.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(bar)
@@ -633,8 +645,29 @@ final class LiveViewer: NSObject, NSWindowDelegate {
                     statsShown: !statsHidden, pcKeys: pcStyleModifiers, testLinkMbps: client.testLink, status: status)
     }
 
+    /// Where the host's sound goes now (v21).
+    private var soundMode: UInt8 {
+        UInt8(soundOn ? GLASS_SOUND_MODE_VIEWER : soundOffOnHost ? GLASS_SOUND_MODE_HOST : GLASS_SOUND_MODE_OFF)
+    }
+
+    /// Puts the Sound menu's choice into effect and keeps it for next time.
+    private func applySound() {
+        player?.volume = soundOn ? Float(soundVolume) / 100 : 0
+        client.setSoundMode(soundMode)
+        UserDefaults.standard.set(soundOn, forKey: "soundOn")
+        UserDefaults.standard.set(soundVolume, forKey: "soundVolume")
+        bar?.setSound(on: soundOn, volume: soundVolume, offOnHost: soundOffOnHost)
+    }
+
     private func barCommand(_ c: ControlBar.Command) {
         switch c {
+        case .sound(let on):
+            soundOn = on
+            applySound()
+        case .volume(let v):
+            soundOn = true
+            soundVolume = v
+            applySound()
         case .view(let m):
             client.setMode(m, allow444: wantFullColour)
             UserDefaults.standard.set(Int(m), forKey: "viewMode-\(client.host)")
@@ -714,6 +747,7 @@ final class LiveViewer: NSObject, NSWindowDelegate {
             // The host's sound: play it once it comes.
             if player == nil, let ring = client.audioRing() {
                 player = AudioPlayer(ring: ring)
+                player?.volume = soundOn ? Float(soundVolume) / 100 : 0
             }
             audioLine = client.audioLine
             if let player {
@@ -727,6 +761,18 @@ final class LiveViewer: NSObject, NSWindowDelegate {
                 if now - lastSync >= 1_000_000, audioLatencyMs > 0, picturePrevMs > 0 {
                     lastSync = now
                     let sound = audioLatencyMs + outputLatencyMs
+                    if soundOn {
+                        // For the results: how far the sound is behind.
+                        let d = sound - picturePrevMs
+                        let q = Double(st.queued_ms)
+                        lock.withLock {
+                            av[0] += d
+                            av[1] += 1
+                            av[2] = min(av[2], d)
+                            av[3] = max(av[3], d)
+                            av[4] += q
+                        }
+                    }
                     let want = Double(st.queued_ms) + (picturePrevMs + 5 - sound)
                     audioFloorMs += (min(max(want, 20), 80) - audioFloorMs) * 0.5
                     client.setAudioMinTarget(UInt64(audioFloorMs * 1_000))
@@ -1004,6 +1050,13 @@ final class LiveViewer: NSObject, NSWindowDelegate {
                                       abs(d), d >= 0 ? "behind" : "ahead of", sound, outputLatencyMs, picture))
                 }
             }
+            // Over the session (v21), as the Windows viewer says it.
+            if av[1] > 0 {
+                let d = av[0] / av[1]
+                out.append(String(format: "  A/V (M4b): sound %.0f ms %@ the picture on average (%+.0f to %+.0f ms over %.0f s) | sound queued here %.0f ms on average",
+                                  abs(d), d >= 0 ? "behind" : "ahead of", av[2], av[3], av[1], av[4] / av[1]))
+            }
+            out.append("  sound here (v21): " + (soundOn ? "on, volume \(soundVolume)%" : soundOffOnHost ? "off here, played on the host" : "off (silent on both)"))
             out.append("  " + wifi.line())
             let testLine = client.testLinkLine
             if !testLine.isEmpty { out.append("  " + testLine) }

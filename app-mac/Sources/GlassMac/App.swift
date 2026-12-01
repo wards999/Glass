@@ -359,6 +359,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let resNote = NSTextField(wrappingLabelWithString: "Auto: when the network can't carry the full size (after the frame rate and the bitrate have come down), the other computer draws its screen smaller, at \u{00BE} or half size in the same shape, and goes back up when there's room. Always full size: the sharpest picture, whatever the network. Changes apply from the next session.")
         resNote.font = .systemFont(ofSize: 11)
         resNote.textColor = .secondaryLabelColor
+        let soundOff = NSSegmentedControl(labels: ["Silent on both", "Play on the host"], trackingMode: .selectOne,
+                                          target: self, action: #selector(pickSoundOff(_:)))
+        soundOff.selectedSegment = UserDefaults.standard.bool(forKey: "soundOffOnHost") ? 1 : 0
+        soundOff.segmentDistribution = .fillEqually
+        let soundNote = NSTextField(wrappingLabelWithString: "While viewing, the other computer's sound plays here and its own speakers are silent. Turn it off from Sound in the viewer's bar (which also sets the volume). Silent on both: then nothing plays anywhere. Play on the host: it plays on the other computer's own speakers instead. Changes apply from the next session.")
+        soundNote.font = .systemFont(ofSize: 11)
+        soundNote.textColor = .secondaryLabelColor
         let network = NSSegmentedControl(labels: ["Local network and VPN", "Anywhere"], trackingMode: .selectOne,
                                          target: self, action: #selector(pickNetwork(_:)))
         network.selectedSegment = UserDefaults.standard.bool(forKey: "acceptAnywhere") ? 1 : 0
@@ -378,6 +385,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                                heading("Colour"), colour, note,
                                heading("Clipboard"), clipboard, clipNote,
                                heading("Resolution"), resolution, resNote,
+                               heading("Sound off in the viewer"), soundOff, soundNote,
                                heading("Network"), network, netNote,
                                heading("Session results"), resultsButton,
                                heading("Paired devices")]
@@ -455,6 +463,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     @objc private func pickResolution(_ sender: NSSegmentedControl) {
         UserDefaults.standard.set(sender.selectedSegment == 1, forKey: "autoResolution")
+    }
+
+    @objc private func pickSoundOff(_ sender: NSSegmentedControl) {
+        UserDefaults.standard.set(sender.selectedSegment == 1, forKey: "soundOffOnHost")
     }
 
     @objc private func pickNetwork(_ sender: NSSegmentedControl) {

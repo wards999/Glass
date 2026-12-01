@@ -197,6 +197,8 @@ pub struct Wgc {
     session: GraphicsCaptureSession,
     event: HANDLE,
     size: (u32, u32),
+    /// For `Recreate` when the screen changes size.
+    device: IDirect3DDevice,
 }
 
 impl Wgc {
@@ -235,6 +237,7 @@ impl Wgc {
             session,
             event,
             size: (sz.Width as u32, sz.Height as u32),
+            device,
         })
     }
 
@@ -254,6 +257,22 @@ impl Wgc {
         };
         let ts_us = (frame.SystemRelativeTime()?.Duration / 10) as u64;
         let cs = frame.ContentSize()?;
+        // The screen changed size (a virtual display resized for a view,
+        // m5-test76: the Mac viewing QUIETPC22 froze): the pool keeps its
+        // old size until told, so every frame was the wrong size. Resized
+        // to the new one; this frame goes (its texture is the old size).
+        let now = (cs.Width as u32, cs.Height as u32);
+        if now != self.size && now.0 > 0 && now.1 > 0 {
+            drop(frame);
+            self.pool.Recreate(
+                &self.device,
+                DirectXPixelFormat::B8G8R8A8UIntNormalized,
+                2,
+                cs,
+            )?;
+            self.size = now;
+            return Ok(None);
+        }
         let access: IDirect3DDxgiInterfaceAccess = frame.Surface()?.cast()?;
         let texture: ID3D11Texture2D = unsafe { access.GetInterface()? };
         Ok(Some(Frame {

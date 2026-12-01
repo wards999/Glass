@@ -456,8 +456,10 @@ struct HostRun {
     blocked_us: u64,
     not_sent: u32,
     skipped: u32,
-    /// Captured again after frames stayed another size (m5-test74).
+    /// Started again at the capture's new size (m5-test74/76), and the
+    /// last frame of another size.
     recaptures: u32,
+    wrong_size: (u32, u32),
     /// Frames the frame-rate cap didn't send (a newer one went instead),
     /// and the rate it sends at.
     capped: u32,
@@ -581,6 +583,7 @@ impl HostRun {
             not_sent: 0,
             skipped: 0,
             recaptures: 0,
+            wrong_size: (0, 0),
             capped: 0,
             send_hz: 0,
             enc_avg_us: 0.0,
@@ -1237,6 +1240,9 @@ pub(crate) fn media_session<V: ViewerLink>(
     // The last session part was sent shrunk (the viewer is told the size
     // again when that changes).
     let mut was_scaled = false;
+    // The last session part ended for the capture's new size (the view
+    // unchanged): the next one keeps the capture.
+    let mut same_again = false;
     let mut shown_rung = 0usize;
     let sized = |mode: u8, rung: usize, v: &glass_core::net::ViewerHello| {
         vscreen::size_for(mode, v, (mon.width, mon.height)).map(|(w, h, hz)| {
@@ -1274,7 +1280,12 @@ pub(crate) fn media_session<V: ViewerLink>(
         if virt.is_none() {
             (w, h, fps) = (base_w, base_h, base_fps);
         }
-        if let (true, Some(vs)) = (modes, virt.as_ref()) {
+        let again = std::mem::take(&mut same_again);
+        if let (true, true) = (again, virt.is_some()) {
+            // The same view again: the capture followed the screen to a new
+            // size; carry on with it at that size.
+            (w, h) = cap.size();
+        } else if let (true, Some(vs)) = (modes, virt.as_ref()) {
             let v = session.viewer();
             let size = sized(mode, rung, &v);
             let resized = size.is_some_and(|(vw, vh, hz)| vs.resize(vw, vh, hz));
@@ -1513,6 +1524,7 @@ pub(crate) fn media_session<V: ViewerLink>(
         blocked_us += us;
         match next {
             Some((m, c, r)) if session.connected() => {
+                same_again = m == mode && r == rung;
                 if m != mode {
                     say(&format!(
                         "The viewer switched the view to {}.",
@@ -1823,6 +1835,7 @@ fn run_session<V: ViewerLink>(
     }
     while session.connected()
         && run.error.is_none()
+        && next_view.is_none()
         && !stop.load(Ordering::Relaxed)
         && !end.load(Ordering::Relaxed)
     {
@@ -2105,12 +2118,15 @@ fn run_session<V: ViewerLink>(
             let arrival = clock::now_us();
             if frame.size != cap_size {
                 run.skipped += 1;
-                // Still another size after 1 s: capture again (the caller
-                // starts this session part again), rather than a frozen
-                // picture until the viewer disconnects (m5-test74).
+                run.wrong_size = frame.size;
+                // The capture now has another size (it follows the screen),
+                // or frames stay another size for 1 s: this session part
+                // starts again at the capture's size (the caller keeps the
+                // capture), rather than a frozen picture (m5-test74/76).
                 if wrong_size_since == 0 {
                     wrong_size_since = arrival;
-                } else if arrival.saturating_sub(wrong_size_since) > 1_000_000 {
+                }
+                if cap.size() != cap_size || arrival.saturating_sub(wrong_size_since) > 1_000_000 {
                     run.recaptures += 1;
                     next_view = Some((view.mode, chroma444, view.rung));
                     break;
@@ -2352,7 +2368,10 @@ fn host_report<V: ViewerLink>(
             run.skipped,
             match run.recaptures {
                 0 => String::new(),
-                n => format!(" (another size: captured again {n} times)"),
+                n => format!(
+                    " (another size, {}x{}: started again at it {n} times)",
+                    run.wrong_size.0, run.wrong_size.1
+                ),
             },
             run.refines,
             run.refine_bytes as f64 / 1024.0,

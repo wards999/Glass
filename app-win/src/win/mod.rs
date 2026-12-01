@@ -456,6 +456,8 @@ struct HostRun {
     blocked_us: u64,
     not_sent: u32,
     skipped: u32,
+    /// Captured again after frames stayed another size (m5-test74).
+    recaptures: u32,
     /// Frames the frame-rate cap didn't send (a newer one went instead),
     /// and the rate it sends at.
     capped: u32,
@@ -578,6 +580,7 @@ impl HostRun {
             blocked_us: 0,
             not_sent: 0,
             skipped: 0,
+            recaptures: 0,
             capped: 0,
             send_hz: 0,
             enc_avg_us: 0.0,
@@ -1275,10 +1278,26 @@ pub(crate) fn media_session<V: ViewerLink>(
             let v = session.viewer();
             let size = sized(mode, rung, &v);
             let resized = size.is_some_and(|(vw, vh, hz)| vs.resize(vw, vh, hz));
-            if resized {
-                std::thread::sleep(std::time::Duration::from_millis(200));
+            // Wait until Windows shows the new size, then capture: after a
+            // fixed 200 ms (m5-test74, the Mac viewing QUIETPC22) capture
+            // sometimes started at the old size, every frame was skipped
+            // as the wrong size, the picture froze and the pointer mapped
+            // to the new size. Up to 2 s.
+            let mut found = None;
+            for i in 0..40 {
+                found = capture::monitors()?.into_iter().find(|m| m.name == vs.name);
+                let at = matches!((&found, size), (Some(m), Some((vw, vh, _))) if m.width == vw && m.height == vh);
+                if !resized || at {
+                    if resized && i > 0 {
+                        std::thread::sleep(std::time::Duration::from_millis(100));
+                    }
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
             }
-            let found = capture::monitors()?.into_iter().find(|m| m.name == vs.name);
+            // Already at the size (captured again after frames of another
+            // size): not a refusal.
+            let at_size = matches!((&found, size), (Some(m), Some((vw, vh, _))) if m.width == vw && m.height == vh);
             match found.map(|nm| capture_again(gpu, &nm, a.desktops).map(|c| (nm, c))) {
                 Some(Ok((nm, c))) => {
                     *cap = c;
@@ -1296,7 +1315,7 @@ pub(crate) fn media_session<V: ViewerLink>(
                     break;
                 }
             }
-            if resized {
+            if resized || at_size {
                 let why = if rung != shown_rung {
                     format!(
                         "auto resolution, {}% (the link's limit)",
@@ -1640,6 +1659,8 @@ fn run_session<V: ViewerLink>(
             .chroma444
             .unwrap_or(v.caps & glass_core::protocol::CAP_PREFER_420 == 0);
     let mut next_view: Option<(u8, bool, usize)> = None;
+    // Since when every frame captured has been another size (µs; 0 none).
+    let mut wrong_size_since = 0u64;
     let mut ladder = glass_core::resladder::ResLadder::new(view.rung);
     // A scorecard session's trial values (SPEC section 0, "Good enough"):
     // one run compares several without a new build. Ignored otherwise.
@@ -2083,9 +2104,20 @@ fn run_session<V: ViewerLink>(
         while let Some(frame) = cap.next_frame()? {
             let arrival = clock::now_us();
             if frame.size != cap_size {
-                run.skipped += 1; // LATER(M7): handle resolution changes.
+                run.skipped += 1;
+                // Still another size after 1 s: capture again (the caller
+                // starts this session part again), rather than a frozen
+                // picture until the viewer disconnects (m5-test74).
+                if wrong_size_since == 0 {
+                    wrong_size_since = arrival;
+                } else if arrival.saturating_sub(wrong_size_since) > 1_000_000 {
+                    run.recaptures += 1;
+                    next_view = Some((view.mode, chroma444, view.rung));
+                    break;
+                }
                 continue;
             }
+            wrong_size_since = 0;
             got = true;
             run.intervals.tick(arrival);
             run.note_capture(arrival);
@@ -2310,7 +2342,7 @@ fn host_report<V: ViewerLink>(
     if let Some(c) = session.counters() {
         let _ = writeln!(
             r,
-            "  frames sent {} ({:.1} fps), IDRs {} (idle re-sends {}), viewer keyframe requests {}, not sent (viewer not ready) {}, skipped {} | still-picture quality frames {} ({:.0} KB), new pictures sent sharp {} | encoders: {}",
+            "  frames sent {} ({:.1} fps), IDRs {} (idle re-sends {}), viewer keyframe requests {}, not sent (viewer not ready) {}, skipped {}{} | still-picture quality frames {} ({:.0} KB), new pictures sent sharp {} | encoders: {}",
             c.frames_sent,
             c.frames_sent as f64 / secs,
             run.idrs,
@@ -2318,6 +2350,10 @@ fn host_report<V: ViewerLink>(
             c.keyframe_requests,
             run.not_sent,
             run.skipped,
+            match run.recaptures {
+                0 => String::new(),
+                n => format!(" (another size: captured again {n} times)"),
+            },
             run.refines,
             run.refine_bytes as f64 / 1024.0,
             run.first_sharp,

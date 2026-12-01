@@ -197,19 +197,38 @@ pub struct Wgc {
     session: GraphicsCaptureSession,
     event: HANDLE,
     size: (u32, u32),
-    /// For `Recreate` when the screen changes size.
+    /// To start again when the screen changes size.
     device: IDirect3DDevice,
+    hmon: HMONITOR,
+    /// Frames in a row of a size Windows doesn't report (left over).
+    stale: u32,
+}
+
+/// The size Windows says a screen is now (the same as `monitors`).
+fn monitor_size(hmon: HMONITOR) -> Option<(u32, u32)> {
+    let mut info = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    unsafe { GetMonitorInfoW(hmon, &mut info).as_bool() }.then(|| {
+        let r = info.rcMonitor;
+        ((r.right - r.left) as u32, (r.bottom - r.top) as u32)
+    })
 }
 
 impl Wgc {
     pub fn start(gpu: &Gpu, mon: &Monitor) -> Res<Self> {
-        let item: GraphicsCaptureItem = unsafe {
-            windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?
-                .CreateForMonitor(mon.hmon)?
-        };
         let dxgi: IDXGIDevice = gpu.device.cast()?;
         let device: IDirect3DDevice =
             unsafe { CreateDirect3D11DeviceFromDXGIDevice(&dxgi)? }.cast()?;
+        Self::open(device, mon.hmon)
+    }
+
+    fn open(device: IDirect3DDevice, hmon: HMONITOR) -> Res<Self> {
+        let item: GraphicsCaptureItem = unsafe {
+            windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?
+                .CreateForMonitor(hmon)?
+        };
         let sz = item.Size()?;
         let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
             &device,
@@ -238,6 +257,8 @@ impl Wgc {
             event,
             size: (sz.Width as u32, sz.Height as u32),
             device,
+            hmon,
+            stale: 0,
         })
     }
 
@@ -257,22 +278,38 @@ impl Wgc {
         };
         let ts_us = (frame.SystemRelativeTime()?.Duration / 10) as u64;
         let cs = frame.ContentSize()?;
-        // The screen changed size (a virtual display resized for a view,
-        // m5-test76: the Mac viewing QUIETPC22 froze): the pool keeps its
-        // old size until told, so every frame was the wrong size. Resized
-        // to the new one; this frame goes (its texture is the old size).
+        // Another size than the pool's (a virtual display resized for a
+        // view: the Mac viewing QUIETPC22 froze, m5-test74..78). Measured on
+        // QUIETPC22 (`vdisplay try --resize`): Windows reports the new size
+        // at once, but one or two frames of the old size still come, then
+        // nothing for ~300 ms. So: a frame of a size Windows doesn't report
+        // now is left over, and dropped. A real new size starts the capture
+        // again: a fresh capture sends a first frame at once, even from a
+        // still screen (resizing the pool alone, the one new frame went and
+        // an idle desktop sent no other: the picture stayed old).
         let now = (cs.Width as u32, cs.Height as u32);
-        if now != self.size && now.0 > 0 && now.1 > 0 {
+        if now != self.size {
             drop(frame);
-            self.pool.Recreate(
-                &self.device,
-                DirectXPixelFormat::B8G8R8A8UIntNormalized,
-                2,
-                cs,
-            )?;
-            self.size = now;
+            if monitor_size(self.hmon) == Some(now) {
+                *self = Self::open(self.device.clone(), self.hmon)?;
+            } else {
+                // Many in a row: not left over after all (Windows' size in
+                // other units?): take the frames' size.
+                self.stale += 1;
+                if self.stale > 30 {
+                    self.pool.Recreate(
+                        &self.device,
+                        DirectXPixelFormat::B8G8R8A8UIntNormalized,
+                        2,
+                        cs,
+                    )?;
+                    self.size = now;
+                    self.stale = 0;
+                }
+            }
             return Ok(None);
         }
+        self.stale = 0;
         let access: IDirect3DDxgiInterfaceAccess = frame.Surface()?.cast()?;
         let texture: ID3D11Texture2D = unsafe { access.GetInterface()? };
         Ok(Some(Frame {

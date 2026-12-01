@@ -467,6 +467,60 @@ pub fn try_cli(args: &[String]) -> Res<()> {
             }
         }
     }
+    // `--resize WxH`: resizes it in place and back, as a view change does,
+    // printing every 100 ms what Windows says its size is and what Windows
+    // Graphics Capture delivers (2026-12-01: the Mac's view changes to
+    // QUIETPC22 never took).
+    if let Some(r) = args
+        .iter()
+        .position(|a| a == "--resize")
+        .and_then(|i| args.get(i + 1))
+    {
+        let (w2, h2) = r
+            .split_once('x')
+            .and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)))
+            .ok_or("--resize: use WxH")?;
+        let t0 = std::time::Instant::now();
+        let watch = |c: &mut super::capture::Capture, ms: u64| {
+            for _ in 0..ms / 100 {
+                c.wait(100);
+                let (mut n, mut last) = (0, None);
+                while let Ok(Some(f)) = c.next_frame() {
+                    n += 1;
+                    last = Some(f.size);
+                }
+                let shown = super::capture::monitors()
+                    .ok()
+                    .and_then(|m| m.into_iter().find(|m| m.name == vs.name))
+                    .map(|m| (m.width, m.height));
+                println!(
+                    "  {:>5} ms | Windows says {:?} | capture size {:?} | frames {n}, last {:?}",
+                    t0.elapsed().as_millis(),
+                    shown,
+                    c.size(),
+                    last
+                );
+            }
+        };
+        let mut c = super::capture::Capture::start(&gpu, &mon, false)?;
+        c.refresh();
+        println!("watching at {w}x{h}:");
+        watch(&mut c, 1000);
+        println!("resize to {w2}x{h2}: {}", vs.resize(w2, h2, hz));
+        watch(&mut c, 4000);
+        println!("refresh():");
+        c.refresh();
+        watch(&mut c, 1000);
+        let now = super::capture::monitors()?
+            .into_iter()
+            .find(|m| m.name == vs.name)
+            .ok_or("its screen isn't listed")?;
+        let mut c2 = super::capture::Capture::start(&gpu, &now, false)?;
+        println!("captured again ({}x{} listed):", now.width, now.height);
+        watch(&mut c2, 2000);
+        println!("resize back to {w}x{h}: {}", vs.resize(w, h, hz));
+        watch(&mut c2, 4000);
+    }
     std::thread::sleep(std::time::Duration::from_secs(secs));
     drop(vs);
     std::thread::sleep(std::time::Duration::from_millis(800));

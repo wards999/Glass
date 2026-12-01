@@ -92,6 +92,11 @@ impl Capture {
             .spawn(move || {
                 // SAFETY: COM for this thread only.
                 let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+                // The loop sleeps 2 ms: at Windows' default 15.6 ms tick the
+                // service's sound helper (its own process, so not covered by
+                // the host's timer) handed frames on in bursts, and the
+                // viewer ran dry 93 times in 6 min (m5-test73, QUIETPC).
+                let _timer = super::FineTimer::new();
                 if let Err(e) = run(&out, mute, &s, &c) {
                     *c.error.lock().unwrap_or_else(|e| e.into_inner()) = Some(e);
                 }

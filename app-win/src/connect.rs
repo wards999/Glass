@@ -235,7 +235,7 @@ pub fn connect(args: &[String]) -> Res<()> {
         let (r, m) = viewer::run(c, prep, opts.clone(), &crate::banner())?;
         report.push_str(&r);
         last_mode = m;
-        if !r.contains("(ended: the connection to the host dropped)") {
+        if !r.contains("(ended: the connection to the host dropped") {
             break;
         }
         println!("The connection dropped: reconnecting for up to 15 s ...");
@@ -327,7 +327,7 @@ pub fn debug_keys(args: &[String]) -> Res<()> {
 fn parse_trials(spec: &str) -> Res<Vec<Vec<(u8, u32)>>> {
     use glass_core::protocol::{
         TUNE_FILE_CUT, TUNE_LOAD_PCT, TUNE_PACE, TUNE_REFINE_AFTER_INPUT_MS, TUNE_REFINE_AFTER_MS,
-        TUNE_REFINE_PASSES, TUNE_SOUND_LOW, TUNE_SOUND_TAP, TUNE_STILL_QP, TUNE_YIELD,
+        TUNE_REFINE_PASSES, TUNE_SCALE, TUNE_SOUND_LOW, TUNE_SOUND_TAP, TUNE_STILL_QP, TUNE_YIELD,
     };
     let mut combos: Vec<Vec<(u8, u32)>> = vec![Vec::new()];
     for part in spec.split_whitespace() {
@@ -345,9 +345,10 @@ fn parse_trials(spec: &str) -> Res<Vec<Vec<(u8, u32)>>> {
             "filecut" => TUNE_FILE_CUT,
             "soundlow" => TUNE_SOUND_LOW,
             "soundtap" => TUNE_SOUND_TAP,
+            "scale" => TUNE_SCALE,
             _ => {
                 return Err(format!(
-                "--try: {k}: use qp, wait, input, load, pace, passes, yield, filecut, soundlow or soundtap"
+                "--try: {k}: use qp, wait, input, load, pace, passes, yield, filecut, soundlow, soundtap or scale"
             )
                 .into())
             }
@@ -380,7 +381,7 @@ fn parse_trials(spec: &str) -> Res<Vec<Vec<(u8, u32)>>> {
 fn trial_name(c: &[(u8, u32)]) -> String {
     use glass_core::protocol::{
         TUNE_FILE_CUT, TUNE_LOAD_PCT, TUNE_PACE, TUNE_REFINE_AFTER_INPUT_MS, TUNE_REFINE_AFTER_MS,
-        TUNE_REFINE_PASSES, TUNE_SOUND_LOW, TUNE_SOUND_TAP, TUNE_STILL_QP, TUNE_YIELD,
+        TUNE_REFINE_PASSES, TUNE_SCALE, TUNE_SOUND_LOW, TUNE_SOUND_TAP, TUNE_STILL_QP, TUNE_YIELD,
     };
     c.iter()
         .map(|&(k, v)| {
@@ -395,6 +396,7 @@ fn trial_name(c: &[(u8, u32)]) -> String {
                 TUNE_FILE_CUT => "filecut",
                 TUNE_SOUND_LOW => "soundlow",
                 TUNE_SOUND_TAP => "soundtap",
+                TUNE_SCALE => "scale",
                 _ => "?",
             };
             format!("{n}={v}")

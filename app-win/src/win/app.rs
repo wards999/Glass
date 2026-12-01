@@ -1023,7 +1023,7 @@ fn connect_worker(
                 save_report("results-viewer.txt", &report);
                 reports.push_str(&report);
                 let mode = m;
-                if !report.contains("(ended: the connection to the host dropped)") {
+                if !report.contains("(ended: the connection to the host dropped") {
                     break;
                 }
                 wake.send(Msg::Reconnecting);

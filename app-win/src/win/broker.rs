@@ -556,7 +556,10 @@ pub fn run(
             session.peer_name,
             session.peer_tcp,
             secs,
-            error.as_deref().unwrap_or("viewer left")
+            error
+                .clone()
+                .or_else(|| session.end_reason())
+                .unwrap_or_else(|| "viewer left".into())
         );
         let _ = writeln!(
             r,

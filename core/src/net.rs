@@ -53,6 +53,17 @@ use std::time::Duration;
 /// rides out short scheduling hiccups at 80-150 Mbps.
 const SOCKET_BUFFER: usize = 4 << 20;
 const PING_INTERVAL_US: u64 = 500_000;
+/// What a control connection's last read says about why it ended.
+const GOODBYE: &str = "it said goodbye";
+fn end_why(r: &io::Result<bool>) -> String {
+    match r {
+        Ok(false) => "the other side closed the connection".into(),
+        Err(e) if e.kind() == io::ErrorKind::ConnectionAborted => GOODBYE.into(),
+        Err(e) => format!("connection error: {e}"),
+        Ok(true) => String::new(),
+    }
+}
+
 /// A viewer silent this long (no pings, 10 missed) has gone.
 const VIEWER_SILENCE_US: u64 = 5_000_000;
 /// Faster pings right after connecting so the clock offset settles quickly.
@@ -462,6 +473,8 @@ pub struct ViewerHello {
 struct HostShared {
     stop: AtomicBool,
     connected: AtomicBool,
+    /// Why the control connection ended, for the results ("" not yet).
+    end_why: Mutex<String>,
     keyframe: AtomicBool,
     /// `LostFrames` (v20): the viewer's last good capture time + 1 (0 none).
     lost_good: AtomicU64,
@@ -837,6 +850,7 @@ impl HostListener {
         let shared = Arc::new(HostShared {
             stop: AtomicBool::new(false),
             connected: AtomicBool::new(true),
+            end_why: Mutex::new(String::new()),
             keyframe: AtomicBool::new(true),
             lost_good: AtomicU64::new(0),
             keyframe_requests: AtomicU32::new(0),
@@ -1057,16 +1071,22 @@ impl HostListener {
                     Ok(())
                 });
                 if !matches!(r, Ok(true)) {
+                    *lock(&sh.end_why) = end_why(&r);
                     break;
                 }
                 let now = clock::now_us();
                 if got {
                     heard = now;
                 } else if now.saturating_sub(heard) > VIEWER_SILENCE_US {
+                    *lock(&sh.end_why) = format!(
+                        "nothing heard from the viewer for {} s",
+                        VIEWER_SILENCE_US / 1_000_000
+                    );
                     break;
                 }
                 if let Some(p) = pong {
-                    if send_control(&w, p).is_err() {
+                    if let Err(e) = send_control(&w, p) {
+                        *lock(&sh.end_why) = format!("sending to the viewer failed: {e}");
                         break;
                     }
                 }
@@ -1289,6 +1309,13 @@ impl HostSession {
     /// The viewer lost every frame captured after this (its last good
     /// one's capture time, µs; `LostFrames`, v20), if it said so since the
     /// last call. Recover without a keyframe if the encoder can.
+    /// Why the viewer's connection ended, when it wasn't a goodbye (for
+    /// the results; `None` while it lasts or after a Bye).
+    pub fn end_reason(&self) -> Option<String> {
+        let w = lock(&self.shared.end_why).clone();
+        (!w.is_empty() && w != GOODBYE).then_some(w)
+    }
+
     pub fn take_lost_frames(&self) -> Option<u64> {
         match self.shared.lost_good.swap(0, Ordering::Relaxed) {
             0 => None,
@@ -1896,6 +1923,8 @@ struct ClientShared {
     /// stopped sharing), as opposed to the connection dropping (its agent
     /// restarted, the network went) — the viewer reconnects only then.
     host_bye: AtomicBool,
+    /// Why the control connection ended, for the results ("" not yet).
+    end_why: Mutex<String>,
     want_keyframe: AtomicBool,
     keyframe_requests: AtomicU32,
     queue_full: AtomicU64,
@@ -2223,6 +2252,7 @@ impl Client {
             stop: AtomicBool::new(false),
             connected: AtomicBool::new(true),
             host_bye: AtomicBool::new(false),
+            end_why: Mutex::new(String::new()),
             clip: Arc::new(crate::clipboard::ClipLink::new(Some(frame_writer(
                 ch.writer.clone(),
             )))),
@@ -2346,6 +2376,11 @@ impl Client {
     /// connection dropping.
     pub fn host_said_bye(&self) -> bool {
         self.shared.host_bye.load(Ordering::Relaxed)
+    }
+
+    /// Why the connection ended ("" while it lasts).
+    pub fn end_reason(&self) -> String {
+        lock(&self.shared.end_why).clone()
     }
 
     /// What the host can do (`protocol::HOST_CAP_*`).
@@ -2984,6 +3019,11 @@ fn spawn_control(
                 Ok(())
             });
             if !ok || !matches!(r, Ok(true)) {
+                *lock(&sh.end_why) = if ok {
+                    end_why(&r)
+                } else {
+                    "sending to the host failed".into()
+                };
                 break;
             }
         }

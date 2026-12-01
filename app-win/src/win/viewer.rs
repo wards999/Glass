@@ -1446,11 +1446,16 @@ fn render_loop(
                 }
                 Wait::Timeout => break,
                 Wait::Disconnected => {
-                    sh.end(if c.host_said_bye() {
-                        "the host ended the session"
+                    if c.host_said_bye() {
+                        sh.end("the host ended the session");
                     } else {
-                        "the connection to the host dropped"
-                    });
+                        // Why, for the results: the drop at 13:36 on
+                        // 2026-12-01 said nothing more (v21).
+                        sh.end(&match c.end_reason() {
+                            w if w.is_empty() => "the connection to the host dropped".to_string(),
+                            w => format!("the connection to the host dropped: {w}"),
+                        });
+                    }
                     break;
                 }
             }

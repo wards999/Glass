@@ -36,6 +36,7 @@ mod nvenc_sys;
 mod pipe;
 mod play;
 mod present;
+mod scale;
 mod scene;
 pub mod service;
 mod slog;
@@ -773,6 +774,11 @@ pub(crate) trait ViewerLink {
     /// Always tell the viewer the stream's parameters first: a helper that
     /// starts mid-session doesn't know what the last one sent.
     fn announce_stream(&self) -> bool;
+    /// Why the viewer's connection ended, if not a goodbye (the helper's
+    /// session lives in the broker, which reports it).
+    fn end_reason(&self) -> Option<String> {
+        None
+    }
 }
 
 impl ViewerLink for HostSession {
@@ -841,6 +847,9 @@ impl ViewerLink for HostSession {
     }
     fn announce_stream(&self) -> bool {
         false
+    }
+    fn end_reason(&self) -> Option<String> {
+        HostSession::end_reason(self)
     }
 }
 
@@ -1222,6 +1231,9 @@ pub(crate) fn media_session<V: ViewerLink>(
     // Auto resolution (§5e): the ladder's rung (0: full size).
     let auto_res = session.viewer().caps & glass_core::protocol::CAP_AUTO_RES != 0;
     let mut rung = 0usize;
+    // The last session part was sent shrunk (the viewer is told the size
+    // again when that changes).
+    let mut was_scaled = false;
     let mut shown_rung = 0usize;
     let sized = |mode: u8, rung: usize, v: &glass_core::net::ViewerHello| {
         vscreen::size_for(mode, v, (mon.width, mon.height)).map(|(w, h, hz)| {
@@ -1410,12 +1422,18 @@ pub(crate) fn media_session<V: ViewerLink>(
         if !scorecard {
             (w, h) = cap.size();
         }
+        // Auto resolution without the virtual display (m5-test74): this
+        // PC's screen captured at its size, sent at the rung's, shrunk on
+        // the GPU.
+        let scaled =
+            (virt.is_none() && rung > 0).then(|| glass_core::resladder::rung_size(w, h, rung));
         let session_result = run_session(
             gpu,
             cap,
             session,
             a,
             (w, h),
+            scaled,
             fps,
             View {
                 mode: if virt.is_some() {
@@ -1427,16 +1445,21 @@ pub(crate) fn media_session<V: ViewerLink>(
                 // (above). Without it, the view is this PC's screen.
                 switchable: virt.is_some(),
                 chroma444: chroma_pref,
-                auto_res: auto_res && virt.is_some(),
-                full: vscreen::size_for(mode, &session.viewer(), (mon.width, mon.height))
-                    .map_or((w, h), |(fw, fh, _)| (fw, fh)),
+                auto_res,
+                full: if virt.is_some() {
+                    vscreen::size_for(mode, &session.viewer(), (mon.width, mon.height))
+                        .map_or((w, h), |(fw, fh, _)| (fw, fh))
+                } else {
+                    (w, h)
+                },
                 rung,
             },
-            switched.is_some() || virt.is_some() || scorecard,
+            switched.is_some() || virt.is_some() || scorecard || was_scaled || scaled.is_some(),
             blocking,
             stop,
             end,
         );
+        was_scaled = scaled.is_some();
         let ending = !matches!(&session_result, Ok((_, _, _, Some(_)))) || !session.connected();
         if ending {
             if let Some(vs) = virt.take() {
@@ -1451,7 +1474,9 @@ pub(crate) fn media_session<V: ViewerLink>(
                 say("This PC's monitor is back.");
             }
         }
-        if scorecard {
+        // The screen again once the scorecard is over (not between its
+        // parts: trial `scale` starts a second part on the scene).
+        if scorecard && ending {
             if let Ok(c) = capture_again(gpu, mon, a.desktops) {
                 *cap = c;
             }
@@ -1543,6 +1568,7 @@ fn run_session<V: ViewerLink>(
     session: &mut V,
     a: &Args,
     (w, h): (u32, u32),
+    scaled: Option<(u32, u32)>,
     fps: u32,
     view: View,
     resized: bool,
@@ -1570,6 +1596,20 @@ fn run_session<V: ViewerLink>(
             first = Some(f);
         }
     }
+    // Sent smaller than captured (auto resolution without the virtual
+    // display): shrunk on the GPU. If that can't start, the full size.
+    let cap_size = (w, h);
+    let (mut scaler, scale_note) = match scaled.filter(|&s| s != cap_size) {
+        Some(s) => match scale::Scaler::new(&gpu.device, cap_size, s) {
+            Ok(sc) => (Some(sc), String::new()),
+            Err(e) => (
+                None,
+                format!("auto resolution without the virtual display: not shrunk ({e})"),
+            ),
+        },
+        None => (None, String::new()),
+    };
+    let (w, h) = scaler.as_ref().map_or(cap_size, |s| s.dst);
     let make = |chroma444: bool| {
         nvenc::Video::new(
             &gpu.device,
@@ -1747,12 +1787,16 @@ fn run_session<V: ViewerLink>(
     // so the cap's "send the held frame in 1 ms" took 16 ms and frames went
     // at 29 fps instead of 60 (m5-test1). Per process on Windows 11.
     let _timer = FineTimer::new();
-    if let Some(frame) = first.take().filter(|f| f.size == (w, h)) {
+    if let Some(frame) = first.take().filter(|f| f.size == cap_size) {
         // Encoded now and kept as the last frame; the keyframe the viewer
         // asks for once it's ready resends it (pending_idr stays set).
         let arrival = clock::now_us();
         let input_seq = session.input_seq();
-        enc.encode(&frame.texture, arrival as i64, true, |data, key, _| {
+        let tex = match scaler.as_mut() {
+            Some(s) => s.scale(&frame.texture)?.clone(),
+            None => frame.texture.clone(),
+        };
+        enc.encode(&tex, arrival as i64, true, |data, key, _| {
             run.on_packet(session, arrival, input_seq, data, key)
         })?;
     }
@@ -1929,6 +1973,23 @@ fn run_session<V: ViewerLink>(
                 break;
             }
         }
+        // Trial `scale` (Tune key 12): a scorecard session sent at 75 or
+        // 50 % from the start, shrunk on the GPU, to measure its cost. The
+        // caller starts the session part again at that rung.
+        if trials && view.rung == 0 && !view.switchable {
+            let r = session
+                .tuned(glass_core::protocol::TUNE_SCALE)
+                .and_then(|p| {
+                    glass_core::resladder::RUNGS
+                        .iter()
+                        .position(|&x| x == p)
+                        .filter(|&r| r > 0)
+                });
+            if let Some(r) = r {
+                next_view = Some((view.mode, chroma444, r));
+                break;
+            }
+        }
         // The viewer switched view (a virtual display at another size: the
         // caller makes it again) or colour (4:2:0 <-> 4:4:4).
         if let Some((mode, allow)) = session.take_mode_request() {
@@ -2021,19 +2082,23 @@ fn run_session<V: ViewerLink>(
         cap.note_input(session.input_seq());
         while let Some(frame) = cap.next_frame()? {
             let arrival = clock::now_us();
-            if frame.size != (w, h) {
+            if frame.size != cap_size {
                 run.skipped += 1; // LATER(M7): handle resolution changes.
                 continue;
             }
             got = true;
             run.intervals.tick(arrival);
             run.note_capture(arrival);
+            let tex = match scaler.as_mut() {
+                Some(s) => s.scale(&frame.texture)?.clone(),
+                None => frame.texture.clone(),
+            };
             // At most one frame per refresh of the viewer's screen (M5's
             // first step, m4b-test2): a 60 Hz Mac sent 165 fps fell behind,
             // showed 37 fps and lost frames to a full queue. The newest is
             // kept and goes when its turn comes.
             if !pending_idr && arrival.saturating_sub(last_sent) < min_gap {
-                enc.keep(&frame.texture);
+                enc.keep(&tex);
                 held = Some(frame.ts_us);
                 run.capped += 1;
                 continue;
@@ -2043,7 +2108,7 @@ fn run_session<V: ViewerLink>(
             let idr = std::mem::take(&mut pending_idr);
             let input_seq = session.input_seq();
             sent_sharp = false;
-            enc.encode(&frame.texture, arrival as i64, idr, |data, key, _| {
+            enc.encode(&tex, arrival as i64, idr, |data, key, _| {
                 // Real changes count. A keyframe the viewer asked for isn't
                 // new content, but it wipes out the last quality frame, so
                 // it earns a new one (m5-test46).
@@ -2176,6 +2241,11 @@ fn run_session<V: ViewerLink>(
             changed_bytes = changed_bytes.max(REFINE_MIN_CHANGE);
         }
     }
+    if let Some(s) = &scaler {
+        run.encoder.push_str(&format!(" | {}", s.line()));
+    } else if !scale_note.is_empty() {
+        run.encoder.push_str(&format!(" | {scale_note}"));
+    }
     let r = host_report(
         session,
         &run,
@@ -2184,7 +2254,12 @@ fn run_session<V: ViewerLink>(
         t0,
         clip_here,
         sound.as_ref(),
-        Some(run.error.as_deref().unwrap_or("viewer left")),
+        Some(
+            &run.error
+                .clone()
+                .or_else(|| session.end_reason())
+                .unwrap_or_else(|| "viewer left".into()),
+        ),
     );
     if let Some(log) = &log {
         log.write(&format!(

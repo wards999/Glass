@@ -86,8 +86,13 @@ pub const TUNE_SOUND_LOW: u8 = 10;
 /// Mac -> PC sound's 80 ms behind the picture. Hosts that don't know a key
 /// ignore it.
 pub const TUNE_SOUND_TAP: u8 = 11;
+/// A PC host without the virtual display sends this % of its screen's size
+/// (75 or 50: the auto-resolution ladder's steps), shrunk on the GPU, from
+/// the start of a scorecard session: to measure what the shrinking costs.
+/// Hosts that don't know a key ignore it.
+pub const TUNE_SCALE: u8 = 12;
 /// Keys are below this.
-pub const TUNE_KEYS: u8 = 12;
+pub const TUNE_KEYS: u8 = 13;
 
 /// Default TCP control port; the host's UDP media socket uses the same number.
 pub const DEFAULT_PORT: u16 = 47800;

@@ -113,6 +113,12 @@
  */
 #define GLASS_FRAME_SLACK_US 4000
 
+/**
+ * The share of file speed kept when the picture slows a little
+ * (`TUNE_FILE_CUT`): 0.7 since m5-test69 (0.5 before).
+ */
+#define GLASS_FILE_KEEP 0.7
+
 #define GLASS_FRAME_WARN_US 2000
 
 #define GLASS_FRAME_SPIKE_US 30000
@@ -438,10 +444,12 @@
 
 /**
  * File copies: the % of their speed kept when the picture's frames come
- * slower or the round trip rises (default 50: halved). A lost frame or a
- * big spike still halves. The viewer's own setting (it steers file speed);
- * it sends it too, and hosts ignore it. 2026-12-01: a copy to QUIETPC was
- * held to 14 MB/s, halved 119 times for frames 4 ms slower.
+ * slower or the round trip rises (default 70 since m5-test69; 50 halves,
+ * as before). A lost frame or a big spike still halves. The viewer's own
+ * setting (it steers file speed); it sends it too, and hosts ignore it.
+ * 2026-12-01: a copy to QUIETPC was held to 14 MB/s, halved 119 times for
+ * frames 4 ms slower; m5-test68's A/B to QUIETPC: 70 copied 36.3/37.6 MB/s
+ * against 28.8/35.6.
  */
 #define GLASS_TUNE_FILE_CUT 9
 

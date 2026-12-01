@@ -317,6 +317,9 @@ pub fn encode_message(m: &Message, out: &mut Vec<u8>) -> bool {
 /// blips of a few ms are routine, copy or no copy (m5c-test10 halved on any
 /// frame 5 ms over and pinned a 1.3 GB copy near the floor for 17 min).
 pub const FRAME_SLACK_US: u32 = 4_000;
+/// The share of file speed kept when the picture slows a little
+/// (`TUNE_FILE_CUT`): 0.7 since m5-test69 (0.5 before).
+pub const FILE_KEEP: f64 = 0.7;
 pub const FRAME_WARN_US: u32 = 2_000;
 pub const FRAME_SPIKE_US: u32 = 30_000;
 /// How often the viewer steers (µs).
@@ -337,7 +340,7 @@ pub struct RateControl {
     /// frames slower on average, one frame much slower (for the results).
     pub halved: [u32; 4],
     /// The share of the speed kept when frames come slower or the round
-    /// trip rises (`TUNE_FILE_CUT`; 0.5 by default). Loss and spikes halve.
+    /// trip rises (`TUNE_FILE_CUT`; 0.7 by default). Loss and spikes halve.
     pub keep: f64,
     rate: f64,
     base_rtt: u32,
@@ -351,7 +354,7 @@ impl Default for RateControl {
     fn default() -> Self {
         Self {
             halved: [0; 4],
-            keep: 0.5,
+            keep: FILE_KEEP,
             rate: FILE_RATE as f64,
             base_rtt: u32::MAX,
             base_rtt_since: 0,
@@ -1360,7 +1363,11 @@ mod tests {
 
     #[test]
     fn file_speed_follows_the_picture() {
-        let mut r = RateControl::default();
+        // Halving throughout first (`TUNE_FILE_CUT` 50).
+        let mut r = RateControl {
+            keep: 0.5,
+            ..RateControl::default()
+        };
         let mut t = 0;
         let mut tick = |r: &mut RateControl, bad, rtt, frames, moving| {
             t += RATE_TICK_US;
@@ -1399,12 +1406,9 @@ mod tests {
             v = tick(&mut r, 1, 3_000, None, false);
         }
         assert!((v as i64 - FILE_RATE as i64).abs() < 100_000, "{v}");
-        // A gentler cut (`TUNE_FILE_CUT` 70): frames slower keep 70 %; a
-        // lost frame still halves.
-        let mut g = RateControl {
-            keep: 0.7,
-            ..RateControl::default()
-        };
+        // The default, gentler cut (`TUNE_FILE_CUT` 70): frames slower keep
+        // 70 %; a lost frame still halves.
+        let mut g = RateControl::default();
         for _ in 0..60 {
             v = tick(&mut g, 1, 3_000, calm, true);
         }

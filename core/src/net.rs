@@ -2850,7 +2850,7 @@ fn spawn_control(
                 last_report = (st.data_expected, st.data_missing);
                 ok &= send_control(&out, rep).is_ok();
                 file_rate.keep = match sh.file_cut.load(Ordering::Relaxed) {
-                    0 => 0.5,
+                    0 => crate::clipboard::FILE_KEEP,
                     c => (c - 1).clamp(10, 95) as f64 / 100.0,
                 };
                 let r = file_rate.tick(

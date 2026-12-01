@@ -346,7 +346,7 @@ the other PCs answer a query correctly.
 
 ## Changelog
 - v21 — Tune key 12 (`scale`: a PC host without the virtual display sends 75 or 50 % of its screen's size, shrunk on the GPU, from the start of a scorecard session; to measure the cost of auto resolution's shrinking there). Hosts that don't know it ignore it.
-- v21 — Tune key 11 (`soundtap`: a Mac host captures its sound with a Core Audio tap, macOS 14.2+, instead of ScreenCaptureKit; 0 off, the default). Hosts that don't know it ignore it.
+- v21 — Tune key 11 (`soundtap`: a Mac host captures its sound with a Core Audio tap, macOS 14.2+, instead of ScreenCaptureKit; 1, the default since m5-test78; 0 ScreenCaptureKit, to compare). Hosts that don't know it ignore it.
 - v21 — Tune key 10 (`soundlow`: the Windows viewer plays sound through Windows' low-latency shared mode at the device's smallest period; 0 off, the default). The viewer applies it itself; hosts ignore it.
 - v21 — Sound (type 30, viewer → host, body `mode u8`): the viewer's sound on/off. 0 to the viewer (the default), 1 off (silent on both machines), 2 played on the host instead. A host that captures stops sending for 1 and 2 and puts its speakers back for 2.
 - v20 — Tune key 8 (`yield`: a Mac host's encoder lets go of its session queue between frames; 1 on, the default since m5-test64; 0 the old loop). Added within v20: a host that doesn't know a key ignores it.

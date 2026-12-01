@@ -338,13 +338,14 @@ private final class HostSessionRun {
         // The sound (M4b step 3): its own capture, kept across view changes.
         if !runner.options.testPattern, let out = q.sync(execute: { s.audioOut() }) {
             let a = HostAudio(out: out)
-            a.start(display: runner.display.id)
+            // The Core Audio tap (default since m5-test78: 7 ms to hand on,
+            // ScreenCaptureKit 37). A scorecard session waits for its trial
+            // value (`soundtap=0` keeps ScreenCaptureKit, to compare).
+            a.start(display: runner.display.id, tap: !scorecard)
             audio = a
             if scorecard {
-                // Trial `soundtap` (Tune key 11): the Core Audio tap instead.
-                // The trial's value comes just after the session starts.
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak a, q = self.q, s = self.s] in
-                    if q.sync(execute: { s.tuned(GLASS_TUNE_SOUND_TAP) }) == 1 { a?.useTap() }
+                    if q.sync(execute: { s.tuned(GLASS_TUNE_SOUND_TAP) }) != 0 { a?.useTap() }
                 }
             }
         }

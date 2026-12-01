@@ -72,8 +72,18 @@ public final class HostAudio: NSObject, SCStreamOutput, SCStreamDelegate {
         }
     }
 
-    public func start(display: CGDirectDisplayID) {
+    /// `tap`: the Core Audio tap first (the default since m5-test78),
+    /// ScreenCaptureKit if it can't start; otherwise ScreenCaptureKit (a
+    /// scorecard session, which picks after its trial value comes).
+    public func start(display: CGDirectDisplayID, tap preferTap: Bool = false) {
         lock.withLock { mute = OutputMute() }
+        guard preferTap else { return startSCK(display: display) }
+        queue.async { [self] in
+            if !startTap() { startSCK(display: display) }
+        }
+    }
+
+    private func startSCK(display: CGDirectDisplayID) {
         SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: true) { [self] content, error in
             guard let content, let d = content.displays.first(where: { $0.displayID == display }) ?? content.displays.first else {
                 note("no display for sound capture: \(error?.localizedDescription ?? "none")")
@@ -109,9 +119,16 @@ public final class HostAudio: NSObject, SCStreamOutput, SCStreamDelegate {
     public func useTap() {
         queue.async { [self] in
             guard tap == nil, !lock.withLock({ stopped }) else { return }
+            startTap()
+        }
+    }
+
+    /// Starts the tap (on `queue`); false (and why, in `method`) if it can't.
+    @discardableResult
+    private func startTap() -> Bool {
             guard #available(macOS 14.2, *) else {
                 lock.withLock { _method = "ScreenCaptureKit (the audio tap needs macOS 14.2)" }
-                return
+                return false
             }
             do {
                 let t = try AudioTap(queue: queue) { [weak self] bufs, asbd, us in
@@ -133,10 +150,11 @@ public final class HostAudio: NSObject, SCStreamOutput, SCStreamDelegate {
                     _method = rate == 48_000 ? "a Core Audio tap"
                         : "a Core Audio tap (its device at \(rate) Hz, converted to 48 kHz)"
                 }
+                return true
             } catch {
                 lock.withLock { _method = "ScreenCaptureKit (the audio tap failed: \(error))" }
+                return false
             }
-        }
     }
 
     public func stop() {

@@ -81,7 +81,8 @@ pub const TUNE_FILE_CUT: u8 = 9;
 /// 37 ms behind the picture, 22 of them the output's, 38 ms queued.
 pub const TUNE_SOUND_LOW: u8 = 10;
 /// A Mac host's sound capture (1: a Core Audio tap, macOS 14.2+, when it
-/// starts; 0 ScreenCaptureKit, the default). m5-test71: ScreenCaptureKit
+/// starts: the default since m5-test78; 0 ScreenCaptureKit). m5-test76's
+/// same-run A/B: sound 59 ms behind the picture against 69, gaps 2 and 2. m5-test71: ScreenCaptureKit
 /// handed sound on 36.6 ms after a frame's last sample (worst 58.6), most of
 /// Mac -> PC sound's 80 ms behind the picture. Hosts that don't know a key
 /// ignore it.

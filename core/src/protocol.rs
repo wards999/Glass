@@ -80,8 +80,14 @@ pub const TUNE_FILE_CUT: u8 = 9;
 /// The viewer's own setting; hosts ignore it. 2026-12-01 loopback: sound
 /// 37 ms behind the picture, 22 of them the output's, 38 ms queued.
 pub const TUNE_SOUND_LOW: u8 = 10;
+/// A Mac host's sound capture (1: a Core Audio tap, macOS 14.2+, when it
+/// starts; 0 ScreenCaptureKit, the default). m5-test71: ScreenCaptureKit
+/// handed sound on 36.6 ms after a frame's last sample (worst 58.6), most of
+/// Mac -> PC sound's 80 ms behind the picture. Hosts that don't know a key
+/// ignore it.
+pub const TUNE_SOUND_TAP: u8 = 11;
 /// Keys are below this.
-pub const TUNE_KEYS: u8 = 11;
+pub const TUNE_KEYS: u8 = 12;
 
 /// Default TCP control port; the host's UDP media socket uses the same number.
 pub const DEFAULT_PORT: u16 = 47800;

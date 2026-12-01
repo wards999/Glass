@@ -340,6 +340,13 @@ private final class HostSessionRun {
             let a = HostAudio(out: out)
             a.start(display: runner.display.id)
             audio = a
+            if scorecard {
+                // Trial `soundtap` (Tune key 11): the Core Audio tap instead.
+                // The trial's value comes just after the session starts.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak a, q = self.q, s = self.s] in
+                    if q.sync(execute: { s.tuned(GLASS_TUNE_SOUND_TAP) }) == 1 { a?.useTap() }
+                }
+            }
         }
 
         let cursorTimer = DispatchSource.makeTimerSource(queue: .main)
@@ -497,7 +504,7 @@ private final class HostSessionRun {
         if let a = audio {
             let off = a.offFrames > 0 ? ", \(a.offFrames) not sent (sound off on the viewer)" : ""
             let here = a.playedHere ? ", played here while the viewer had its sound off" : ""
-            out.append("  sound (M4b): \(a.frames) frames sent (\(a.silent) silent)\(off) | \(a.handoverLine) | this Mac's speakers \(a.muted ? "muted during the session" : "not muted (this output has no mute)")\(here)\(a.problem.map { " | \($0)" } ?? "")")
+            out.append("  sound (M4b): \(a.frames) frames sent (\(a.silent) silent)\(off) | captured with \(a.method) | \(a.handoverLine) | this Mac's speakers \(a.muted ? "muted during the session" : "not muted (this output has no mute)")\(here)\(a.problem.map { " | \($0)" } ?? "")")
         }
         if !running, !t.psnrY.isEmpty {
             func p50(_ a: [Double]) -> Double { a.sorted()[a.count / 2] }

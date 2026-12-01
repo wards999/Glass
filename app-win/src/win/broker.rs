@@ -147,7 +147,12 @@ fn read_screen(mut rx: File, tx: mpsc::Sender<Msg>, screen: Arc<Screen>) {
     let _ = tx.send(Msg::ScreenGone);
 }
 
-fn read_clip(mut rx: File, screen: Arc<Screen>) {
+fn read_clip(mut rx: File, screen: Arc<Screen>, out: &Out) {
+    // A helper that starts mid-session (the user signed in through Glass
+    // after connecting) missed the session's start: sound on now.
+    if lock(&screen.sound_to_viewer).is_some() {
+        sound_switch(out, true);
+    }
     let mut buf = Vec::new();
     let mut pcm: Vec<f32> = Vec::with_capacity(glass_core::audio::FRAME_LEN);
     while let Ok(kind) = read_message(&mut rx, &mut buf) {
@@ -276,13 +281,13 @@ pub fn run(
             screen_out.clone(),
             move |r| read_screen(r, tx1.clone(), sc.clone()),
         );
-        let sc = screen.clone();
+        let (sc, co) = (screen.clone(), clip_out.clone());
         serve(
             format!("{}-clip", a.pipes),
             clip_allow,
             clip_ok,
             clip_out.clone(),
-            move |r| read_clip(r, sc.clone()),
+            move |r| read_clip(r, sc.clone(), &co),
         );
     }
     drop(tx);

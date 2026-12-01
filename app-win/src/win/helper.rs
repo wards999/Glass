@@ -335,8 +335,6 @@ impl super::sound::Sink for PipeSound {
 /// `glass-cli clip-agent [--pipes NAME]`: the clipboard helper, as the
 /// signed-in user. It also captures the sound during a session (M4b step
 /// 4): Windows plays it in this session, which the service can't hear.
-/// LATER(M4b): a helper that starts mid-session gets sound from the next
-/// session on.
 pub fn clipboard(args: &[String]) -> Res<()> {
     let a = parse(args)?;
     let link = pipe::connect(&format!("{}-clip", a.pipes), 60_000)?;
@@ -378,7 +376,12 @@ pub fn clipboard(args: &[String]) -> Res<()> {
                 }
             }
             SOUND_ON => {
-                drop(sound.take()); // a session without its SOUND_OFF
+                // Already on (a session without its SOUND_OFF, or the
+                // service's second ask as this helper connected mid-session):
+                // speakers back first, then again.
+                if let Some(mut c) = sound.take() {
+                    c.finish();
+                }
                 sound = Some(super::sound::Capture::start(
                     PipeSound {
                         tx: tx.clone(),

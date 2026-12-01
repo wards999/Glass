@@ -118,20 +118,30 @@ public final class HEVCDecoder {
             paramSets = sets
             return
         }
-        if let s = session { VTDecompressionSessionInvalidate(s) }
+        // The old session finishes and lets go of the hardware decoder
+        // first (m5-test81: a new one made at once came up in software).
+        if let s = session {
+            VTDecompressionSessionWaitForAsynchronousFrames(s)
+            VTDecompressionSessionInvalidate(s)
+        }
         session = nil
 
-        let spec: [CFString: Any] = [kVTVideoDecoderSpecification_EnableHardwareAcceleratedVideoDecoder: true]
         let attrs: [CFString: Any] = [
             kCVPixelBufferPixelFormatTypeKey: pixelFormat,
             kCVPixelBufferIOSurfacePropertiesKey: [CFString: Any]() as CFDictionary,
             kCVPixelBufferMetalCompatibilityKey: true,
         ]
+        // Hardware if at all possible; software only if it's refused.
         var newSession: VTDecompressionSession?
-        let cs = VTDecompressionSessionCreate(
-            allocator: kCFAllocatorDefault, formatDescription: fmt,
-            decoderSpecification: spec as CFDictionary, imageBufferAttributes: attrs as CFDictionary,
-            outputCallback: nil, decompressionSessionOut: &newSession)
+        var cs: OSStatus = noErr
+        for spec: [CFString: Any] in [[kVTVideoDecoderSpecification_RequireHardwareAcceleratedVideoDecoder: true],
+                                      [kVTVideoDecoderSpecification_EnableHardwareAcceleratedVideoDecoder: true]] {
+            cs = VTDecompressionSessionCreate(
+                allocator: kCFAllocatorDefault, formatDescription: fmt,
+                decoderSpecification: spec as CFDictionary, imageBufferAttributes: attrs as CFDictionary,
+                outputCallback: nil, decompressionSessionOut: &newSession)
+            if cs == noErr, newSession != nil { break }
+        }
         guard cs == noErr, let newSession else { throw GlassError.decoder("VTDecompressionSessionCreate", cs) }
         VTSessionSetProperty(newSession, key: kVTDecompressionPropertyKey_RealTime, value: kCFBooleanTrue)
 

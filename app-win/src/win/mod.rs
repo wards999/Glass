@@ -426,6 +426,8 @@ fn lan_ip() -> Option<std::net::IpAddr> {
 /// Per-session host counters and timing rings.
 struct HostRun {
     frame_id: u32,
+    /// Where this session part's frame numbers started.
+    first_frame_id: u32,
     /// The next frame recovers the viewer from a loss (v20).
     recovery_next: bool,
     /// Losses recovered without a keyframe, and ones that needed one.
@@ -563,6 +565,7 @@ impl HostRun {
         Self {
             wifi: wlan::WifiWatch::start(),
             frame_id: 0,
+            first_frame_id: 0,
             recovery_next: false,
             rfi_recoveries: 0,
             rfi_keyframes: 0,
@@ -1243,6 +1246,8 @@ pub(crate) fn media_session<V: ViewerLink>(
     // The last session part was sent shrunk (the viewer is told the size
     // again when that changes).
     let mut was_scaled = false;
+    // The session's frame numbers, across its parts.
+    let mut frame_id = 0u32;
     // The last session part ended for the capture's new size (the view
     // unchanged): the next one keeps the capture.
     let mut same_again = false;
@@ -1498,6 +1503,7 @@ pub(crate) fn media_session<V: ViewerLink>(
             blocking,
             stop,
             end,
+            &mut frame_id,
         );
         was_scaled = scaled.is_some();
         let ending = !matches!(&session_result, Ok((_, _, _, Some(_)))) || !session.connected();
@@ -1616,6 +1622,7 @@ fn run_session<V: ViewerLink>(
     blocking: &AtomicU8,
     stop: &std::sync::atomic::AtomicBool,
     end: &std::sync::atomic::AtomicBool,
+    frame_id: &mut u32,
 ) -> Res<RunEnd> {
     // Keep the newest frame captured while waiting: a still screen sends
     // nothing new, so it's the viewer's first picture (m3f-test13: nothing
@@ -1699,6 +1706,12 @@ fn run_session<V: ViewerLink>(
     }
     let mut enc = make(chroma444)?;
     let mut run = HostRun::new();
+    // Frame numbers go on from the last session part: they started at 0
+    // again after each view change, and the viewer took every frame of
+    // the new part as late (the Mac: 15036 late packets, the first view
+    // forever; m5-test81).
+    run.frame_id = *frame_id;
+    run.first_frame_id = *frame_id;
     run.chroma444 = chroma444;
     run.encoder = format!(
         "{} {}",
@@ -2330,6 +2343,7 @@ fn run_session<V: ViewerLink>(
     if let Some(since) = blocked_since {
         run.blocked_us += clock::now_us() - since;
     }
+    *frame_id = run.frame_id;
     Ok((r, run.blocked_by, run.blocked_us, next_view))
 }
 
@@ -2474,8 +2488,8 @@ fn host_report<V: ViewerLink>(
         let _ = writeln!(
             r,
             "  frames encoded {} ({:.1} fps), IDRs {} (idle re-sends {}), skipped {} | still-picture quality frames {} ({:.0} KB), new pictures sent sharp {} | encoders: {}",
-            run.frame_id,
-            run.frame_id as f64 / secs,
+            run.frame_id.wrapping_sub(run.first_frame_id),
+            run.frame_id.wrapping_sub(run.first_frame_id) as f64 / secs,
             run.idrs,
             run.idle_idrs,
             run.skipped,

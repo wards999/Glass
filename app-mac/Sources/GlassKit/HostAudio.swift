@@ -34,6 +34,17 @@ public final class HostAudio: NSObject, SCStreamOutput, SCStreamDelegate {
     private var mute: OutputMute?
     /// The Core Audio tap, once in use (an `AudioTap`; only on `queue`).
     private var tap: AnyObject?
+    /// The tap's device rate to 48 kHz (only on `queue`): where the next
+    /// output sample sits in the input (-1 = the previous block's last), the
+    /// previous block's last sample, and a scratch block.
+    private var rsPos = 0.0
+    private var rsPrev: (Float, Float) = (0, 0)
+    private var scratch: [Float] = []
+    /// Silence while the tap sends nothing (nothing playing), on a 10 ms
+    /// clock as on a PC host (only on `queue`).
+    private var silence: DispatchSourceTimer?
+    private var lastTapUs: UInt64 = 0
+    private var nextSilenceUs: UInt64 = 0
     private var _method = "ScreenCaptureKit" // until the tap takes over
 
     /// `out` from `GlassHostSession.audioOut()`; freed here.
@@ -110,7 +121,18 @@ public final class HostAudio: NSObject, SCStreamOutput, SCStreamDelegate {
                 stream?.stopCapture { _ in }
                 stream = nil
                 pending.removeAll(keepingCapacity: true)
-                lock.withLock { _method = "a Core Audio tap" }
+                lastTapUs = GlassClock.nowUs()
+                let timer = DispatchSource.makeTimerSource(queue: queue)
+                timer.schedule(deadline: .now() + .milliseconds(10), repeating: .milliseconds(10),
+                               leeway: .milliseconds(1))
+                timer.setEventHandler { [weak self] in self?.fillSilence() }
+                timer.resume()
+                silence = timer
+                let rate = Int(t.rate)
+                lock.withLock {
+                    _method = rate == 48_000 ? "a Core Audio tap"
+                        : "a Core Audio tap (its device at \(rate) Hz, converted to 48 kHz)"
+                }
             } catch {
                 lock.withLock { _method = "ScreenCaptureKit (the audio tap failed: \(error))" }
             }
@@ -124,6 +146,8 @@ public final class HostAudio: NSObject, SCStreamOutput, SCStreamDelegate {
         let t: AnyObject? = queue.sync {
             let t = tap
             tap = nil
+            silence?.cancel()
+            silence = nil
             return t
         }
         if #available(macOS 14.2, *) { (t as? AudioTap)?.stop() }
@@ -181,7 +205,8 @@ public final class HostAudio: NSObject, SCStreamOutput, SCStreamDelegate {
             flags: kCMSampleBufferFlag_AudioBufferList_Assure16ByteAlignment, blockBufferOut: &block) == noErr else { return }
         let bufs = UnsafeMutableAudioBufferListPointer(abl)
         let interleaved = asbd.mFormatFlags & kAudioFormatFlagIsNonInterleaved == 0
-        guard append(bufs, frames: n, channels: Int(asbd.mChannelsPerFrame), interleaved: interleaved) else { return }
+        guard Self.append(bufs, frames: n, channels: Int(asbd.mChannelsPerFrame), interleaved: interleaved,
+                          into: &pending) else { return }
         // When the newest sample waiting was captured.
         let pts = CMSampleBufferGetPresentationTimeStamp(sb)
         let endUs = (pts.isValid ? UInt64(max(0, pts.seconds * 1e6)) : GlassClock.nowUs()) + UInt64(n) * 1_000_000 / 48_000
@@ -196,13 +221,60 @@ public final class HostAudio: NSObject, SCStreamOutput, SCStreamDelegate {
         let ch = max(Int(asbd.mChannelsPerFrame), 1)
         let bytes = Int(bufs.first?.mDataByteSize ?? 0)
         let n = interleaved ? bytes / (4 * ch) : bytes / 4
-        guard n > 0, append(bufs, frames: n, channels: ch, interleaved: interleaved) else { return }
-        sendPending(endUs: startUs + UInt64(n) * 1_000_000 / 48_000)
+        guard n > 0 else { return }
+        lastTapUs = GlassClock.nowUs()
+        // The tap comes at its device's rate (m5-test74: 44.1 kHz on the
+        // MacBook, taken as 48: 9 % short, 366 gaps in 43 s).
+        let rate = asbd.mSampleRate > 0 ? asbd.mSampleRate : 48_000
+        if rate == 48_000 {
+            guard Self.append(bufs, frames: n, channels: ch, interleaved: interleaved, into: &pending) else { return }
+        } else {
+            scratch.removeAll(keepingCapacity: true)
+            guard Self.append(bufs, frames: n, channels: ch, interleaved: interleaved, into: &scratch) else { return }
+            resample(frames: n, ratio: rate / 48_000)
+        }
+        sendPending(endUs: startUs + UInt64(Double(n) * 1e6 / rate))
+    }
+
+    /// `scratch` (`n` stereo samples at the tap's rate) into `pending` at
+    /// 48 kHz: linear between neighbours, carried across blocks.
+    private func resample(frames n: Int, ratio: Double) {
+        while rsPos < Double(n - 1) {
+            let i = Int(rsPos.rounded(.down))
+            let t = Float(rsPos - Double(i))
+            let (al, ar) = i < 0 ? rsPrev : (scratch[i * 2], scratch[i * 2 + 1])
+            let (bl, br) = (scratch[(i + 1) * 2], scratch[(i + 1) * 2 + 1])
+            pending.append(al + (bl - al) * t)
+            pending.append(ar + (br - ar) * t)
+            rsPos += ratio
+        }
+        rsPos -= Double(n)
+        rsPrev = (scratch[(n - 1) * 2], scratch[(n - 1) * 2 + 1])
+    }
+
+    /// Every 10 ms while the tap runs: nothing from it for 20 ms (nothing
+    /// playing) sends silence on a 10 ms clock, with what was left first,
+    /// so the viewer's sound never stops (m5-test74: it did).
+    private func fillSilence() {
+        guard tap != nil else { return }
+        let now = GlassClock.nowUs()
+        if now &- lastTapUs < 20_000 {
+            nextSilenceUs = now
+            return
+        }
+        guard now >= nextSilenceUs else { return }
+        let len = Int(GLASS_AUDIO_FRAME_LEN)
+        let short = (len - pending.count % len) % len
+        pending.append(contentsOf: repeatElement(Float(0), count: short == 0 && pending.isEmpty ? len : short))
+        sendPending(endUs: now)
+        nextSilenceUs &+= 10_000
+        if now > nextSilenceUs &+ 50_000 { nextSilenceUs = now &+ 10_000 } // after a stall: no burst
     }
 
     /// Adds `n` samples to `pending` as interleaved stereo (mono doubled,
     /// extra channels dropped). False if the buffers aren't readable.
-    private func append(_ bufs: UnsafeMutableAudioBufferListPointer, frames n: Int, channels ch: Int, interleaved: Bool) -> Bool {
+    private static func append(_ bufs: UnsafeMutableAudioBufferListPointer, frames n: Int, channels ch: Int,
+                               interleaved: Bool, into out: inout [Float]) -> Bool {
         guard let p = bufs.first?.mData?.assumingMemoryBound(to: Float.self) else { return false }
         let right = !interleaved && bufs.count > 1 ? bufs[1].mData?.assumingMemoryBound(to: Float.self) : nil
         for i in 0..<n {
@@ -214,8 +286,8 @@ public final class HostAudio: NSObject, SCStreamOutput, SCStreamDelegate {
                 l = p[i]
                 r = right?[i] ?? l
             }
-            pending.append(l)
-            pending.append(r)
+            out.append(l)
+            out.append(r)
         }
         return true
     }
@@ -272,6 +344,8 @@ final class AudioTap {
     private var tapID = AudioObjectID(kAudioObjectUnknown)
     private var aggID = AudioObjectID(kAudioObjectUnknown)
     private var procID: AudioDeviceIOProcID?
+    /// The rate its I/O runs at (its device's, not always 48 kHz).
+    private(set) var rate: Double = 48_000
 
     /// `onAudio(buffers, format, first sample's capture time in µs)`.
     init(queue: DispatchQueue,
@@ -290,10 +364,6 @@ final class AudioTap {
         guard err == noErr else { destroy(); throw Failure(description: "no format (\(err))") }
         guard fmt.mFormatID == kAudioFormatLinearPCM, fmt.mFormatFlags & kAudioFormatFlagIsFloat != 0,
               fmt.mBitsPerChannel == 32 else { destroy(); throw Failure(description: "not float sound") }
-        guard fmt.mSampleRate == 48_000 else {
-            destroy()
-            throw Failure(description: "the output runs at \(Int(fmt.mSampleRate)) Hz, not 48 kHz")
-        }
         let output: String
         do { output = try Self.defaultOutputUID() } catch { destroy(); throw error }
         let agg: [String: Any] = [
@@ -309,6 +379,17 @@ final class AudioTap {
         ]
         err = AudioHardwareCreateAggregateDevice(agg as CFDictionary, &aggID)
         guard err == noErr else { destroy(); throw Failure(description: "no aggregate device (\(err))") }
+        // The tap is resampled to the device's own rate, which its I/O runs
+        // at (m5-test74: 44.1 kHz, while the tap said 48).
+        var nominal: Float64 = 0
+        var nsize = UInt32(MemoryLayout<Float64>.size)
+        var naddr = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyNominalSampleRate,
+                                               mScope: kAudioObjectPropertyScopeGlobal,
+                                               mElement: kAudioObjectPropertyElementMain)
+        if AudioObjectGetPropertyData(aggID, &naddr, 0, nil, &nsize, &nominal) == noErr, nominal > 0 {
+            fmt.mSampleRate = nominal
+        }
+        rate = fmt.mSampleRate
         let format = fmt
         err = AudioDeviceCreateIOProcIDWithBlock(&procID, aggID, queue) { _, input, inputTime, _, _ in
             let t = inputTime.pointee

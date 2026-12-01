@@ -1714,6 +1714,15 @@ pub enum ConnectError {
     Loop = 11,
 }
 
+/// What the last failed handshake said (for the message: m5-test74's
+/// "the handshake failed" to the Mac said nothing more).
+static HANDSHAKE_WHY: Mutex<String> = Mutex::new(String::new());
+
+fn hs_err(e: impl std::fmt::Display) -> ConnectError {
+    *lock(&HANDSHAKE_WHY) = e.to_string();
+    ConnectError::Handshake
+}
+
 impl std::fmt::Display for ConnectError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
@@ -1721,7 +1730,14 @@ impl std::fmt::Display for ConnectError {
             ConnectError::Connect => {
                 "could not connect (is the host running and allowed through its firewall?)"
             }
-            ConnectError::Handshake => "connected, but the handshake failed",
+            ConnectError::Handshake => {
+                let why = lock(&HANDSHAKE_WHY).clone();
+                return if why.is_empty() {
+                    f.write_str("connected, but the handshake failed")
+                } else {
+                    write!(f, "connected, but the handshake failed ({why})")
+                };
+            }
             ConnectError::Version => "it runs a different version of Glass: install the same build on both (on a PC with the Glass service, also update the service: Settings > Unattended access)",
             ConnectError::Socket => "could not open a UDP socket",
             ConnectError::NotPaired => "not paired with this host (pair with its PIN first)",
@@ -2020,12 +2036,12 @@ fn open_channel(
         .ok_or(ConnectError::Resolve)?;
     let tcp = TcpStream::connect_timeout(&SocketAddr::V4(addr), Duration::from_secs(3))
         .map_err(|_| ConnectError::Connect)?;
-    let hs = |_| ConnectError::Handshake;
-    tcp.set_nodelay(true).map_err(hs)?;
-    tcp.set_read_timeout(Some(HANDSHAKE_TIMEOUT)).map_err(hs)?;
+    tcp.set_nodelay(true).map_err(hs_err)?;
+    tcp.set_read_timeout(Some(HANDSHAKE_TIMEOUT))
+        .map_err(hs_err)?;
     let cfg = tls::client_config(&device.identity).map_err(|_| ConnectError::Identity)?;
-    let conn = tls::client_conn(&cfg).map_err(hs)?;
-    let ch = tls::handshake(tcp, conn).map_err(hs)?;
+    let conn = tls::client_conn(&cfg).map_err(hs_err)?;
+    let ch = tls::handshake(tcp, conn).map_err(hs_err)?;
     Ok((ch, addr))
 }
 
@@ -2041,10 +2057,9 @@ pub struct Pairing {
 /// the user and call [`Pairing::finish`] (dropping the `Pairing` cancels).
 pub fn pair_begin(device: &Arc<Device>, host: &str, port: u16) -> Result<Pairing, ConnectError> {
     let (mut ch, _) = open_channel(device, host, port)?;
-    let hs = |_| ConnectError::Handshake;
-    send_pair(&ch.writer, PAIR_START, device.name.as_bytes()).map_err(hs)?;
+    send_pair(&ch.writer, PAIR_START, device.name.as_bytes()).map_err(hs_err)?;
     let mut reader = ControlReader::new();
-    match reader.read_one(&mut ch.reader).map_err(hs)? {
+    match reader.read_one(&mut ch.reader).map_err(hs_err)? {
         Incoming::Pair(PAIR_READY, name) => Ok(Pairing {
             ch,
             reader,
@@ -2068,14 +2083,13 @@ impl Pairing {
 
     /// Runs the PIN exchange. On success both sides have stored each other.
     pub fn finish(mut self, pin: &str) -> Result<Peer, ConnectError> {
-        let hs = |_| ConnectError::Handshake;
         let ch = &mut self.ch;
         let (pake, ours) = pairing::start(false, pin, &self.device.fingerprint(), &ch.peer);
-        send_pair(&ch.writer, PAIR_PAKE, &ours).map_err(hs)?;
+        send_pair(&ch.writer, PAIR_PAKE, &ours).map_err(hs_err)?;
         ch.reader
             .set_read_timeout(Some(HANDSHAKE_TIMEOUT))
-            .map_err(hs)?;
-        let theirs = match self.reader.read_one(&mut ch.reader).map_err(hs)? {
+            .map_err(hs_err)?;
+        let theirs = match self.reader.read_one(&mut ch.reader).map_err(hs_err)? {
             Incoming::Pair(PAIR_PAKE, m) => m,
             Incoming::Control(Control::Reject { reason }) => return Err(reject_error(reason)),
             _ => return Err(ConnectError::Handshake),
@@ -2083,12 +2097,12 @@ impl Pairing {
         let mut binding = [0u8; 32];
         ch.writer
             .export(pairing::EXPORT_LABEL, &[], &mut binding)
-            .map_err(hs)?;
+            .map_err(hs_err)?;
         let c = pake
             .finish(&theirs, &binding)
             .ok_or(ConnectError::Handshake)?;
-        send_pair(&ch.writer, PAIR_CONFIRM, &c.mac(false)).map_err(hs)?;
-        match self.reader.read_one(&mut ch.reader).map_err(hs)? {
+        send_pair(&ch.writer, PAIR_CONFIRM, &c.mac(false)).map_err(hs_err)?;
+        match self.reader.read_one(&mut ch.reader).map_err(hs_err)? {
             Incoming::Pair(PAIR_CONFIRM, m) if c.verify(true, &m) => {}
             Incoming::Control(Control::Reject { reason }) => return Err(reject_error(reason)),
             _ => return Err(ConnectError::Handshake),
@@ -2126,7 +2140,6 @@ impl Client {
         port: u16,
     ) -> Result<String, ConnectError> {
         let (mut ch, _) = open_channel(device, host, port)?;
-        let hs = |_| ConnectError::Handshake;
         if device.peer_with(&ch.peer, ROLE_HOST).is_none() {
             let _ = send_control(&ch.writer, Control::Bye);
             return Err(ConnectError::NotPaired);
@@ -2145,14 +2158,14 @@ impl Client {
                 seen_by: [[0u8; 8]; MAX_SEEN_BY],
             },
         )
-        .map_err(hs)?;
+        .map_err(hs_err)?;
         ch.reader
             .set_read_timeout(Some(HANDSHAKE_TIMEOUT))
-            .map_err(hs)?;
+            .map_err(hs_err)?;
         let mut reader = ControlReader::new();
         let mut text = Vec::new();
         loop {
-            match reader.read_one(&mut ch.reader).map_err(hs)? {
+            match reader.read_one(&mut ch.reader).map_err(hs_err)? {
                 Incoming::Results(b) if b.is_empty() => break,
                 Incoming::Results(b) => text.extend_from_slice(&b),
                 Incoming::Control(Control::Reject { reason }) => return Err(reject_error(reason)),
@@ -2172,7 +2185,6 @@ impl Client {
         hello: ViewerHello,
     ) -> Result<Self, ConnectError> {
         let (mut ch, addr) = open_channel(device, host, port)?;
-        let hs = |_| ConnectError::Handshake;
         // Who sees this machine (for the host's no-loop check).
         let seen: Vec<SeenId> = device.seen_by().into_iter().take(MAX_SEEN_BY).collect();
         let Some(peer) = device.peer_with(&ch.peer, ROLE_HOST) else {
@@ -2199,14 +2211,14 @@ impl Client {
                 },
             },
         )
-        .map_err(hs)?;
+        .map_err(hs_err)?;
         ch.reader
             .set_read_timeout(Some(APPROVAL_TIMEOUT))
-            .map_err(hs)?;
+            .map_err(hs_err)?;
         let mut reader = ControlReader::new();
         let (info, udp_port, session_id, host_os, host_caps) = match reader
             .read_one(&mut ch.reader)
-            .map_err(hs)?
+            .map_err(hs_err)?
         {
             Incoming::Control(Control::Welcome {
                 version,
@@ -2218,9 +2230,9 @@ impl Client {
             }) if version == PROTOCOL_VERSION => (info, udp_port, session_id, host_os, host_caps),
             Incoming::Control(Control::Welcome { .. }) => return Err(ConnectError::Version),
             Incoming::Control(Control::Reject { reason }) => return Err(reject_error(reason)),
-            _ => return Err(ConnectError::Handshake),
+            _ => return Err(hs_err("the host's first reply wasn't Welcome")),
         };
-        let (from_host, to_host) = media_secrets(&ch.writer, session_id).map_err(hs)?;
+        let (from_host, to_host) = media_secrets(&ch.writer, session_id).map_err(hs_err)?;
         let host_udp = SocketAddrV4::new(*addr.ip(), udp_port);
         let sock = |_| ConnectError::Socket;
         let udp = udp_socket(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0)).map_err(sock)?;
@@ -2245,7 +2257,7 @@ impl Client {
         tx.send_punch();
         ch.reader
             .set_read_timeout(Some(Duration::from_millis(20)))
-            .map_err(hs)?;
+            .map_err(hs_err)?;
 
         let shared = Arc::new(ClientShared {
             wake_to: (device.clone(), ch.peer, *addr.ip()),

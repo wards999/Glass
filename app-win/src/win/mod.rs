@@ -109,6 +109,10 @@ pub(crate) struct Args {
     /// Accept viewers from any address (`--anywhere`); by default only the
     /// local network and VPNs (M6b).
     pub(crate) anywhere: bool,
+    /// Use the virtual display when viewed (`--no-virtual-display` turns it
+    /// off: the viewer gets this PC's own screen; 2026-12-01, to compare a
+    /// game's smoothness with and without it).
+    pub(crate) virtual_display: bool,
     /// The service's pipes to its helpers (ADR 0017): their name prefix.
     pub(crate) pipes: String,
     pub(crate) out: String,
@@ -129,6 +133,7 @@ pub(crate) fn parse(args: &[String]) -> Res<Args> {
         match_res: true,
         clipboard: true,
         anywhere: false,
+        virtual_display: true,
         pipes: "Glass".to_string(),
         out: String::new(),
     };
@@ -148,6 +153,7 @@ pub(crate) fn parse(args: &[String]) -> Res<Args> {
             "--keep-resolution" => a.match_res = false,
             "--no-clipboard" => a.clipboard = false,
             "--anywhere" => a.anywhere = true,
+            "--no-virtual-display" => a.virtual_display = false,
             "--pipes" => a.pipes = val()?.to_string(),
             "--chroma" => {
                 a.chroma444 = match val()?.as_str() {
@@ -494,8 +500,12 @@ struct HostRun {
     last_out_us: u64,
     t0: u64,
     last_capture: u64,
+    /// When Windows drew the last frame picked up (its own time, µs).
+    last_drawn: u64,
     last_gap: u64,
-    pauses: Vec<(u64, u64)>,
+    /// Pauses: when, the gap in picking frames up, and the gap in Windows
+    /// drawing them (m5-test83: which side paused).
+    pauses: Vec<(u64, u64, u64)>,
     big: Vec<(u64, usize, u32, bool)>,
     error: Option<String>,
     /// This PC's Wi-Fi link during the session (M4 step 5).
@@ -505,14 +515,15 @@ struct HostRun {
 impl HostRun {
     /// A pause in capture after frames were coming steadily (a game
     /// freezing, capture stalling), not a still screen.
-    fn note_capture(&mut self, now: u64) {
+    fn note_capture(&mut self, now: u64, drawn: u64) {
         if self.last_capture > 0 {
             let gap = now.saturating_sub(self.last_capture);
+            let drawn_gap = drawn.saturating_sub(self.last_drawn);
             let moving = self.last_gap < 30_000;
             if moving && gap > 40_000 && now > self.t0 + 2_000_000 {
                 let at = now.saturating_sub(self.t0);
                 if self.pauses.len() < 5 || gap > self.pauses.last().map_or(0, |p| p.1) {
-                    self.pauses.push((at, gap));
+                    self.pauses.push((at, gap, drawn_gap));
                     self.pauses.sort_by_key(|p| std::cmp::Reverse(p.1));
                     self.pauses.truncate(5);
                 }
@@ -520,6 +531,7 @@ impl HostRun {
             self.last_gap = gap;
         }
         self.last_capture = now;
+        self.last_drawn = drawn;
     }
 
     /// "worst moments (M5): â€¦", for the results.
@@ -533,8 +545,18 @@ impl HostRun {
             let p: Vec<String> = self
                 .pauses
                 .iter()
-                .map(|(at, gap)| format!("{} {:.0} ms", when(*at), *gap as f64 / 1e3))
+                .map(|(at, gap, drawn)| {
+                    format!(
+                        "{} {:.0} ms (Windows drew none for {:.0})",
+                        when(*at),
+                        *gap as f64 / 1e3,
+                        *drawn as f64 / 1e3
+                    )
+                })
                 .collect();
+            // Windows drew none for about as long: it (or the game, or the
+            // virtual display) paused. Much less: frames were drawn but
+            // Glass picked them up late.
             parts.push(format!("capture paused while moving: {}", p.join(", ")));
         }
         if !self.big.is_empty() {
@@ -606,6 +628,7 @@ impl HostRun {
             last_out_us: 0,
             t0: clock::now_us(),
             last_capture: 0,
+            last_drawn: 0,
             last_gap: u64::MAX,
             pauses: Vec::with_capacity(8),
             big: Vec::with_capacity(8),
@@ -973,7 +996,7 @@ pub fn host_with(args: &[String], ui: HostUi) -> Res<()> {
         host_caps: glass_core::protocol::HOST_CAP_444
             | glass_core::protocol::HOST_CAP_SCORECARD
             | glass_core::protocol::HOST_CAP_RFI
-            | if vdisplay::installed() {
+            | if vdisplay::installed() && a.virtual_display {
                 glass_core::protocol::HOST_CAP_VIEW_MODES
             } else {
                 0
@@ -1227,7 +1250,7 @@ pub(crate) fn media_session<V: ViewerLink>(
     }
     // View modes (the viewer's Ctrl+Alt+Shift+R or menu): each one is the
     // virtual display at another size, rebuilt when the viewer switches.
-    let modes = vdisplay::installed() && !scorecard;
+    let modes = vdisplay::installed() && !scorecard && a.virtual_display;
     let mut mode = session.viewer().mode;
     let mut chroma_pref: Option<bool> = None;
     let (base_w, base_h, base_fps) = (w, h, fps);
@@ -2160,7 +2183,7 @@ fn run_session<V: ViewerLink>(
             wrong_size_since = 0;
             got = true;
             run.intervals.tick(arrival);
-            run.note_capture(arrival);
+            run.note_capture(arrival, frame.ts_us);
             let tex = match scaler.as_mut() {
                 Some(s) => s.scale(&frame.texture)?.clone(),
                 None => frame.texture.clone(),

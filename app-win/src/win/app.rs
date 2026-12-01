@@ -90,6 +90,8 @@ struct Settings {
     anywhere: bool,
     /// Auto resolution when viewing (§5e; off: always the full size).
     auto_res: bool,
+    /// When viewed, use the virtual display (off: this PC's own screen).
+    virtual_display: bool,
     /// With the viewer's sound off, the host plays it on its own speakers
     /// (off: silent on both machines; v21).
     sound_on_host: bool,
@@ -113,6 +115,7 @@ impl Settings {
             anywhere: false,
             auto_res: false,
             sound_on_host: false,
+            virtual_display: true,
         };
         for line in std::fs::read_to_string(Self::path())
             .unwrap_or_default()
@@ -129,6 +132,7 @@ impl Settings {
                 Some(("anywhere", v)) => s.anywhere = v == "1",
                 Some(("autores", v)) => s.auto_res = v == "1",
                 Some(("soundoff", v)) => s.sound_on_host = v == "host",
+                Some(("vdisplay", v)) => s.virtual_display = v != "0",
                 _ => {}
             }
         }
@@ -145,14 +149,15 @@ impl Settings {
         let _ = std::fs::write(
             Self::path(),
             format!(
-                "theme={theme}\nview={}\ncolour={colour}\nclipboard={}\nhookkeys={}\nvrr={}\nanywhere={}\nautores={}\nsoundoff={}\n",
+                "theme={theme}\nview={}\ncolour={colour}\nclipboard={}\nhookkeys={}\nvrr={}\nanywhere={}\nautores={}\nsoundoff={}\nvdisplay={}\n",
                 self.view,
                 self.clipboard as u8,
                 self.hook_shortcuts as u8,
                 self.variable_refresh as u8,
                 self.anywhere as u8,
                 self.auto_res as u8,
-                if self.sound_on_host { "host" } else { "silent" }
+                if self.sound_on_host { "host" } else { "silent" },
+                self.virtual_display as u8
             ),
         );
     }
@@ -816,6 +821,9 @@ impl GlassApp {
         }
         if self.settings.anywhere {
             args.push("--anywhere".into());
+        }
+        if !self.settings.virtual_display {
+            args.push("--no-virtual-display".into());
         }
         super::firewall::check_in_background();
         let ui = super::HostUi {
@@ -2221,6 +2229,20 @@ impl GlassApp {
                     );
                     ui.label(
                         RichText::new("While viewing, Windows keeps a few shortcuts for itself: the Windows key, Alt+Tab, Ctrl+Esc. From the Keys menu: send them from the Keys menu in the viewer's bar. Sent directly: they go straight to the other computer while Glass is in front, using a keyboard hook, which Windows Defender may mistake for a keylogger. Changes apply from the next session.")
+                            .size(12.5)
+                            .color(p.weak),
+                    );
+                    ui.add_space(10.0);
+
+                    section(ui, "When this PC is viewed", p);
+                    segmented(
+                        ui,
+                        &mut s.virtual_display,
+                        &[(true, "Virtual display"), (false, "This PC's own screen")],
+                        p,
+                    );
+                    ui.label(
+                        RichText::new("Virtual display: the viewer gets a screen made to its size, with the views in its bar, and this PC's monitor is off meanwhile (if the virtual display is installed). This PC's own screen: the viewer sees this monitor as it is, at its own refresh, and can't switch views. Applies the next time connections are allowed.")
                             .size(12.5)
                             .color(p.weak),
                     );

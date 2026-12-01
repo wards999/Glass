@@ -104,7 +104,16 @@ public final class HEVCDecoder {
         }
         guard st == noErr, let fmt else { throw GlassError.decoder("CMVideoFormatDescriptionCreateFromHEVCParameterSets", st) }
 
-        if let s = session, VTDecompressionSessionCanAcceptFormatDescription(s, formatDescription: fmt) {
+        // A new picture size always gets a new session: macOS can say an
+        // existing one accepts it and go on making pictures of the old size
+        // (2026-12-01: the Mac's view changes to QUIETPC22 never showed,
+        // while QUIETPC22 sent the new size).
+        let sameSize = format.map { old -> Bool in
+            let a = CMVideoFormatDescriptionGetDimensions(old)
+            let b = CMVideoFormatDescriptionGetDimensions(fmt)
+            return a.width == b.width && a.height == b.height
+        } ?? false
+        if let s = session, sameSize, VTDecompressionSessionCanAcceptFormatDescription(s, formatDescription: fmt) {
             format = fmt
             paramSets = sets
             return

@@ -361,8 +361,8 @@ pub fn viewer_size(w: u16, h: u16, scale_pct: u16, hz: u16) -> Option<(u32, u32,
 /// screen is this PC's own size and shape (`own`), for games: they keep
 /// their 16:9 and the viewer letterboxes it, and at the viewer's refresh
 /// each game frame is one refresh there (SPEC §0 B).
-/// The virtual display at twice the viewer's refresh (Settings, the host's
-/// `--vd-double-refresh`; off by default): the viewer always has a fresh
+/// The virtual display at twice the viewer's refresh (Settings; the default
+/// since m5-test87, `--vd-viewer-refresh` turns it off): the viewer always has a fresh
 /// frame for each of its refreshes, as from a PC's own fast screen, rather
 /// than a repeated one now and then as the two clocks drift (2026-12-02:
 /// a pool game from the Mac was smoother on QUIETPC22's own 165 Hz screen

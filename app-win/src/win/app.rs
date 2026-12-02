@@ -118,7 +118,7 @@ impl Settings {
             auto_res: false,
             sound_on_host: false,
             virtual_display: true,
-            vd_double: false,
+            vd_double: true,
         };
         for line in std::fs::read_to_string(Self::path())
             .unwrap_or_default()
@@ -136,7 +136,10 @@ impl Settings {
                 Some(("autores", v)) => s.auto_res = v == "1",
                 Some(("soundoff", v)) => s.sound_on_host = v == "host",
                 Some(("vdisplay", v)) => s.virtual_display = v != "0",
-                Some(("vdhz", v)) => s.vd_double = v == "2",
+                // m5-test84..86 wrote "vdhz=1" for anyone who left the trial
+                // off; the new key holds a choice made since it's the default.
+                Some(("vdhz", "2")) => s.vd_double = true,
+                Some(("vdrefresh", v)) => s.vd_double = v != "viewer",
                 _ => {}
             }
         }
@@ -153,7 +156,7 @@ impl Settings {
         let _ = std::fs::write(
             Self::path(),
             format!(
-                "theme={theme}\nview={}\ncolour={colour}\nclipboard={}\nhookkeys={}\nvrr={}\nanywhere={}\nautores={}\nsoundoff={}\nvdisplay={}\nvdhz={}\n",
+                "theme={theme}\nview={}\ncolour={colour}\nclipboard={}\nhookkeys={}\nvrr={}\nanywhere={}\nautores={}\nsoundoff={}\nvdisplay={}\nvdrefresh={}\n",
                 self.view,
                 self.clipboard as u8,
                 self.hook_shortcuts as u8,
@@ -162,7 +165,7 @@ impl Settings {
                 self.auto_res as u8,
                 if self.sound_on_host { "host" } else { "silent" },
                 self.virtual_display as u8,
-                if self.vd_double { 2 } else { 1 }
+                if self.vd_double { "double" } else { "viewer" }
             ),
         );
     }
@@ -836,8 +839,8 @@ impl GlassApp {
         if !self.settings.virtual_display {
             args.push("--no-virtual-display".into());
         }
-        if self.settings.vd_double {
-            args.push("--vd-double-refresh".into());
+        if !self.settings.vd_double {
+            args.push("--vd-viewer-refresh".into());
         }
         super::firewall::check_in_background();
         let ui = super::HostUi {
@@ -2299,7 +2302,7 @@ impl GlassApp {
                         p,
                     );
                     ui.label(
-                        RichText::new("Twice the viewer's: 120 Hz for a 60 Hz viewer, so it always has a fresh picture for each of its refreshes (smoother motion in games), at the cost of more work for this PC. The virtual display offers the new rate after its driver next starts (once: a PC restart); until then it stays at the viewer's. A trial: compare both. Applies the next time connections are allowed.")
+                        RichText::new("Twice the viewer's: 120 Hz for a 60 Hz viewer, so it always has a fresh picture for each of its refreshes (smoother motion in games), at the cost of more work for this PC. The virtual display offers the new rate after its driver next starts (once: a PC restart, or Device Manager > Display adapters > the virtual display > Disable, then Enable); until then it stays at the viewer's. Applies the next time connections are allowed.")
                             .size(12.5)
                             .color(p.weak),
                     );

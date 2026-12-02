@@ -113,8 +113,9 @@ pub(crate) struct Args {
     /// off: the viewer gets this PC's own screen; 2026-12-01, to compare a
     /// game's smoothness with and without it).
     pub(crate) virtual_display: bool,
-    /// The virtual display at twice the viewer's refresh
-    /// (`--vd-double-refresh`; `vscreen::DOUBLE_REFRESH`).
+    /// The virtual display at twice the viewer's refresh (the default since
+    /// m5-test87: smoother from the Mac, user-checked; `--vd-viewer-refresh`
+    /// turns it off; `vscreen::DOUBLE_REFRESH`).
     pub(crate) vd_double: bool,
     /// The service's pipes to its helpers (ADR 0017): their name prefix.
     pub(crate) pipes: String,
@@ -137,7 +138,7 @@ pub(crate) fn parse(args: &[String]) -> Res<Args> {
         clipboard: true,
         anywhere: false,
         virtual_display: true,
-        vd_double: false,
+        vd_double: true,
         pipes: "Glass".to_string(),
         out: String::new(),
     };
@@ -159,6 +160,7 @@ pub(crate) fn parse(args: &[String]) -> Res<Args> {
             "--anywhere" => a.anywhere = true,
             "--no-virtual-display" => a.virtual_display = false,
             "--vd-double-refresh" => a.vd_double = true,
+            "--vd-viewer-refresh" => a.vd_double = false,
             "--pipes" => a.pipes = val()?.to_string(),
             "--chroma" => {
                 a.chroma444 = match val()?.as_str() {

@@ -1,10 +1,10 @@
-"""Draws the Glass icon (design/icon/glass-icon.svg, chosen 2026-11-21) and
+"""Draws the Glass icon (design/icon/glass-icon.svg, chosen 2026-12-02) and
 writes app-win/packaging/glass.ico and app-mac/packaging/Glass.icns.
 
 No image libraries needed: numpy rasterises the few shapes the design uses
 (rounded rectangles and quadrilaterals) with supersampling, and the PNG, ICO
-and ICNS containers are written by hand. Small sizes (≤ 32 px) use the
-simplified version: a white monitor on the blue pane.
+and ICNS containers are written by hand. Small sizes (≤ 32 px) draw the
+outline thicker.
 
 Run from the repo root:  python scripts/make-icons.py
 """
@@ -24,28 +24,27 @@ def hexrgb(h):
 
 PANE = (112, 112, 800, 800, 180)
 
+# The design (2026-12-02, the user's pick): a white monitor outline on a
+# plain green pane. No reflections, rings or extra shades. Small sizes draw
+# the outline thicker so it stays crisp at 16-32 px.
+GREEN = '#3B6D11'
+WHITE = '#FFFFFF'
+
 FULL = [
     # (kind, geometry, colour, opacity, clipped to the pane)
-    ('rrect', PANE, '#173A66', 1.0, False),
-    ('rrect', (232, 262, 560, 380, 40), '#0E1726', 1.0, True),
-    ('rrect', (262, 292, 500, 320, 16), '#3E7FC8', 1.0, True),
-    ('rrect', (290, 320, 200, 130, 10), '#A9D2F7', 1.0, True),
-    ('rrect', (510, 320, 224, 60, 10), '#DDEEFF', 1.0, True),
-    ('rrect', (510, 396, 224, 188, 10), '#6FA6E0', 1.0, True),
-    ('rrect', (472, 642, 80, 62, 0), '#0E1726', 1.0, True),
-    ('rrect', (392, 700, 240, 32, 16), '#0E1726', 1.0, True),
-    ('quad', [(300, 112), (470, 112), (112, 470), (112, 300)], '#FFFFFF', 0.22, True),
-    ('quad', [(560, 112), (612, 112), (112, 612), (112, 560)], '#FFFFFF', 0.16, True),
-    ('quad', [(912, 560), (912, 700), (700, 912), (560, 912)], '#FFFFFF', 0.10, True),
-    ('ring', ((126, 126, 772, 772, 168), (142, 142, 740, 740, 152)), '#DDEEFF', 0.75, False),
+    ('rrect', PANE, GREEN, 1.0, False),
+    ('rrect', (252, 292, 520, 340, 36), WHITE, 1.0, True),
+    ('rrect', (300, 340, 424, 244, 12), GREEN, 1.0, True),
+    ('rrect', (470, 632, 84, 64, 0), WHITE, 1.0, True),
+    ('rrect', (372, 692, 280, 40, 20), WHITE, 1.0, True),
 ]
 
 SMALL = [
-    ('rrect', PANE, '#173A66', 1.0, False),
-    ('rrect', (212, 242, 600, 420, 44), '#FFFFFF', 1.0, True),
-    ('rrect', (272, 302, 480, 300, 12), '#3E7FC8', 1.0, True),
-    ('rrect', (472, 662, 80, 50, 0), '#FFFFFF', 1.0, True),
-    ('rrect', (372, 702, 280, 60, 30), '#FFFFFF', 1.0, True),
+    ('rrect', PANE, GREEN, 1.0, False),
+    ('rrect', (232, 272, 560, 370, 40), WHITE, 1.0, True),
+    ('rrect', (296, 336, 432, 242, 10), GREEN, 1.0, True),
+    ('rrect', (466, 642, 92, 60, 0), WHITE, 1.0, True),
+    ('rrect', (352, 700, 320, 64, 32), WHITE, 1.0, True),
 ]
 
 

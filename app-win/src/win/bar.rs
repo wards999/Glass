@@ -187,9 +187,10 @@ impl State {
             x += item.w;
             last_group = item.group;
         }
-        self.status_x = x + 14.0 * k;
-        // Room for the status line or the longest hint, so the bar doesn't
-        // change size on hover.
+        // A second line under the buttons: what the hovered one does, else
+        // the status. As wide as the buttons, or the longest of those (to a
+        // limit), so the bar doesn't change size on hover.
+        self.status_x = 12.0 * k;
         let hints = self
             .items
             .iter()
@@ -197,13 +198,13 @@ impl State {
             .filter_map(|i| i.hint.as_deref())
             .map(|h| self.text_width(h, &self.status_font))
             .fold(0.0f32, f32::max);
-        let status_w = self
+        let line_w = self
             .text_width(&self.status, &self.status_font)
             .max(hints)
-            .min(440.0 * k);
+            .min(900.0 * k);
         (
-            (self.status_x + status_w + 14.0 * k).ceil() as i32,
-            (44.0 * k).round() as i32,
+            (x + 10.0 * k).max(self.status_x + line_w + 12.0 * k).ceil() as i32,
+            (70.0 * k).round() as i32,
         )
     }
 
@@ -337,9 +338,9 @@ impl State {
             let t = wide_no_nul(hint.unwrap_or(&self.status));
             let r = D2D_RECT_F {
                 left: self.status_x,
-                top,
+                top: top + h + 4.0 * k,
                 right: rc.right as f32 - 10.0 * k,
-                bottom: top + h,
+                bottom: top + h + 26.0 * k,
             };
             rt.DrawText(
                 &t,
@@ -354,6 +355,26 @@ impl State {
             self.rt = None; // device lost: make a new one next time
         }
     }
+}
+
+/// What a bar button does (shown under the buttons while hovered).
+fn describe(id: usize) -> Option<&'static str> {
+    Some(match id {
+        i if i == ID_VIEW + 1 => "Fit: the other computer's screen is made the size of this one, so nothing is scaled and text is sharpest.",
+        i if i == ID_VIEW + 2 => "More space: a bigger desktop on the other computer, shrunk to fit here. More room, smaller text.",
+        i if i == ID_VIEW + 3 => "Larger: a smaller desktop on the other computer, enlarged to fit here. Bigger text, less room.",
+        ID_VIEW => "The other computer's own screen, as it is, scaled to fit here; black bars if the shapes differ.",
+        ID_420 => "Fast: the lowest delay. Fine coloured detail (coloured text) is a little soft.",
+        ID_444 => "Full colour: exact colour detail, for sharp coloured text; adds a little delay and needs more bandwidth.",
+        ID_FULLSCREEN => "Full screen or a window (Ctrl+Alt+Shift+F).",
+        ID_KEYS => "Send shortcuts this PC keeps for itself (Win, Alt+Tab, Ctrl+Alt+Del) to the other computer.",
+        ID_RATE => "How many pictures a second the other computer sends.",
+        ID_SOUND => "The other computer's sound here: on or off, and how loud.",
+        ID_STATS => "Show or hide the numbers: delay, frame rate, bandwidth (Ctrl+Alt+Shift+S).",
+        ID_PIN => "Keep this bar open.",
+        ID_DISCONNECT => "End the session (Ctrl+Alt+Shift+Q).",
+        _ => return None,
+    })
 }
 
 pub struct Bar {
@@ -540,7 +561,7 @@ impl Bar {
                 x: 0.0,
                 w: 0.0,
             };
-            let items = vec![
+            let mut items = vec![
                 item(ID_VIEW + 1, "Fit", 1, false),
                 item(ID_VIEW + 2, "More space", 1, false),
                 item(ID_VIEW + 3, "Larger", 1, false),
@@ -556,6 +577,10 @@ impl Bar {
                 item(ID_PIN, "Pin", 0, false),
                 item(ID_DISCONNECT, "Disconnect", 0, true),
             ];
+            // What each does, on the bar's second line while hovered.
+            for i in &mut items {
+                i.hint = describe(i.id).map(String::from);
+            }
             let st = Box::new(State {
                 d2d,
                 dw,
@@ -635,7 +660,9 @@ impl Bar {
                     i.shown = m == 0 || views_ok;
                     if m == 0 {
                         i.label = host_screen.into();
-                        i.hint = (!views_ok).then(|| {
+                        i.hint = Some(if views_ok {
+                            describe(id).unwrap_or_default().into()
+                        } else {
                             "This host shares only its own screen for now; more views come in a later update."
                                 .into()
                         });
@@ -669,9 +696,10 @@ impl Bar {
         self.relayout();
     }
 
-    /// Shows the bar at the top of `client` (screen coordinates), centred
-    /// on `centre_x` (the handle) and kept inside the client area.
-    pub fn show(&mut self, client: RECT, centre_x: i32) {
+    /// Shows the bar at the top of `client` (screen coordinates), or from
+    /// `top` (just under the handle), centred on `centre_x` (the handle)
+    /// and kept inside the client area.
+    pub fn show(&mut self, client: RECT, centre_x: i32, top: Option<i32>) {
         unsafe {
             let owner = GetWindow(self.hwnd, GW_OWNER).unwrap_or_default();
             let v = on_screen(owner, client);
@@ -683,7 +711,7 @@ impl Bar {
                 self.hwnd,
                 Some(HWND_TOPMOST),
                 x,
-                v.top,
+                top.unwrap_or(v.top),
                 0,
                 0,
                 SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
@@ -739,6 +767,8 @@ pub struct Handle {
 /// press, moved), plus hover and the client area it must stay inside.
 static DRAG: std::sync::Mutex<Option<(i32, i32, bool)>> = std::sync::Mutex::new(None);
 static HOVER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The bar is open below the handle: its chevron points up.
+static OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static BOUNDS: std::sync::Mutex<(i32, i32)> = std::sync::Mutex::new((0, 0));
 
 const WM_MOUSELEAVE_: u32 = 0x02A3;
@@ -867,7 +897,12 @@ unsafe extern "system" fn handle_proc(
             let (cx, cy) = ((r.right / 2) as f64, (r.bottom / 2) as f64);
             let pt =
                 |dx: f64, dy: f64| ((cx + dx * k).round() as i32, (cy + dy * k).round() as i32);
-            let (a, b, c) = (pt(-6.0, -2.5), pt(0.0, 3.5), pt(6.0, -2.5));
+            let s = if OPEN.load(Ordering::Relaxed) {
+                -1.0
+            } else {
+                1.0
+            };
+            let (a, b, c) = (pt(-6.0, -2.5 * s), pt(0.0, 3.5 * s), pt(6.0, -2.5 * s));
             let _ = MoveToEx(dc, a.0, a.1, None);
             let _ = LineTo(dc, b.0, b.1);
             let _ = LineTo(dc, c.0, c.1);
@@ -956,15 +991,6 @@ impl Handle {
         self.visible = true;
     }
 
-    pub fn hide(&mut self) {
-        if self.visible {
-            unsafe {
-                let _ = ShowWindow(self.hwnd, SW_HIDE);
-            }
-            self.visible = false;
-        }
-    }
-
     /// After a drag: work out `frac` from where it was left.
     pub fn moved(&mut self, client: RECT) {
         let r = self.rect();
@@ -980,6 +1006,15 @@ impl Handle {
             let _ = GetWindowRect(self.hwnd, &mut r);
         }
         r
+    }
+
+    /// The bar is open below it (chevron up) or closed (down).
+    pub fn set_open(&self, open: bool) {
+        if OPEN.swap(open, std::sync::atomic::Ordering::Relaxed) != open {
+            unsafe {
+                let _ = InvalidateRect(Some(self.hwnd), None, true);
+            }
+        }
     }
 
     /// The centre of the handle on screen.

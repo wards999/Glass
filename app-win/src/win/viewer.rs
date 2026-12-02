@@ -1936,11 +1936,16 @@ impl Ui {
             .handle
             .as_ref()
             .map_or((r.left + r.right) / 2, |h| h.centre_x());
+        // Below the handle, which stays (its chevron turns up to close).
+        let top = self.handle.as_ref().filter(|h| h.visible).map(|h| {
+            let k = unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(self.hwnd).max(96) } as i32;
+            h.rect().bottom + 4 * k / 96
+        });
         if let Some(bar) = &mut self.bar {
-            bar.show(r, centre);
+            bar.show(r, centre, top);
         }
-        if let Some(h) = &mut self.handle {
-            h.hide();
+        if let Some(h) = &self.handle {
+            h.set_open(true);
         }
         self.bar_seen_us = clock::now_us();
     }
@@ -2009,6 +2014,9 @@ impl Ui {
         if let Some(b) = &mut self.bar {
             b.hide();
         }
+        if let Some(h) = &self.handle {
+            h.set_open(false);
+        }
     }
 
     /// Hides the bar once the pointer has left it for a moment (unless pinned).
@@ -2033,10 +2041,15 @@ impl Ui {
         unsafe {
             let _ = GetCursorPos(&mut pt);
         }
-        let near = pt.x >= r.left - 12
-            && pt.x < r.right + 12
-            && pt.y >= r.top - 12
-            && pt.y < r.bottom + 12;
+        let over = |r: RECT| {
+            pt.x >= r.left - 12 && pt.x < r.right + 12 && pt.y >= r.top - 12 && pt.y < r.bottom + 12
+        };
+        // The handle above it counts as the bar.
+        let near = over(r)
+            || self
+                .handle
+                .as_ref()
+                .is_some_and(|h| h.visible && over(h.rect()));
         if near || pinned {
             self.bar_seen_us = now;
         } else if now.saturating_sub(self.bar_seen_us) > 700_000 {

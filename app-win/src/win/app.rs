@@ -1168,6 +1168,13 @@ fn segmented<T: PartialEq + Copy>(
         .inner_margin(Margin::same(3))
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
+            // The same border width and no growth in every state, so the
+            // padding egui works out doesn't change on hover or press.
+            let wv = &mut ui.visuals_mut().widgets;
+            for s in [&mut wv.inactive, &mut wv.hovered, &mut wv.active] {
+                s.bg_stroke.width = 1.0;
+                s.expansion = 0.0;
+            }
             ui.horizontal(|ui| {
                 for (v, label) in opts {
                     let sel = *value == *v;
@@ -1177,11 +1184,14 @@ fn segmented<T: PartialEq + Copy>(
                         p.weak
                     }))
                     .fill(if sel { p.card } else { Color32::TRANSPARENT })
-                    .stroke(if sel {
-                        Stroke::new(1.0, p.border)
-                    } else {
-                        Stroke::NONE
-                    })
+                    // Always a 1-pixel border (clear when not chosen): egui
+                    // trims the padding by the hover border's width, and a
+                    // border of another width made hovering shift the text
+                    // below by a pixel.
+                    .stroke(Stroke::new(
+                        1.0,
+                        if sel { p.border } else { Color32::TRANSPARENT },
+                    ))
                     .corner_radius(CornerRadius::same(8))
                     .min_size(vec2(w, 28.0));
                     if ui.add(b).clicked() && !sel {

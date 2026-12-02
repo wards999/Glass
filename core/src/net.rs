@@ -1455,8 +1455,9 @@ impl HostSession {
         send_control(&self.out, Control::HostNotice { code })
     }
 
-    pub fn send_cursor_visible(&mut self, visible: bool) -> io::Result<()> {
-        send_control(&self.out, Control::CursorVisible { visible })
+    /// `captured`: hidden and held by an app (a game); see `Control::CursorVisible`.
+    pub fn send_cursor_visible(&mut self, visible: bool, captured: bool) -> io::Result<()> {
+        send_control(&self.out, Control::CursorVisible { visible, captured })
     }
 
     /// Sends text now, or offers a picture (`CLIP_PNG`); a newer copy
@@ -1800,6 +1801,9 @@ pub struct CursorInfo {
     pub height: u16,
     pub hot_x: u16,
     pub hot_y: u16,
+    /// Hidden and held by an app on the host (a game turning its view by
+    /// mouse movement): the viewer can switch to relative movement.
+    pub captured: bool,
 }
 
 #[derive(Default)]
@@ -2520,6 +2524,16 @@ impl Client {
         self.input(|s, now| s.scroll(now, dy, dx));
     }
 
+    /// Relative movement (games) on or off; see `input` module docs.
+    pub fn input_relative(&self, on: bool) {
+        self.input(|s, _| s.set_relative(on));
+    }
+
+    /// Movement in relative mode (mouse counts).
+    pub fn input_move_by(&self, dx: i32, dy: i32) {
+        self.input(|s, _| s.move_by(dx, dy));
+    }
+
     /// Lets go of everything held (focus lost).
     pub fn input_release_all(&self) {
         self.input(|s, now| s.release_all(now));
@@ -3013,9 +3027,10 @@ fn spawn_control(
                         // The next IDR starts the new stream.
                         sh.want_keyframe.store(true, Ordering::Relaxed);
                     }
-                    Message::Control(Control::CursorVisible { visible }) => {
+                    Message::Control(Control::CursorVisible { visible, captured }) => {
                         let mut c = lock(&sh.cursor);
                         c.info.visible = visible;
+                        c.info.captured = captured;
                         c.info.generation = c.info.generation.wrapping_add(1);
                     }
                     Message::Cursor(shape) => {
@@ -3029,6 +3044,7 @@ fn spawn_control(
                             height: shape.height,
                             hot_x: shape.hot_x,
                             hot_y: shape.hot_y,
+                            captured: c.info.captured,
                         };
                     }
                     Message::Control(Control::Bye) => {

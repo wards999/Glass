@@ -55,12 +55,17 @@ public final class MacInputInjector: GlassInputHandler {
         case GLASS_INPUT_MOVE:
             pos = point(a.x, a.y)
             lock.withLock { _counts.moves += 1 }
-            let (type, button): (CGEventType, CGMouseButton) =
-                buttons & 1 != 0 ? (.leftMouseDragged, .left)
-                : buttons & 2 != 0 ? (.rightMouseDragged, .right)
-                : buttons != 0 ? (.otherMouseDragged, .center)
-                : (.mouseMoved, .left)
-            post(CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: pos, mouseButton: button))
+            post(moveEvent())
+        case GLASS_INPUT_MOVE_BY:
+            // Game mouse (v22): from where the pointer is, kept on the display.
+            let b = lock.withLock { _bounds }
+            pos = CGPoint(x: min(max(pos.x + Double(a.dx), b.minX), b.maxX - 1),
+                          y: min(max(pos.y + Double(a.dy), b.minY), b.maxY - 1))
+            lock.withLock { _counts.moves += 1 }
+            let e = moveEvent()
+            e?.setIntegerValueField(.mouseEventDeltaX, value: Int64(a.dx))
+            e?.setIntegerValueField(.mouseEventDeltaY, value: Int64(a.dy))
+            post(e)
         case GLASS_INPUT_BUTTON:
             button(a.button, down: a.down)
         case GLASS_INPUT_KEY:
@@ -70,6 +75,15 @@ public final class MacInputInjector: GlassInputHandler {
         default:
             break
         }
+    }
+
+    private func moveEvent() -> CGEvent? {
+        let (type, button): (CGEventType, CGMouseButton) =
+            buttons & 1 != 0 ? (.leftMouseDragged, .left)
+            : buttons & 2 != 0 ? (.rightMouseDragged, .right)
+            : buttons != 0 ? (.otherMouseDragged, .center)
+            : (.mouseMoved, .left)
+        return CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: pos, mouseButton: button)
     }
 
     private func button(_ b: UInt8, down: Bool) {

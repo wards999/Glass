@@ -164,6 +164,11 @@
 #define GLASS_INPUT_SCROLL 4
 
 /**
+ * Relative move by `dx`/`dy` (mouse counts).
+ */
+#define GLASS_INPUT_MOVE_BY 5
+
+/**
  * Interleaved stereo samples in one 10 ms sound frame (48 kHz): the C
  * header's `GLASS_AUDIO_FRAME_LEN` (a literal, for cbindgen).
  */
@@ -360,7 +365,7 @@
  * datagrams. v3 = M3: input, cursor, `HostNotice`. 21: `Sound` (the
  * viewer's sound on/off).
  */
-#define GLASS_PROTOCOL_VERSION 21
+#define GLASS_PROTOCOL_VERSION 22
 
 /**
  * `Sound` modes (v21): the host's sound goes to the viewer (the default;
@@ -1309,6 +1314,11 @@ typedef struct {
   uint16_t height;
   uint16_t hot_x;
   uint16_t hot_y;
+  /**
+   * Hidden and held by an app on the host (a game turning its view by
+   * mouse movement): the viewer can switch to relative movement.
+   */
+  bool captured;
 } GLASS_CursorInfo;
 
 /**
@@ -1363,6 +1373,7 @@ typedef struct {
   uint16_t y;
   /**
    * Scroll: wheel units (120 = one notch); `dy > 0` up, `dx > 0` right.
+   * MoveBy: the movement (`dy > 0` down).
    */
   int16_t dy;
   int16_t dx;
@@ -2081,6 +2092,24 @@ void glass_client_input_move(const GLASS_Client *c, uint16_t x, uint16_t y);
  * `c` must come from `glass_client_connect`.
  */
 void glass_client_input_scroll(const GLASS_Client *c, int16_t dy, int16_t dx);
+
+/**
+ * Relative movement on or off (a game has the host's pointer: see
+ * `GlassCursorInfo::captured`). While on, moves are `glass_client_input_move_by`
+ * and buttons press wherever the host's pointer is.
+ *
+ * # Safety
+ * `c` must come from `glass_client_connect`.
+ */
+void glass_client_input_relative(const GLASS_Client *c, bool on);
+
+/**
+ * Movement in relative mode (mouse counts / points).
+ *
+ * # Safety
+ * `c` must come from `glass_client_connect`.
+ */
+void glass_client_input_move_by(const GLASS_Client *c, int32_t dx, int32_t dy);
 
 /**
  * # Safety

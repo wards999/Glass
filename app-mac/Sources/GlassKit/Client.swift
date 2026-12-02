@@ -322,6 +322,17 @@ public final class GlassClient {
         with(()) { glass_client_input_scroll($0, dy, dx) }
     }
 
+    /// Game mouse: relative movement on or off (v22). While on, use
+    /// `moveBy`; buttons press wherever the host's pointer is.
+    public func setRelative(_ on: Bool) {
+        with(()) { glass_client_input_relative($0, on) }
+    }
+
+    /// Movement in relative mode (`dy > 0` down).
+    public func moveBy(dx: Int32, dy: Int32) {
+        with(()) { glass_client_input_move_by($0, dx, dy) }
+    }
+
     public func releaseAll() {
         with(()) { glass_client_input_release_all($0) }
     }

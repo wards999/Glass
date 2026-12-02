@@ -182,8 +182,8 @@ impl ViewerLink for PipeViewer {
     fn send_cursor(&mut self, s: &CursorShape) -> std::io::Result<()> {
         self.send(ToBroker::Cursor(*s))
     }
-    fn send_cursor_visible(&mut self, visible: bool) -> std::io::Result<()> {
-        self.send(ToBroker::CursorVisible(visible))
+    fn send_cursor_visible(&mut self, visible: bool, captured: bool) -> std::io::Result<()> {
+        self.send(ToBroker::CursorVisible(visible, captured))
     }
     fn send_notice(&mut self, code: u8) -> std::io::Result<()> {
         self.send(ToBroker::Notice(code))

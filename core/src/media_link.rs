@@ -76,7 +76,8 @@ pub enum ToBroker<'a> {
     },
     StreamChange(StreamInfo),
     Cursor(CursorShape<'a>),
-    CursorVisible(bool),
+    /// (visible, captured by an app)
+    CursorVisible(bool, bool),
     Notice(u8),
     /// The helper's part of a session's results.
     Report(&'a str),
@@ -212,6 +213,11 @@ impl ToHelper {
                         out.extend_from_slice(&dy.to_le_bytes());
                         out.extend_from_slice(&dx.to_le_bytes());
                     }
+                    InputAction::MoveBy { dx, dy } => {
+                        out.push(4);
+                        out.extend_from_slice(&dx.to_le_bytes());
+                        out.extend_from_slice(&dy.to_le_bytes());
+                    }
                 }
             }
             ToHelper::InputSeq(s) => {
@@ -285,6 +291,10 @@ impl ToHelper {
                     dy: b.i16()?,
                     dx: b.i16()?,
                 },
+                4 => InputAction::MoveBy {
+                    dx: b.i16()?,
+                    dy: b.i16()?,
+                },
                 _ => return None,
             }),
             INPUT_SEQ => ToHelper::InputSeq(b.u32()?),
@@ -346,9 +356,9 @@ impl<'a> ToBroker<'a> {
                 }
                 out.extend_from_slice(c.rgba);
             }
-            ToBroker::CursorVisible(v) => {
+            ToBroker::CursorVisible(v, c) => {
                 begin(out, CURSOR_VISIBLE);
-                out.push(*v as u8);
+                out.push(*v as u8 | (*c as u8) << 1);
             }
             ToBroker::Notice(n) => {
                 begin(out, NOTICE);
@@ -414,7 +424,10 @@ impl<'a> ToBroker<'a> {
                 hot_y: b.u16()?,
                 rgba: b.rest(),
             }),
-            CURSOR_VISIBLE => ToBroker::CursorVisible(b.u8()? != 0),
+            CURSOR_VISIBLE => {
+                let v = b.u8()?;
+                ToBroker::CursorVisible(v & 1 != 0, v & 2 != 0)
+            }
             NOTICE => ToBroker::Notice(b.u8()?),
             REPORT => ToBroker::Report(std::str::from_utf8(b.rest()).ok()?),
             CLIP_FRAME => ToBroker::ClipFrame(b.rest()),
@@ -518,6 +531,7 @@ mod tests {
                 down: false,
             }),
             ToHelper::Input(InputAction::Scroll { dy: -120, dx: 7 }),
+            ToHelper::Input(InputAction::MoveBy { dx: -300, dy: 12 }),
             ToHelper::InputSeq(u32::MAX),
             ToHelper::Bitrate(17_000_000),
             ToHelper::Stop,
@@ -562,7 +576,7 @@ mod tests {
                 hot_y: 2,
                 rgba: &rgba,
             }),
-            ToBroker::CursorVisible(false),
+            ToBroker::CursorVisible(false, true),
             ToBroker::Notice(2),
             ToBroker::Report("  encode p50 7 ms\n"),
             ToBroker::ClipFrame(&[0, 5, 19, 0, 0, 0, 9]),

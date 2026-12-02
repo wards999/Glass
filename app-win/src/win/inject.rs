@@ -124,6 +124,11 @@ pub fn build(a: &InputAction, m: &Mapper, out: &mut [INPUT; 2]) -> usize {
             );
             1
         }
+        // Relative: as a mouse would (games read the raw movement).
+        InputAction::MoveBy { dx, dy } => {
+            out[0] = mouse(dx as i32, dy as i32, 0, MOUSEEVENTF_MOVE);
+            1
+        }
         InputAction::Button { button, down } => {
             let (flags, data) = match (button, down) {
                 (BUTTON_LEFT, true) => (MOUSEEVENTF_LEFTDOWN, 0),
@@ -206,6 +211,11 @@ impl Injector {
         if sent as usize != n {
             self.failed += 1;
             return false;
+        }
+        if matches!(a, InputAction::MoveBy { .. }) {
+            if let Some(p) = super::cursor::position() {
+                self.pointer = p;
+            }
         }
         true
     }

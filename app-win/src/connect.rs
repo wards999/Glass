@@ -68,6 +68,7 @@ pub fn connect(args: &[String]) -> Res<()> {
         pace: false,
         scorecard: false,
         sound_on_host: false,
+        game_mouse: false,
     };
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -77,6 +78,7 @@ pub fn connect(args: &[String]) -> Res<()> {
             "--seconds" => seconds = Some(val()?.parse::<f64>()?),
             "--log" => log = Some(val()?.clone()),
             "--windowed" => opts.windowed = true,
+            "--game-mouse" => opts.game_mouse = true,
             "--scorecard" => opts.scorecard = true,
             "--try" => trials = parse_trials(val()?)?,
             "--no-clipboard" => opts.clipboard = false,

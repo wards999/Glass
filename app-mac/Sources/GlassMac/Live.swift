@@ -160,6 +160,12 @@ final class LiveViewer: NSObject, NSWindowDelegate {
     private var keysHeldWithCommand = Set<UInt16>() // macOS drops their keyUp
     private var scrollAccum = (dy: 0.0, dx: 0.0)
     private var lastPoint: (x: UInt16, y: UInt16) = (32768, 32768)
+    /// Game mouse (v22): wanted (Settings; ⌃⌥⌘M), the host's pointer is held
+    /// by a game, and on now (pointer detached from the mouse, hidden).
+    private var gameMouse = UserDefaults.standard.bool(forKey: "gameMouse")
+    private var cursorCaptured = false
+    private var relative = false
+    private var moveAccum = (dx: 0.0, dy: 0.0)
 
     // Shared by the decode thread, presented handlers and main; guarded by `lock`.
     private let lock = NSLock()
@@ -389,6 +395,40 @@ final class LiveViewer: NSObject, NSWindowDelegate {
     func windowDidResignKey(_ notification: Notification) {
         keysHeldWithCommand.removeAll()
         client.releaseAll()
+        updateRelative()
+    }
+
+    func windowDidBecomeKey(_ notification: Notification) {
+        updateRelative()
+    }
+
+    /// ⌃⌥⌘M: game mouse on/off for this session.
+    func toggleGameMouse() {
+        gameMouse.toggle()
+        updateRelative()
+    }
+
+    /// Game mouse on while wanted, a game on the host holds its pointer and
+    /// this window is in front; off otherwise. Cheap: called every frame.
+    private func updateRelative() {
+        let want = gameMouse && cursorCaptured && window.isKeyWindow && !finished
+        guard want != relative else { return }
+        relative = want
+        moveAccum = (0, 0)
+        client.setRelative(want)
+        if want {
+            // Park the pointer on the picture, so clicks land in this window.
+            if let view, let w = view.window {
+                let r = w.convertToScreen(view.convert(view.bounds, to: nil))
+                let top = NSScreen.screens.first?.frame.maxY ?? r.maxY
+                CGWarpMouseCursorPosition(CGPoint(x: r.midX, y: top - r.midY))
+            }
+            _ = CGAssociateMouseAndMouseCursorPosition(0)
+            NSCursor.hide()
+        } else {
+            _ = CGAssociateMouseAndMouseCursorPosition(1)
+            NSCursor.unhide()
+        }
     }
 
     private func updateDrawableSize() {
@@ -414,6 +454,21 @@ final class LiveViewer: NSObject, NSWindowDelegate {
     // MARK: input (main thread)
 
     private func handleMouse(_ e: NSEvent) {
+        if relative {
+            switch e.type {
+            case .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
+                // The pointer stays put; the movement goes to the game.
+                moveAccum.dx += Double(e.deltaX)
+                moveAccum.dy += Double(e.deltaY)
+                let dx = moveAccum.dx.rounded(.towardZero), dy = moveAccum.dy.rounded(.towardZero)
+                moveAccum.dx -= dx
+                moveAccum.dy -= dy
+                if dx != 0 || dy != 0 { client.moveBy(dx: Int32(dx), dy: Int32(dy)) }
+                return
+            default:
+                break
+            }
+        }
         let p = view.convert(e.locationInWindow, from: nil)
         let s = layer.contentsScale
         let px = CGPoint(x: p.x * s, y: (view.bounds.height - p.y) * s)
@@ -521,6 +576,8 @@ final class LiveViewer: NSObject, NSWindowDelegate {
         guard info.generation != cursorGeneration else { return }
         cursorGeneration = info.generation
         if let rgba { cursorShape = (info, rgba) } else if var s = cursorShape { s.info.visible = info.visible; cursorShape = s }
+        cursorCaptured = info.captured
+        updateRelative()
         applyCursor()
     }
 
@@ -967,6 +1024,7 @@ final class LiveViewer: NSObject, NSWindowDelegate {
     private func completed(_ reason: String) {
         guard !finished else { return }
         finished = true
+        updateRelative() // give the pointer back
         player?.stop()
         player = nil
         if let m = keyMonitor { NSEvent.removeMonitor(m) }

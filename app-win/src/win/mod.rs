@@ -804,7 +804,7 @@ pub(crate) trait ViewerLink {
     fn input_seq(&self) -> u32;
     fn send_frame(&mut self, f: &OutFrame, data: &[u8]) -> std::io::Result<bool>;
     fn send_cursor(&mut self, s: &CursorShape) -> std::io::Result<()>;
-    fn send_cursor_visible(&mut self, visible: bool) -> std::io::Result<()>;
+    fn send_cursor_visible(&mut self, visible: bool, captured: bool) -> std::io::Result<()>;
     fn send_notice(&mut self, code: u8) -> std::io::Result<()>;
     /// Who's viewing, for the results.
     fn peer(&self) -> String;
@@ -872,8 +872,8 @@ impl ViewerLink for HostSession {
     fn send_cursor(&mut self, s: &CursorShape) -> std::io::Result<()> {
         HostSession::send_cursor(self, s)
     }
-    fn send_cursor_visible(&mut self, visible: bool) -> std::io::Result<()> {
-        HostSession::send_cursor_visible(self, visible)
+    fn send_cursor_visible(&mut self, visible: bool, captured: bool) -> std::io::Result<()> {
+        HostSession::send_cursor_visible(self, visible, captured)
     }
     fn send_notice(&mut self, code: u8) -> std::io::Result<()> {
         HostSession::send_notice(self, code)
@@ -2154,10 +2154,10 @@ fn run_session<V: ViewerLink>(
                     hot_y: s.hot_y,
                     rgba: &s.rgba,
                 });
-                let _ = session.send_cursor_visible(true);
+                let _ = session.send_cursor_visible(true, false);
             }
-            cursor::Change::Visible(v) => {
-                let _ = session.send_cursor_visible(v);
+            cursor::Change::Visible { visible, captured } => {
+                let _ = session.send_cursor_visible(visible, captured);
             }
             cursor::Change::None => {}
         }

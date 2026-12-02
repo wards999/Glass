@@ -11,6 +11,12 @@
 //!
 //! The viewer sends on every change and a heartbeat every [`HEARTBEAT_US`].
 //! Pointer position is normalised to the video picture: 0..=65535 on each axis.
+//!
+//! **Relative mode** (games that capture the pointer and turn the view by
+//! mouse movement): the state carries running totals of the movement instead
+//! of a position (wrapping 16-bit, from 0 when the mode starts); the host
+//! injects the difference from the last total it saw, so a lost packet loses
+//! no movement. Buttons then don't move the pointer ([`InputEvent::ButtonHere`]).
 
 use crate::keymap::is_modifier;
 
@@ -53,6 +59,11 @@ pub enum InputEvent {
         dy: i16,
         dx: i16,
     },
+    /// A button in relative mode: wherever the pointer is on the host.
+    ButtonHere {
+        button: u8,
+        down: bool,
+    },
 }
 
 impl InputEvent {
@@ -63,6 +74,7 @@ impl InputEvent {
                 (2, button, down as u8, (x as u32) << 16 | y as u32)
             }
             InputEvent::Scroll { dy, dx } => (3, 0, 0, (dy as u16 as u32) << 16 | dx as u16 as u32),
+            InputEvent::ButtonHere { button, down } => (4, button, down as u8, 0),
         };
         b[0] = kind;
         b[1] = code;
@@ -88,6 +100,10 @@ impl InputEvent {
                 dy: (v >> 16) as u16 as i16,
                 dx: v as u16 as i16,
             },
+            4 if b[1] < BUTTONS => InputEvent::ButtonHere {
+                button: b[1],
+                down: b[2] != 0,
+            },
             _ => return None,
         })
     }
@@ -104,6 +120,9 @@ pub struct InputPacket {
     pub events: [InputEvent; MAX_EVENTS],
     pub buttons: u8,
     pub pos: Option<(u16, u16)>,
+    /// Relative mode: running totals of the movement (wrapping); never
+    /// together with `pos`.
+    pub rel: Option<(u16, u16)>,
     pub key_count: u8,
     pub keys: [u8; MAX_KEYS],
 }
@@ -118,6 +137,7 @@ impl Default for InputPacket {
             events: [InputEvent::Scroll { dy: 0, dx: 0 }; MAX_EVENTS],
             buttons: 0,
             pos: None,
+            rel: None,
             key_count: 0,
             keys: [0; MAX_KEYS],
         }
@@ -134,8 +154,10 @@ impl InputPacket {
         buf[16] = self.event_count;
         buf[17] = self.key_count;
         buf[18] = self.buttons;
-        buf[19] = self.pos.is_some() as u8;
-        let (x, y) = self.pos.unwrap_or((0, 0));
+        // Bit 0: a position; bit 1: relative totals (same place).
+        buf[19] =
+            self.pos.is_some() as u8 | ((self.pos.is_none() && self.rel.is_some()) as u8) << 1;
+        let (x, y) = self.pos.or(self.rel).unwrap_or((0, 0));
         buf[20..22].copy_from_slice(&x.to_be_bytes());
         buf[22..24].copy_from_slice(&y.to_be_bytes());
         let mut n = HEADER;
@@ -166,6 +188,7 @@ impl InputPacket {
             event_count: ec as u8,
             buttons: b[18],
             pos: (b[19] & 1 != 0).then(|| (u16_at(20), u16_at(22))),
+            rel: (b[19] & 3 == 2).then(|| (u16_at(20), u16_at(22))),
             key_count: kc as u8,
             ..Default::default()
         };
@@ -199,6 +222,8 @@ pub struct InputSender {
     keys: [bool; 256],
     buttons: u8,
     pos: Option<(u16, u16)>,
+    /// Relative mode: running totals of the movement.
+    rel: Option<(u16, u16)>,
     sent: [(u32, u64); 1024], // packet_seq -> send time
     last_send_us: u64,
     pub events_total: u64,
@@ -216,6 +241,7 @@ impl InputSender {
             keys: [false; 256],
             buttons: 0,
             pos: None,
+            rel: None,
             sent: [(0, 0); 1024],
             last_send_us: 0,
             events_total: 0,
@@ -252,12 +278,40 @@ impl InputSender {
             return;
         }
         self.buttons ^= bit;
+        if self.rel.is_some() {
+            self.push_event(now, InputEvent::ButtonHere { button, down });
+            return;
+        }
         self.pos = Some((x, y));
         self.push_event(now, InputEvent::Button { button, down, x, y });
     }
 
+    /// Ignored in relative mode (the pointer is the host's to place).
     pub fn move_to(&mut self, x: u16, y: u16) {
-        self.pos = Some((x, y));
+        if self.rel.is_none() {
+            self.pos = Some((x, y));
+        }
+    }
+
+    /// Relative mode on (totals from 0, no position) or off (positions
+    /// again, from the next `move_to`).
+    pub fn set_relative(&mut self, on: bool) {
+        if on == self.rel.is_some() {
+            return;
+        }
+        self.rel = on.then_some((0, 0));
+        self.pos = None;
+    }
+
+    pub fn is_relative(&self) -> bool {
+        self.rel.is_some()
+    }
+
+    /// Movement in relative mode (host pixels / mouse counts); ignored otherwise.
+    pub fn move_by(&mut self, dx: i32, dy: i32) {
+        if let Some((x, y)) = self.rel {
+            self.rel = Some((x.wrapping_add(dx as u16), y.wrapping_add(dy as u16)));
+        }
     }
 
     pub fn scroll(&mut self, now: u64, dy: i16, dx: i16) {
@@ -298,6 +352,7 @@ impl InputSender {
             packet_seq: self.packet_seq,
             buttons: self.buttons,
             pos: self.pos,
+            rel: self.rel,
             ..Default::default()
         };
         // Recent events still inside the window (they are in time order).
@@ -341,10 +396,27 @@ impl InputSender {
 /// What the host should inject, in order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InputAction {
-    MoveTo { x: u16, y: u16 },
-    Button { button: u8, down: bool },
-    Key { hid: u8, down: bool },
-    Scroll { dy: i16, dx: i16 },
+    MoveTo {
+        x: u16,
+        y: u16,
+    },
+    /// Relative mode: move by this much (mouse counts).
+    MoveBy {
+        dx: i16,
+        dy: i16,
+    },
+    Button {
+        button: u8,
+        down: bool,
+    },
+    Key {
+        hid: u8,
+        down: bool,
+    },
+    Scroll {
+        dy: i16,
+        dx: i16,
+    },
 }
 
 /// Host-side counters.
@@ -368,6 +440,8 @@ pub struct InputApplier {
     keys: [bool; 256],
     buttons: u8,
     pos: Option<(u16, u16)>,
+    /// Relative mode: the last running totals applied.
+    rel: Option<(u16, u16)>,
     /// Latest packet that changed anything (for `FrameInfo::input_seq`).
     pub applied_seq: u32,
     pub counters: InputCounters,
@@ -387,6 +461,7 @@ impl InputApplier {
             keys: [false; 256],
             buttons: 0,
             pos: None,
+            rel: None,
             applied_seq: 0,
             counters: InputCounters::default(),
         }
@@ -446,13 +521,34 @@ impl InputApplier {
                     self.counters.scrolls += 1;
                     out(InputAction::Scroll { dy, dx });
                 }
+                InputEvent::ButtonHere { button, down } => {
+                    if down != (self.buttons & (1 << button) != 0) {
+                        self.counters.clicks += down as u64;
+                        self.set_button(button, down, out);
+                    }
+                }
             }
         }
+        let mut moved_by = false;
         // State: only from packets newer than any seen.
         if self.last_packet.is_none_or(|l| after(p.packet_seq, l)) {
             self.last_packet = Some(p.packet_seq);
             if let Some((x, y)) = p.pos {
+                self.rel = None;
                 changed |= self.move_to(x, y, out);
+            }
+            if let Some((x, y)) = p.rel {
+                // Totals start from 0 when the viewer enters the mode.
+                let (px, py) = self.rel.unwrap_or((0, 0));
+                self.rel = Some((x, y));
+                let (dx, dy) = (x.wrapping_sub(px) as i16, y.wrapping_sub(py) as i16);
+                if dx != 0 || dy != 0 {
+                    self.pos = None; // the next position moves the pointer
+                    self.counters.moves += 1;
+                    out(InputAction::MoveBy { dx, dy });
+                    changed = true;
+                    moved_by = true;
+                }
             }
             for b in 0..BUTTONS {
                 let want = p.buttons & (1 << b) != 0;
@@ -496,7 +592,8 @@ impl InputApplier {
         // repairs, not pure pointer moves (the pointer is drawn on the viewer and
         // isn't in the capture, so a move alone produces no new frame and would
         // inflate input -> screen).
-        if changed && (p.event_count > 0 || self.counters.repaired > repaired_before) {
+        // A relative move does change the picture (the game's view turns).
+        if changed && (p.event_count > 0 || moved_by || self.counters.repaired > repaired_before) {
             self.applied_seq = p.packet_seq;
         }
         changed
@@ -601,6 +698,64 @@ mod tests {
         s.key(7, 0x51, true);
         let rep = collect(&mut a, &round_trip(&mut s, 8));
         assert_eq!(rep.len(), 2);
+    }
+
+    #[test]
+    fn relative_moves_survive_loss() {
+        let mut s = InputSender::new(1);
+        let mut a = InputApplier::new();
+        s.move_to(100, 100);
+        assert_eq!(
+            collect(&mut a, &round_trip(&mut s, 1)),
+            vec![InputAction::MoveTo { x: 100, y: 100 }]
+        );
+        s.set_relative(true);
+        s.move_to(5, 5); // ignored in relative mode
+        s.move_by(3, -4);
+        let p = round_trip(&mut s, 2);
+        assert_eq!((p.pos, p.rel), (None, Some((3, 65532))));
+        assert_eq!(
+            collect(&mut a, &p),
+            vec![InputAction::MoveBy { dx: 3, dy: -4 }]
+        );
+        assert_eq!(a.applied_seq, p.packet_seq);
+        // Two packets lost: the third carries all of their movement.
+        s.move_by(10, 0);
+        round_trip(&mut s, 3);
+        s.move_by(-20000, 7);
+        round_trip(&mut s, 4);
+        s.move_by(-5000, 0);
+        assert_eq!(
+            collect(&mut a, &round_trip(&mut s, 5)),
+            vec![InputAction::MoveBy { dx: -24990, dy: 7 }]
+        );
+        // Heartbeat: no movement.
+        assert!(collect(&mut a, &round_trip(&mut s, 6)).is_empty());
+        // A click stays where the pointer is.
+        s.button(7, BUTTON_LEFT, true, 9, 9);
+        assert_eq!(
+            collect(&mut a, &round_trip(&mut s, 8)),
+            vec![InputAction::Button {
+                button: BUTTON_LEFT,
+                down: true
+            }]
+        );
+        s.button(9, BUTTON_LEFT, false, 9, 9);
+        collect(&mut a, &round_trip(&mut s, 10));
+        // Back to positions: the same spot as before moves the pointer again.
+        s.set_relative(false);
+        s.move_to(100, 100);
+        assert_eq!(
+            collect(&mut a, &round_trip(&mut s, 11)),
+            vec![InputAction::MoveTo { x: 100, y: 100 }]
+        );
+        // Into relative mode again: totals restart from 0.
+        s.set_relative(true);
+        s.move_by(1, 1);
+        assert_eq!(
+            collect(&mut a, &round_trip(&mut s, 12)),
+            vec![InputAction::MoveBy { dx: 1, dy: 1 }]
+        );
     }
 
     #[test]

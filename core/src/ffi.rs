@@ -841,6 +841,26 @@ pub unsafe extern "C" fn glass_client_input_scroll(c: *const Client, dy: i16, dx
     (*c).input_scroll(dy, dx);
 }
 
+/// Relative movement on or off (a game has the host's pointer: see
+/// `GlassCursorInfo::captured`). While on, moves are `glass_client_input_move_by`
+/// and buttons press wherever the host's pointer is.
+///
+/// # Safety
+/// `c` must come from `glass_client_connect`.
+#[no_mangle]
+pub unsafe extern "C" fn glass_client_input_relative(c: *const Client, on: bool) {
+    (*c).input_relative(on);
+}
+
+/// Movement in relative mode (mouse counts / points).
+///
+/// # Safety
+/// `c` must come from `glass_client_connect`.
+#[no_mangle]
+pub unsafe extern "C" fn glass_client_input_move_by(c: *const Client, dx: i32, dy: i32) {
+    (*c).input_move_by(dx, dy);
+}
+
 /// # Safety
 /// `c` must come from `glass_client_connect`.
 #[no_mangle]
@@ -933,6 +953,8 @@ pub const INPUT_MOVE: u8 = 1;
 pub const INPUT_BUTTON: u8 = 2;
 pub const INPUT_KEY: u8 = 3;
 pub const INPUT_SCROLL: u8 = 4;
+/// Relative move by `dx`/`dy` (mouse counts).
+pub const INPUT_MOVE_BY: u8 = 5;
 
 /// One input action to inject (`input::InputAction`), in order.
 #[repr(C)]
@@ -948,6 +970,7 @@ pub struct InputActionC {
     pub x: u16,
     pub y: u16,
     /// Scroll: wheel units (120 = one notch); `dy > 0` up, `dx > 0` right.
+    /// MoveBy: the movement (`dy > 0` down).
     pub dy: i16,
     pub dx: i16,
 }
@@ -973,6 +996,11 @@ impl From<InputAction> for InputActionC {
             }
             InputAction::Scroll { dy, dx } => {
                 c.kind = INPUT_SCROLL;
+                c.dy = dy;
+                c.dx = dx;
+            }
+            InputAction::MoveBy { dx, dy } => {
+                c.kind = INPUT_MOVE_BY;
                 c.dy = dy;
                 c.dx = dx;
             }
@@ -1441,7 +1469,7 @@ pub unsafe extern "C" fn glass_session_send_cursor_visible(
     s: *mut HostSession,
     visible: bool,
 ) -> bool {
-    (*s).send_cursor_visible(visible).is_ok()
+    (*s).send_cursor_visible(visible, false).is_ok()
 }
 
 /// Tells the viewer about a condition (`NOTICE_*`; 0 clears it).

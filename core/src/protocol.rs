@@ -10,7 +10,7 @@
 /// v4 = M6: mutual TLS 1.3, pinned certificates, PIN pairing, AES-GCM sealed
 /// datagrams. v3 = M3: input, cursor, `HostNotice`. 21: `Sound` (the
 /// viewer's sound on/off).
-pub const PROTOCOL_VERSION: u8 = 21;
+pub const PROTOCOL_VERSION: u8 = 22;
 
 /// `Sound` modes (v21): the host's sound goes to the viewer (the default;
 /// the host's speakers silent), nowhere (the viewer turned it off; the
@@ -482,9 +482,12 @@ pub enum Control {
     KeyframeRequest,
     /// Either side, before closing.
     Bye,
-    /// Host -> client: the host's pointer is shown or hidden.
+    /// Host -> client: the host's pointer is shown or hidden; `captured`:
+    /// hidden and held by an app (a game turning its view by mouse movement:
+    /// the viewer can switch to relative movement, v22).
     CursorVisible {
         visible: bool,
+        captured: bool,
     },
     /// Host -> client: a condition the user should know about (`NOTICE_*`);
     /// `NOTICE_NONE` clears it.
@@ -669,7 +672,9 @@ impl Control {
                 put(&[host_os, host_caps]);
             }
             Control::Reject { reason } => put(&[reason]),
-            Control::CursorVisible { visible } => put(&[visible as u8]),
+            Control::CursorVisible { visible, captured } => {
+                put(&[visible as u8 | (captured as u8) << 1])
+            }
             Control::HostNotice { code } => put(&[code]),
             Control::Ping { seq, client_ts } => {
                 put(&seq.to_be_bytes());
@@ -773,7 +778,10 @@ impl Control {
                 host_ts: u64_at(12),
             },
             6 => Control::KeyframeRequest,
-            9 => Control::CursorVisible { visible: b[0] != 0 },
+            9 => Control::CursorVisible {
+                visible: b[0] & 1 != 0,
+                captured: b[0] & 2 != 0,
+            },
             10 => Control::HostNotice { code: b[0] },
             15 => Control::SetMode {
                 mode: b[0],
@@ -1232,7 +1240,14 @@ mod tests {
             },
             Control::KeyframeRequest,
             Control::Bye,
-            Control::CursorVisible { visible: true },
+            Control::CursorVisible {
+                visible: true,
+                captured: false,
+            },
+            Control::CursorVisible {
+                visible: false,
+                captured: true,
+            },
             Control::HostNotice {
                 code: NOTICE_INPUT_BLOCKED_ELEVATED,
             },

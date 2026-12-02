@@ -9,13 +9,15 @@
 use super::Res;
 use glass_core::protocol::CURSOR_MAX_DIM;
 use windows::Win32::Foundation::POINT;
+use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetObjectW, SelectObject, BITMAP,
     BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HGDIOBJ,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    DrawIconEx, GetCursorInfo, GetIconInfo, CURSORINFO, CURSOR_SHOWING, DI_NORMAL, HCURSOR, HICON,
-    ICONINFO,
+    DrawIconEx, GetClipCursor, GetCursorInfo, GetIconInfo, GetSystemMetrics, CURSORINFO,
+    CURSOR_SHOWING, DI_NORMAL, HCURSOR, HICON, ICONINFO, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
+    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
 };
 
 /// A pointer image ready for `CursorShape`.
@@ -30,13 +32,32 @@ pub struct Shape {
 /// What changed since the last poll.
 pub enum Change {
     None,
-    Visible(bool),
+    /// `captured`: hidden and confined by an app (see [`captured`]).
+    Visible {
+        visible: bool,
+        captured: bool,
+    },
     Shape(Shape),
 }
 
 pub struct CursorWatch {
     last: Option<HCURSOR>,
     visible: Option<bool>,
+    captured: bool,
+}
+
+/// A game that turns its view by mouse movement hides the pointer and
+/// confines it (`ClipCursor`, to its window or a point) so it can't wander
+/// off. Hidden alone isn't enough: video players and typing hide it too.
+fn captured() -> bool {
+    let mut r = RECT::default();
+    if unsafe { GetClipCursor(&mut r) }.is_err() {
+        return false;
+    }
+    let m = |i| unsafe { GetSystemMetrics(i) };
+    let (x, y) = (m(SM_XVIRTUALSCREEN), m(SM_YVIRTUALSCREEN));
+    let (w, h) = (m(SM_CXVIRTUALSCREEN), m(SM_CYVIRTUALSCREEN));
+    r.left > x || r.top > y || r.right < x + w || r.bottom < y + h
 }
 
 impl CursorWatch {
@@ -44,6 +65,7 @@ impl CursorWatch {
         Self {
             last: None,
             visible: None,
+            captured: false,
         }
     }
 
@@ -57,13 +79,21 @@ impl CursorWatch {
             return Change::None;
         }
         let showing = ci.flags.0 & CURSOR_SHOWING.0 != 0 && !ci.hCursor.is_invalid();
-        if self.visible != Some(showing) {
+        let captured = !showing && captured();
+        if self.visible != Some(showing) || self.captured != captured {
             self.visible = Some(showing);
+            self.captured = captured;
             if !showing {
-                return Change::Visible(false);
+                return Change::Visible {
+                    visible: false,
+                    captured,
+                };
             }
             if self.last == Some(ci.hCursor) {
-                return Change::Visible(true);
+                return Change::Visible {
+                    visible: true,
+                    captured: false,
+                };
             }
         }
         if !showing || self.last == Some(ci.hCursor) {

@@ -45,7 +45,7 @@ enum Msg {
         hot: (u16, u16),
         rgba: Vec<u8>,
     },
-    CursorVisible(bool),
+    CursorVisible(bool, bool),
     Notice(u8),
     Stream(StreamInfo),
     Report(String),
@@ -145,7 +145,7 @@ fn read_screen(mut rx: File, tx: mpsc::Sender<Msg>, screen: Arc<Screen>) {
                 hot: (c.hot_x, c.hot_y),
                 rgba: c.rgba.to_vec(),
             },
-            Some(ToBroker::CursorVisible(v)) => Msg::CursorVisible(v),
+            Some(ToBroker::CursorVisible(v, c)) => Msg::CursorVisible(v, c),
             Some(ToBroker::Notice(n)) => Msg::Notice(n),
             Some(ToBroker::StreamChange(i)) => Msg::Stream(i),
             Some(ToBroker::Report(r)) => Msg::Report(r.to_string()),
@@ -454,8 +454,8 @@ pub fn run(
                         rgba: &rgba,
                     });
                 }
-                Ok(Msg::CursorVisible(v)) => {
-                    let _ = session.send_cursor_visible(v);
+                Ok(Msg::CursorVisible(v, c)) => {
+                    let _ = session.send_cursor_visible(v, c);
                 }
                 Ok(Msg::Notice(n)) => {
                     let _ = session.send_notice(n);

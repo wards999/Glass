@@ -10,7 +10,12 @@
 //! - A control bar drops down from a floating handle (`bar.rs`): view, colour,
 //!   full screen, pin, disconnect, status.
 //! - Local chords, never sent: Ctrl+Alt+Shift+F full screen/window,
-//!   Ctrl+Alt+Shift+R next view mode (M3c), Ctrl+Alt+Shift+Q disconnect.
+//!   Ctrl+Alt+Shift+R next view mode (M3c), Ctrl+Alt+Shift+Q disconnect,
+//!   Ctrl+Alt+Shift+M game mouse on/off.
+//! - Game mouse (v22): while a game on the host holds its pointer (hidden
+//!   and confined, `CursorInfo::captured`), this PC's mouse movement goes as
+//!   relative movement from raw input, and the local pointer is kept inside
+//!   the window, so the game's view turns as it would with a mouse there.
 //! - 4:2:0 decodes on D3D11VA (any GPU); 4:4:4 on NVDEC (`decode444.rs`),
 //!   falling back to asking the host for 4:2:0 if that fails.
 //!
@@ -49,8 +54,12 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, ReleaseCapture, SetCapture, VIRTUAL_KEY, VK_C, VK_CONTROL, VK_F, VK_MENU, VK_Q,
-    VK_R, VK_S, VK_SHIFT, VK_W,
+    GetKeyState, ReleaseCapture, SetCapture, VIRTUAL_KEY, VK_C, VK_CONTROL, VK_F, VK_M, VK_MENU,
+    VK_Q, VK_R, VK_S, VK_SHIFT, VK_W,
+};
+use windows::Win32::UI::Input::{
+    GetRawInputData, RegisterRawInputDevices, HRAWINPUT, MOUSE_MOVE_ABSOLUTE, RAWINPUT,
+    RAWINPUTDEVICE, RAWINPUTDEVICE_FLAGS, RAWINPUTHEADER, RIDEV_REMOVE, RID_INPUT, RIM_TYPEMOUSE,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -84,6 +93,9 @@ pub struct Options {
     /// With the sound off here, the host plays it on its own speakers
     /// (Settings; off: silent on both machines).
     pub sound_on_host: bool,
+    /// Relative mouse movement while a game on the host holds its pointer
+    /// (Settings, a trial; Ctrl+Alt+Shift+M switches it while viewing).
+    pub game_mouse: bool,
 }
 
 /// The display scaling of the monitor at `r` (percent; 0 if unknown).
@@ -296,6 +308,8 @@ struct Shared {
     clipboard: bool,
     /// The keyboard hook is wanted (`Options::hook_shortcuts`).
     hook: bool,
+    /// Game mouse wanted (`Options::game_mouse`; Ctrl+Alt+Shift+M).
+    game_mouse: AtomicBool,
     /// This PC's Wi-Fi link during the session (M4 step 5).
     wifi: super::wlan::WifiWatch,
 }
@@ -373,6 +387,10 @@ struct Ui {
     arrow: HCURSOR,
     host_cursor: Option<HCURSOR>,
     cursor_visible: bool,
+    /// The host's pointer is held by a game (`CursorInfo::captured`).
+    cursor_captured: bool,
+    /// Game mouse is on now: raw input registered, pointer confined.
+    relative: bool,
     cursor_gen: u32,
     cursor_shape: (u16, u16, u16, u16),
     rgba: Vec<u8>,
@@ -578,6 +596,7 @@ pub fn run(client: Client, prep: Prepared, opts: Options, banner: &str) -> Res<(
         av: Mutex::new([0.0, 0.0, f64::MAX, f64::MIN, 0.0]),
         clipboard: opts.clipboard,
         hook: opts.hook_shortcuts,
+        game_mouse: AtomicBool::new(opts.game_mouse),
         scorecard: opts.scorecard,
         screen_hz: hello.refresh_hz as u32,
         frame_cap: AtomicU32::new(0),
@@ -1121,7 +1140,7 @@ fn overlay_text(
             format!("TEST: weak Wi-Fi, {test} Mbps (turn off in the bar)"),
         );
     }
-    lines.push("Ctrl+Alt+Shift+S hide stats \u{00B7} +F full screen \u{00B7} +Q disconnect".into());
+    lines.push("Ctrl+Alt+Shift+S hide stats \u{00B7} +F full screen \u{00B7} +M game mouse \u{00B7} +Q disconnect".into());
     lines.join("\n")
 }
 
@@ -1617,6 +1636,8 @@ unsafe fn create_window(sh: &Arc<Shared>, mon: RECT, work: RECT, fullscreen: boo
             arrow,
             host_cursor: None,
             cursor_visible: true,
+            cursor_captured: false,
+            relative: false,
             cursor_gen: 0,
             cursor_shape: (0, 0, 0, 0),
             rgba: Vec::with_capacity(96 * 96 * 4),
@@ -2294,11 +2315,14 @@ impl Ui {
     /// Polls the host's pointer and rebuilds our cursor when it changes.
     fn poll_cursor(&mut self) {
         let info = self.sh.client.cursor(self.cursor_gen, &mut self.rgba);
+        self.update_relative();
         if info.generation == self.cursor_gen {
             return;
         }
         self.cursor_gen = info.generation;
         self.cursor_visible = info.visible;
+        self.cursor_captured = info.captured;
+        self.update_relative();
         let shape = (info.width, info.height, info.hot_x, info.hot_y);
         let n = info.width as usize * info.height as usize * 4;
         if n > 0 && self.rgba.len() >= n {
@@ -2313,6 +2337,103 @@ impl Ui {
             self.cursor_shape = shape;
         }
         self.apply_cursor();
+    }
+
+    /// Game mouse on while wanted, a game on the host holds its pointer and
+    /// this window is in front; off otherwise. Cheap: called every tick.
+    fn update_relative(&mut self) {
+        let want = self.sh.game_mouse.load(Ordering::Relaxed)
+            && self.cursor_captured
+            && unsafe { GetForegroundWindow() } == self.hwnd;
+        if want == self.relative {
+            if want {
+                self.confine(); // the window may have moved or resized
+            }
+            return;
+        }
+        self.relative = want;
+        self.sh.client.input_relative(want);
+        let dev = RAWINPUTDEVICE {
+            usUsagePage: 1, // generic desktop
+            usUsage: 2,     // mouse
+            dwFlags: if want {
+                RAWINPUTDEVICE_FLAGS(0)
+            } else {
+                RIDEV_REMOVE
+            },
+            hwndTarget: if want { self.hwnd } else { HWND::default() },
+        };
+        unsafe {
+            let _ = RegisterRawInputDevices(&[dev], std::mem::size_of::<RAWINPUTDEVICE>() as u32);
+            if want {
+                self.confine();
+            } else {
+                let _ = ClipCursor(None);
+            }
+        }
+        println!(
+            "Game mouse {}.",
+            if want {
+                "on: a game on the host has the pointer"
+            } else {
+                "off"
+            }
+        );
+    }
+
+    /// Keeps this PC's pointer inside the picture while game mouse is on.
+    fn confine(&self) {
+        let d = self.dest;
+        let (mut a, mut b) = (
+            POINT {
+                x: d.left,
+                y: d.top,
+            },
+            POINT {
+                x: d.right,
+                y: d.bottom,
+            },
+        );
+        unsafe {
+            let _ = ClientToScreen(self.hwnd, &mut a);
+            let _ = ClientToScreen(self.hwnd, &mut b);
+            let _ = ClipCursor(Some(&RECT {
+                left: a.x,
+                top: a.y,
+                right: b.x,
+                bottom: b.y,
+            }));
+        }
+    }
+
+    /// One raw mouse report (game mouse): its movement to the host.
+    fn raw_input(&self, lparam: LPARAM) {
+        let mut ri = RAWINPUT::default();
+        let mut size = std::mem::size_of::<RAWINPUT>() as u32;
+        let n = unsafe {
+            GetRawInputData(
+                HRAWINPUT(lparam.0 as _),
+                RID_INPUT,
+                Some(&mut ri as *mut _ as *mut _),
+                &mut size,
+                std::mem::size_of::<RAWINPUTHEADER>() as u32,
+            )
+        };
+        if n == u32::MAX || ri.header.dwType != RIM_TYPEMOUSE.0 {
+            return;
+        }
+        let m = unsafe { ri.data.mouse };
+        // Injected movement (no device; a Glass host on this PC) isn't the
+        // user's, and absolute reports (tablets, remote tools) aren't deltas.
+        if ri.header.hDevice.is_invalid()
+            || m.ulExtraInformation as usize == super::inject::GLASS_MARK
+            || m.usFlags.0 & MOUSE_MOVE_ABSOLUTE.0 != 0
+        {
+            return;
+        }
+        if m.lLastX != 0 || m.lLastY != 0 {
+            self.sh.client.input_move_by(m.lLastX, m.lLastY);
+        }
     }
 
     /// Sets the cursor now if the pointer is over the picture.
@@ -2441,6 +2562,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         let sh = ui.sh.clone();
         let c = &sh.client;
         match msg {
+            WM_INPUT => {
+                if ui.relative {
+                    ui.raw_input(lparam);
+                }
+                None // DefWindowProc frees the report
+            }
             WM_MOUSEMOVE => {
                 let (x, y) = xy(lparam);
                 let (nx, ny) = ui.to_host(x, y);
@@ -2481,6 +2608,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     if let Some(m) = chord {
                         c.input_release_all();
                         let _ = PostMessageW(Some(hwnd), m, WPARAM(0), LPARAM(0));
+                        return Some(LRESULT(0));
+                    }
+                    if vk == VK_M.0 {
+                        let on = !ui.sh.game_mouse.load(Ordering::Relaxed);
+                        ui.sh.game_mouse.store(on, Ordering::Relaxed);
+                        println!("Game mouse {} for this session.", if on { "allowed" } else { "off" });
+                        ui.update_relative();
                         return Some(LRESULT(0));
                     }
                     if vk == VK_S.0 {
@@ -2637,6 +2771,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             WM_ACTIVATE if (wparam.0 & 0xFFFF) as u32 == WA_INACTIVE => {
                 // Let go of everything so nothing stays held on the host.
                 c.input_release_all();
+                ui.update_relative();
                 ui.ctrl = false;
                 ui.alt = false;
                 ui.shift = false;

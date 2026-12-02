@@ -114,6 +114,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         submenu("View", [
             item("Toggle Full Screen", #selector(NSWindow.toggleFullScreen(_:)), "f", chord),
             item("Show/Hide Stats", #selector(toggleStats), "s", chord, target: self),
+            item("Game Mouse On/Off", #selector(toggleGameMouse), "m", chord, target: self),
         ])
         NSApp.mainMenu = main
     }
@@ -199,6 +200,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         refreshFound()
     }
     @objc private func toggleStats() { viewer?.toggleOverlay() }
+    @objc private func toggleGameMouse() { viewer?.toggleGameMouse() }
 
     @objc private func togglePcStyle(_ sender: NSMenuItem) {
         let on = sender.state != .on
@@ -373,6 +375,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let bufferNote = NSTextField(wrappingLabelWithString: "How much of the other computer's sound this Mac holds in hand. Lowest delay: as little as works, so the sound stays closest to the picture. Steadiest: more after any gap, kept for longer, for Wi-Fi that pauses now and then (a Mac's AirDrop and Handoff can do that): fewer gaps, a little more delay. A trial: compare both. Applies from the next session.")
         bufferNote.font = .systemFont(ofSize: 11)
         bufferNote.textColor = .secondaryLabelColor
+        let gameMouse = NSSegmentedControl(labels: ["Off", "When a game holds the pointer"], trackingMode: .selectOne,
+                                           target: self, action: #selector(pickGameMouse(_:)))
+        gameMouse.selectedSegment = UserDefaults.standard.bool(forKey: "gameMouse") ? 1 : 0
+        gameMouse.segmentDistribution = .fillEqually
+        let gameNote = NSTextField(wrappingLabelWithString: "For games that turn the view as the mouse moves. When a game on the other computer hides and holds its pointer, this Mac's mouse movement goes to it as a mouse's would, instead of as a position; the pointer here stays still and hidden until the game lets go (its menus, or ⌃⌥⌘M). A trial. Applies from the next session.")
+        gameNote.font = .systemFont(ofSize: 11)
+        gameNote.textColor = .secondaryLabelColor
         let network = NSSegmentedControl(labels: ["Local network and VPN", "Anywhere"], trackingMode: .selectOne,
                                          target: self, action: #selector(pickNetwork(_:)))
         network.selectedSegment = UserDefaults.standard.bool(forKey: "acceptAnywhere") ? 1 : 0
@@ -394,6 +403,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                                heading("Resolution"), resolution, resNote,
                                heading("Sound off in the viewer"), soundOff, soundNote,
                                heading("Sound buffer"), soundBuffer, bufferNote,
+                               heading("Game mouse"), gameMouse, gameNote,
                                heading("Network"), network, netNote,
                                heading("Session results"), resultsButton,
                                heading("Paired devices")]
@@ -471,6 +481,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     @objc private func pickResolution(_ sender: NSSegmentedControl) {
         UserDefaults.standard.set(sender.selectedSegment == 1, forKey: "autoResolution")
+    }
+
+    @objc private func pickGameMouse(_ sender: NSSegmentedControl) {
+        UserDefaults.standard.set(sender.selectedSegment == 1, forKey: "gameMouse")
     }
 
     @objc private func pickSoundBuffer(_ sender: NSSegmentedControl) {

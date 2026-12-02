@@ -90,7 +90,7 @@ Framing (inside TLS): `u16 length` (type + body) · `u8 type` · body. Max
 | 6 | KeyframeRequest | viewer → host | — |
 | 7 | Bye | either | — |
 | 8 | CursorShape | host → viewer | `serial u32`, `width u16`, `height u16`, `hot_x u16`, `hot_y u16`, then `width × height × 4` bytes RGBA (straight alpha, top row first). 1–96 px per side; the host scales larger pointers down. Sent when the shape changes. |
-| 9 | CursorVisible | host → viewer | `visible u8` (0/1). Sent after every CursorShape and when the pointer is hidden/shown. |
+| 9 | CursorVisible | host → viewer | `state u8`: bit 0 visible, bit 1 captured (v22: hidden and held by an app, e.g. a game confining it with `ClipCursor`; the viewer may switch to relative movement). Sent after every CursorShape and when either changes. |
 | 10 | HostNotice | host → viewer | `code u8`: 0 none (clears), 1 input blocked by an administrator window in front (UIPI), 2 input blocked by the secure desktop (UAC prompt, lock screen). The viewer shows it even with stats hidden. |
 | 11 | PairStart | viewer → host | `name` UTF-8, ≤ 63 bytes (the rest of the body) |
 | 12 | PairReady | host → viewer | `name` UTF-8, ≤ 63 bytes; the host is showing a PIN |
@@ -180,9 +180,9 @@ events of 8 bytes.
 | 16 | 1 | event_count (≤ 16) |
 | 17 | 1 | key_count (≤ 16) |
 | 18 | 1 | buttons held (bit 0 left, 1 right, 2 middle, 3 back, 4 forward) |
-| 19 | 1 | flags: bit 0 = pointer position valid |
-| 20 | 2 | x: 0..65535 across the video picture |
-| 22 | 2 | y |
+| 19 | 1 | flags: bit 0 = pointer position valid; bit 1 = relative totals instead (v22, never with bit 0) |
+| 20 | 2 | x: 0..65535 across the video picture; relative: running total of x movement (wrapping u16, from 0 when relative mode starts) |
+| 22 | 2 | y (likewise) |
 
 Held key: one HID usage (keyboard page 0x07) per byte.
 
@@ -193,6 +193,9 @@ Event: `kind u8`, `code u8`, `flag u8`, `reserved u8`, `value u32`:
 | 1 | Key | HID usage | 1 = down (repeat = another down), 0 = up | 0 |
 | 2 | Button | button 0–4 | 1 = down | `x << 16 \| y` where it happened |
 | 3 | Scroll | 0 | 0 | `dy << 16 \| dx` as i16; 120 = one wheel notch, `dy > 0` up, `dx > 0` right |
+| 4 | ButtonHere | button 0–4 | 1 = down | 0; relative mode: press where the host's pointer is (v22) |
+
+**Relative mode** (v22, "game mouse"). While a game holds the host's pointer the viewer may send running totals of the mouse movement (flags bit 1) instead of a position, and buttons as ButtonHere. The host injects the difference between successive totals (as i16, so a viewer keeps each datagram's movement under 32 768) as relative mouse movement; a lost datagram loses no movement. The host's baseline is 0 when it last saw a position or nothing, so totals restart from 0 each time the mode starts.
 
 **Viewer rules.** Send a datagram on every input change and a heartbeat every
 50 ms once input has started. Each datagram repeats every event from the last
@@ -345,6 +348,7 @@ keeps a device that drops out listed for 15 s and browses again at once;
 the other PCs answer a query correctly.
 
 ## Changelog
+- v22 — Game mouse: CursorVisible's byte gains bit 1 (captured); input datagrams gain relative totals (flags bit 1) and the ButtonHere event (kind 4). A Windows host sets captured while its pointer is hidden and confined by `ClipCursor`; a Mac host never sets it, but injects relative movement it is sent.
 - v21 — Tune key 12 (`scale`: a PC host without the virtual display sends 75 or 50 % of its screen's size, shrunk on the GPU, from the start of a scorecard session; to measure the cost of auto resolution's shrinking there). Hosts that don't know it ignore it.
 - v21 — Tune key 11 (`soundtap`: a Mac host captures its sound with a Core Audio tap, macOS 14.2+, instead of ScreenCaptureKit; 1, the default since m5-test78; 0 ScreenCaptureKit, to compare). Hosts that don't know it ignore it.
 - v21 — Tune key 10 (`soundlow`: the Windows viewer plays sound through Windows' low-latency shared mode at the device's smallest period; 0 off, the default). The viewer applies it itself; hosts ignore it.

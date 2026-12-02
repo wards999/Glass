@@ -97,6 +97,9 @@ struct Settings {
     /// With the viewer's sound off, the host plays it on its own speakers
     /// (off: silent on both machines; v21).
     sound_on_host: bool,
+    /// Relative mouse movement while a game on the host holds its pointer
+    /// (v22; a trial, off by default).
+    game_mouse: bool,
 }
 
 impl Settings {
@@ -119,6 +122,7 @@ impl Settings {
             sound_on_host: false,
             virtual_display: true,
             vd_double: true,
+            game_mouse: false,
         };
         for line in std::fs::read_to_string(Self::path())
             .unwrap_or_default()
@@ -140,6 +144,7 @@ impl Settings {
                 // off; the new key holds a choice made since it's the default.
                 Some(("vdhz", "2")) => s.vd_double = true,
                 Some(("vdrefresh", v)) => s.vd_double = v != "viewer",
+                Some(("gamemouse", v)) => s.game_mouse = v == "1",
                 _ => {}
             }
         }
@@ -156,7 +161,7 @@ impl Settings {
         let _ = std::fs::write(
             Self::path(),
             format!(
-                "theme={theme}\nview={}\ncolour={colour}\nclipboard={}\nhookkeys={}\nvrr={}\nanywhere={}\nautores={}\nsoundoff={}\nvdisplay={}\nvdrefresh={}\n",
+                "theme={theme}\nview={}\ncolour={colour}\nclipboard={}\nhookkeys={}\nvrr={}\nanywhere={}\nautores={}\nsoundoff={}\nvdisplay={}\nvdrefresh={}\ngamemouse={}\n",
                 self.view,
                 self.clipboard as u8,
                 self.hook_shortcuts as u8,
@@ -165,7 +170,8 @@ impl Settings {
                 self.auto_res as u8,
                 if self.sound_on_host { "host" } else { "silent" },
                 self.virtual_display as u8,
-                if self.vd_double { "double" } else { "viewer" }
+                if self.vd_double { "double" } else { "viewer" },
+                self.game_mouse as u8
             ),
         );
     }
@@ -1040,6 +1046,7 @@ fn connect_worker(
                     pace: false,
                     scorecard: false,
                     sound_on_host: s.sound_on_host,
+                    game_mouse: s.game_mouse,
                 };
                 let (report, m) = match viewer::run(c, prep, opts, &crate::banner()) {
                     Ok(r) => r,
@@ -2275,6 +2282,20 @@ impl GlassApp {
                     );
                     ui.label(
                         RichText::new("While viewing, Windows keeps a few shortcuts for itself: the Windows key, Alt+Tab, Ctrl+Esc. From the Keys menu: send them from the Keys menu in the viewer's bar. Sent directly: they go straight to the other computer while Glass is in front, using a keyboard hook, which Windows Defender may mistake for a keylogger. Changes apply from the next session.")
+                            .size(12.5)
+                            .color(p.weak),
+                    );
+                    ui.add_space(10.0);
+
+                    section(ui, "Game mouse", p);
+                    segmented(
+                        ui,
+                        &mut s.game_mouse,
+                        &[(false, "Off"), (true, "When a game holds the pointer")],
+                        p,
+                    );
+                    ui.label(
+                        RichText::new("For games that turn the view as the mouse moves. When a game on the other computer hides and holds its pointer, this PC's mouse movement goes to it as a mouse's would, instead of as a position; the pointer here stays inside the viewer until the game lets go (its menus, or Ctrl+Alt+Shift+M). A trial. Applies from the next session.")
                             .size(12.5)
                             .color(p.weak),
                     );

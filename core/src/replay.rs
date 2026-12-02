@@ -155,7 +155,7 @@ fn serve(data: &[u8], session: &mut HostSession, stop: &AtomicBool, input: &Mute
         hot_y: 0,
         rgba: &px,
     });
-    let _ = session.send_cursor_visible(true);
+    let _ = session.send_cursor_visible(true, false);
     'outer: while live(session) {
         session.take_keyframe_request();
         let Ok(reader) = RecordingReader::new(data) else {

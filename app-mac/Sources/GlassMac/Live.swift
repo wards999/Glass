@@ -289,7 +289,8 @@ final class LiveViewer: NSObject, NSWindowDelegate {
             barCentre,
             barLeading,
             barTrailing,
-            bar.topAnchor.constraint(equalTo: view.topAnchor, constant: 0),
+            // Below the handle (6 down, 24 tall), which stays while it's open.
+            bar.topAnchor.constraint(equalTo: view.topAnchor, constant: 6 + BarHandle.size.height + 4),
         ])
         self.bar = bar
         self.barCentre = barCentre
@@ -679,13 +680,14 @@ final class LiveViewer: NSObject, NSWindowDelegate {
         updateBar()
         barCentre?.constant = handle?.centre?.constant ?? 0
         bar.isHidden = false
-        handle?.isHidden = true
+        handle?.isHidden = false
+        handle?.setOpen(true)
         barSeen = GlassClock.nowUs()
     }
 
     private func hideBar() {
         bar?.isHidden = true
-        handle?.isHidden = false
+        handle?.setOpen(false)
     }
 
     private func tickBar() {
@@ -693,7 +695,9 @@ final class LiveViewer: NSObject, NSWindowDelegate {
         let now = GlassClock.nowUs()
         if let w = window {
             let p = bar.convert(w.mouseLocationOutsideOfEventStream, from: nil)
-            if bar.bounds.insetBy(dx: -12, dy: -12).contains(p) || bar.pinned { barSeen = now }
+            // The handle above it counts as the bar.
+            let onHandle = handle.map { $0.bounds.insetBy(dx: -12, dy: -12).contains($0.convert(w.mouseLocationOutsideOfEventStream, from: nil)) } ?? false
+            if bar.bounds.insetBy(dx: -12, dy: -12).contains(p) || onHandle || bar.pinned { barSeen = now }
         }
         if now &- barSeen > 700_000 {
             hideBar()

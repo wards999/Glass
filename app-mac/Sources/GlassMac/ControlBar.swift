@@ -40,6 +40,11 @@ final class ControlBar: NSVisualEffectView {
     /// The weak-link test mode (M5), orange while on.
     private let testLink = NSButton()
     private let status = NSTextField(labelWithString: "")
+    /// The status line's own text; while the pointer is over a control, the
+    /// line says what that control does instead (as on the Windows viewer).
+    private var statusText = ""
+    /// Controls and what they do; a segmented control's says per segment.
+    private var descriptions: [(NSView, (Int) -> String?)] = []
     /// Segment index -> view mode: Fit, More space, Larger, host's screen
     /// (only the host's screen when the host can't do the others).
     private let modes: [UInt8]
@@ -53,10 +58,13 @@ final class ControlBar: NSVisualEffectView {
         blendingMode = .withinWindow
         state = .active
         wantsLayer = true
+        // Floats under the handle: rounded all round.
         layer?.cornerRadius = 8
-        layer?.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
 
         views.segmentStyle = .rounded
+        // Equal segments, so the pointer's segment is easy to tell (the
+        // description line).
+        views.segmentDistribution = .fillEqually
         let hostScreen = hostIsMac ? "Mac's screen" : "PC's screen"
         let labels = viewsOK ? ["Fit", "More space", "Larger", hostScreen] : [hostScreen]
         views.segmentCount = labels.count
@@ -70,6 +78,7 @@ final class ControlBar: NSVisualEffectView {
 
         colour.segmentStyle = .rounded
         colour.segmentCount = 2
+        colour.segmentDistribution = .fillEqually
         colour.setLabel("Fast", forSegment: 0)
         colour.setLabel("Full colour", forSegment: 1)
         colour.setToolTip("4:2:0: the lowest lag", forSegment: 0)
@@ -164,6 +173,32 @@ final class ControlBar: NSVisualEffectView {
         status.setContentCompressionResistancePriority(.init(1), for: .horizontal)
 
         for c in [views, colour, full, keysMenu, rateMenu, soundMenu, stats, testLink, pin, disconnect] as [NSControl] { c.refusesFirstResponder = true }
+        // What each control does, on the status line while hovered. The
+        // tooltips said some of it, but only after a wait.
+        let viewText: [UInt8: String] = [
+            1: "Fit: the other computer's screen is made the size of this one, so nothing is scaled and text is sharpest.",
+            2: "More space: a bigger desktop on the other computer, shrunk to fit here. More room, smaller text.",
+            3: "Larger: a smaller desktop on the other computer, enlarged to fit here. Bigger text, less room.",
+            0: "The other computer's own screen, as it is, scaled to fit here; black bars if the shapes differ.",
+        ]
+        let modes = self.modes
+        let keysText = hostIsMac
+            ? "Send shortcuts this Mac keeps for itself (Spotlight, ⌘Tab, Mission Control) to the other Mac."
+            : "Send shortcuts this Mac keeps for itself (Start, Alt+Tab, Ctrl+Alt+Del) to the PC."
+        descriptions = [
+            (views, { i in i >= 0 && i < modes.count ? viewText[modes[i]] : nil }),
+            (colour, { i in i == 0
+                ? "Fast: the lowest delay. Fine coloured detail (coloured text) is a little soft."
+                : "Full colour: exact colour detail, for sharp coloured text; adds a little delay and needs more bandwidth." }),
+            (full, { _ in "Full screen or a window (⌃⌥⌘F)." }),
+            (keysMenu, { _ in keysText }),
+            (rateMenu, { _ in "How many pictures a second the other computer sends at most." }),
+            (soundMenu, { _ in "The other computer's sound here: on or off, and how loud." }),
+            (stats, { _ in "Show or hide the numbers: delay, frame rate, bandwidth (⌃⌥⌘S)." }),
+            (testLink, { _ in "Test mode: what arrives goes through a pretend 15 Mbps link, to try rate control." }),
+            (pin, { _ in "Keep this bar open." }),
+            (disconnect, { _ in "End the session (⌃⌥⌘W)." }),
+        ]
         // Only one view to pick (a PC host shares its own screen): no switch.
         views.isHidden = modes.count < 2
         let buttons = NSStackView(views: [views, colour, full, keysMenu, rateMenu, soundMenu, stats, testLink, pin, disconnect])
@@ -205,7 +240,43 @@ final class ControlBar: NSVisualEffectView {
         // The colour says it's on; the title stays the same width.
         testLink.bezelColor = testOn ? .systemOrange : nil
         testLink.contentTintColor = testOn ? .white : nil
-        status.stringValue = text
+        statusText = text
+        if !describing { status.stringValue = text }
+    }
+
+    // MARK: descriptions on hover
+
+    private var describing = false
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect],
+                                       owner: self, userInfo: nil))
+    }
+
+    override func mouseEntered(with event: NSEvent) { describe(event) }
+    override func mouseMoved(with event: NSEvent) { describe(event) }
+    override func mouseExited(with event: NSEvent) { showDescription(nil) }
+
+    private func describe(_ event: NSEvent) {
+        var text: String?
+        for (v, say) in descriptions where !v.isHidden {
+            let p = v.convert(event.locationInWindow, from: nil)
+            guard v.bounds.contains(p) else { continue }
+            var segment = 0
+            if let s = v as? NSSegmentedControl, s.segmentCount > 0 {
+                segment = min(s.segmentCount - 1, max(0, Int(p.x / (s.bounds.width / CGFloat(s.segmentCount)))))
+            }
+            text = say(segment)
+            break
+        }
+        showDescription(text)
+    }
+
+    private func showDescription(_ text: String?) {
+        describing = text != nil
+        status.stringValue = text ?? statusText
     }
 
     @objc private func viewChanged() {
@@ -271,13 +342,22 @@ final class BarHandle: NSView {
     private var dragStart: (x: CGFloat, constant: CGFloat)?
     private var moved = false
     static let size = NSSize(width: 60, height: 24)
+    private let chevron = NSImageView()
+
+    private static func chevron(open: Bool) -> NSImage {
+        NSImage(systemSymbolName: open ? "chevron.compact.up" : "chevron.compact.down",
+                accessibilityDescription: open ? "Close Glass controls" : "Glass controls") ?? NSImage()
+    }
+
+    /// The bar is open below it: the chevron points up (a click closes it).
+    func setOpen(_ open: Bool) { chevron.image = Self.chevron(open: open) }
 
     init() {
         super.init(frame: NSRect(origin: .zero, size: Self.size))
         wantsLayer = true
         translatesAutoresizingMaskIntoConstraints = false
         alphaValue = 0.85
-        let chevron = NSImageView(image: NSImage(systemSymbolName: "chevron.compact.down", accessibilityDescription: "Glass controls") ?? NSImage())
+        chevron.image = Self.chevron(open: false)
         chevron.symbolConfiguration = .init(pointSize: 15, weight: .semibold)
         chevron.contentTintColor = NSColor(srgbRed: 0.96, green: 0.95, blue: 0.93, alpha: 1)
         chevron.translatesAutoresizingMaskIntoConstraints = false

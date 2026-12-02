@@ -1581,6 +1581,7 @@ dependencies = [
  "ffmpeg-sys-next",
  "glass-core",
  "png",
+ "raw-window-handle",
  "tray-icon",
  "windows",
  "windows-core",

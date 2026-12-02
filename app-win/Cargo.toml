@@ -86,6 +86,8 @@ windows = { version = "0.62", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 windows-core = "0.62"
+# The app window's handle from eframe (the title bar's theme); already in the tree.
+raw-window-handle = "0.6"
 # Clipboard images (M5c); already in the tree via tray-icon.
 png = "0.18"
 

@@ -1826,37 +1826,34 @@ impl GlassApp {
 }
 
 impl eframe::App for GlassApp {
-    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         while let Ok(m) = self.rx.try_recv() {
             self.handle(ctx, m);
         }
         // The title bar: the theme egui sends with the first frame comes
         // before Windows shows the window, so a dark Glass started with a
-        // light title bar and unreadable title (2026-12-02); switching light
-        // and back fixed it. The same here, once it's on screen.
+        // light title bar and unreadable title (2026-12-02). m5-test87 sent
+        // the theme again 300 ms in, which a slow first start (a new build,
+        // scanned by Defender) beat: the bug came back (m5-test92). Now set
+        // on the window itself once Windows shows it, and again 0.7 s later.
         if self.title_theme_sent < 2 {
-            use egui::{SystemTheme, ViewportCommand};
-            let pair = match self.settings.theme {
-                ThemePreference::Dark => Some((SystemTheme::Light, SystemTheme::Dark)),
-                ThemePreference::Light => Some((SystemTheme::Dark, SystemTheme::Light)),
-                ThemePreference::System => None,
+            let dark = match self.settings.theme {
+                ThemePreference::Dark => true,
+                ThemePreference::Light => false,
+                ThemePreference::System => ctx.global_style().visuals.dark_mode,
             };
-            match pair {
-                None => self.title_theme_sent = 2,
-                Some(_) if self.started.elapsed() < Duration::from_millis(300) => {
-                    ctx.request_repaint_after(Duration::from_millis(100));
-                }
-                Some((other, want)) => {
-                    ctx.send_viewport_cmd(ViewportCommand::SetTheme(
-                        if self.title_theme_sent == 0 {
-                            other
-                        } else {
-                            want
-                        },
-                    ));
-                    self.title_theme_sent += 1;
-                    ctx.request_repaint();
-                }
+            let hwnd = frame_hwnd(frame);
+            let shown = hwnd.is_some_and(|h| unsafe {
+                windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(h).as_bool()
+            });
+            if shown {
+                set_title_dark(hwnd.unwrap_or_default(), dark);
+                self.title_theme_sent += 1;
+                ctx.request_repaint_after(Duration::from_millis(700));
+            } else if self.started.elapsed() < Duration::from_secs(30) {
+                ctx.request_repaint_after(Duration::from_millis(100));
+            } else {
+                self.title_theme_sent = 2;
             }
         }
         // Closing the window while sharing keeps Glass in the tray.
@@ -2594,6 +2591,42 @@ fn disconnect_viewer() {
         if let Ok(h) = FindWindowW(windows::core::w!("GlassViewer"), None) {
             let _ = PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0));
         }
+    }
+}
+
+/// The app window's handle (eframe's, through raw-window-handle).
+fn frame_hwnd(frame: &eframe::Frame) -> Option<windows::Win32::Foundation::HWND> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    match frame.window_handle().ok()?.as_raw() {
+        RawWindowHandle::Win32(h) => Some(windows::Win32::Foundation::HWND(h.hwnd.get() as *mut _)),
+        _ => None,
+    }
+}
+
+/// A dark or light title bar, redrawn now.
+fn set_title_dark(hwnd: windows::Win32::Foundation::HWND, dark: bool) {
+    use windows::core::BOOL;
+    use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SetWindowPos, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+    };
+    let v = BOOL::from(dark);
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            &v as *const BOOL as *const _,
+            std::mem::size_of::<BOOL>() as u32,
+        );
+        let _ = SetWindowPos(
+            hwnd,
+            None,
+            0,
+            0,
+            0,
+            0,
+            SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        );
     }
 }
 

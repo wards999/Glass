@@ -361,11 +361,26 @@ pub fn viewer_size(w: u16, h: u16, scale_pct: u16, hz: u16) -> Option<(u32, u32,
 /// screen is this PC's own size and shape (`own`), for games: they keep
 /// their 16:9 and the viewer letterboxes it, and at the viewer's refresh
 /// each game frame is one refresh there (SPEC §0 B).
+/// The virtual display at twice the viewer's refresh (Settings, the host's
+/// `--vd-double-refresh`; off by default): the viewer always has a fresh
+/// frame for each of its refreshes, as from a PC's own fast screen, rather
+/// than a repeated one now and then as the two clocks drift (2026-12-02:
+/// a pool game from the Mac was smoother on QUIETPC22's own 165 Hz screen
+/// than on the 60 Hz virtual display). The driver offers the new rate from
+/// its next start; until then Windows keeps the viewer's.
+pub static DOUBLE_REFRESH: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
 pub fn size_for(
     mode: u8,
     v: &glass_core::net::ViewerHello,
     own: (u32, u32),
 ) -> Option<(u32, u32, u32)> {
+    let double = DOUBLE_REFRESH.load(std::sync::atomic::Ordering::Relaxed);
+    size_at(mode, v, own).map(|(w, h, hz)| (w, h, if double { (hz * 2).min(240) } else { hz }))
+}
+
+fn size_at(mode: u8, v: &glass_core::net::ViewerHello, own: (u32, u32)) -> Option<(u32, u32, u32)> {
     use glass_core::protocol::{MODE_FIT, MODE_FIT_LARGER, MODE_FIT_MORE_SPACE};
     let scale = v.scale_pct.max(100);
     match mode {
@@ -421,6 +436,29 @@ pub fn try_cli(args: &[String]) -> Res<()> {
     let t = std::time::Instant::now();
     let gpu = super::d3d::Gpu::new_nvidia()?;
     let dda = args.iter().any(|a| a == "--dda");
+    // `--colour`: the same desktop captured from this PC's own screen and
+    // then from the virtual display, measured (2026-12-02: the Mac's view
+    // of the virtual display looked washed out, darker than before it).
+    let colour = args.iter().any(|a| a == "--colour");
+    // `--save DIR`: quarter-size pictures of both, to look at.
+    let save = args
+        .iter()
+        .position(|a| a == "--save")
+        .and_then(|i| args.get(i + 1))
+        .map(|s| s.as_str());
+    if colour {
+        let own = super::capture::monitors()?
+            .into_iter()
+            .next()
+            .ok_or("no screen")?;
+        println!(
+            "own screen {} {}x{}: {}",
+            own.name,
+            own.width,
+            own.height,
+            settled_stats(&gpu, &own, save.map(|d| format!("{d}/own.bmp")).as_deref())?
+        );
+    }
     let vs = Session::start(w, h, hz, &gpu, dda)?;
     println!(
         "on in {:.1} s: {} | now: {:?}",
@@ -436,6 +474,20 @@ pub fn try_cli(args: &[String]) -> Res<()> {
         "  {}x{} @ {} Hz at ({}, {})",
         mon.width, mon.height, mon.refresh_hz, mon.left, mon.top
     );
+    if colour {
+        std::thread::sleep(std::time::Duration::from_millis(3000));
+        println!(
+            "virtual display {} {}x{}: {}",
+            mon.name,
+            mon.width,
+            mon.height,
+            settled_stats(
+                &gpu,
+                &mon,
+                save.map(|d| format!("{d}/virtual.bmp")).as_deref()
+            )?
+        );
+    }
     println!("  adapters now (Glass encodes on: {}):", gpu.name);
     for l in super::d3d::describe_adapters() {
         println!("  {l}");
@@ -526,6 +578,147 @@ pub fn try_cli(args: &[String]) -> Res<()> {
     std::thread::sleep(std::time::Duration::from_millis(800));
     println!("after: {:?}", names());
     Ok(())
+}
+
+/// A frame of `mon` captured after 1 s of frames (so the desktop is drawn),
+/// measured: its format, average brightness (0-255, BT.709 weights), the
+/// darkest and brightest 1 %, and the average red, green and blue.
+fn settled_stats(
+    gpu: &super::d3d::Gpu,
+    mon: &super::capture::Monitor,
+    save: Option<&str>,
+) -> Res<String> {
+    use windows::Win32::Graphics::Direct3D11::{
+        D3D11_CPU_ACCESS_READ, D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_READ, D3D11_TEXTURE2D_DESC,
+        D3D11_USAGE_STAGING,
+    };
+    let mut c = super::capture::Capture::start(gpu, mon, false)?;
+    c.refresh();
+    let t0 = std::time::Instant::now();
+    let mut last = None;
+    while t0.elapsed() < std::time::Duration::from_millis(1200) {
+        c.wait(50);
+        while let Ok(Some(f)) = c.next_frame() {
+            last = Some(f);
+        }
+    }
+    let f = last.ok_or("no frame came")?;
+    let mut d = D3D11_TEXTURE2D_DESC::default();
+    unsafe { f.texture.GetDesc(&mut d) };
+    if d.Format != windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM {
+        return Ok(format!(
+            "format {:?}: not 8-bit BGRA, not measured",
+            d.Format
+        ));
+    }
+    let want = D3D11_TEXTURE2D_DESC {
+        ArraySize: 1,
+        MipLevels: 1,
+        Usage: D3D11_USAGE_STAGING,
+        BindFlags: 0,
+        CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+        MiscFlags: 0,
+        ..d
+    };
+    let mut st = None;
+    unsafe { gpu.device.CreateTexture2D(&want, None, Some(&mut st))? };
+    let st = st.ok_or("no staging texture")?;
+    let (w, h) = (
+        f.size.0.min(d.Width) as usize,
+        f.size.1.min(d.Height) as usize,
+    );
+    let mut hist = [0u64; 256];
+    let (mut sr, mut sg, mut sb, mut n) = (0u64, 0u64, 0u64, 0u64);
+    // The taskbar (the bottom 40 rows): the same on both screens.
+    let (mut tr, mut tg, mut tb, mut tn) = (0u64, 0u64, 0u64, 0u64);
+    // A quarter-size copy, bottom-up BGR rows, for a .bmp.
+    let (qw, qh) = (w / 4, h / 4);
+    let mut small = vec![0u8; qw * 3 * qh];
+    unsafe {
+        let ctx = gpu.device.GetImmediateContext()?;
+        ctx.CopyResource(&st, &f.texture);
+        let mut m = D3D11_MAPPED_SUBRESOURCE::default();
+        ctx.Map(&st, 0, D3D11_MAP_READ, 0, Some(&mut m))?;
+        for y in (0..h).step_by(2) {
+            let row = std::slice::from_raw_parts(
+                (m.pData as *const u8).add(y * m.RowPitch as usize),
+                w * 4,
+            );
+            if y % 4 == 0 && y / 4 < qh {
+                let out = (qh - 1 - y / 4) * qw * 3;
+                for x in 0..qw {
+                    small[out + x * 3..out + x * 3 + 3].copy_from_slice(&row[x * 16..x * 16 + 3]);
+                }
+            }
+            if y + 40 >= h {
+                for px in row.as_chunks::<4>().0 {
+                    tb += px[0] as u64;
+                    tg += px[1] as u64;
+                    tr += px[2] as u64;
+                    tn += 1;
+                }
+            }
+            for px in row.as_chunks::<4>().0.iter().step_by(2) {
+                let (b, g, r) = (px[0] as u64, px[1] as u64, px[2] as u64);
+                sr += r;
+                sg += g;
+                sb += b;
+                n += 1;
+                let y = (2126 * r + 7152 * g + 722 * b) / 10_000;
+                hist[y.min(255) as usize] += 1;
+            }
+        }
+        ctx.Unmap(&st, 0);
+    }
+    if let Some(path) = save {
+        let row = (qw * 3).div_ceil(4) * 4;
+        let mut b = Vec::with_capacity(54 + row * qh);
+        let size = (54 + row * qh) as u32;
+        b.extend_from_slice(b"BM");
+        b.extend_from_slice(&size.to_le_bytes());
+        b.extend_from_slice(&[0; 4]);
+        b.extend_from_slice(&54u32.to_le_bytes());
+        b.extend_from_slice(&40u32.to_le_bytes());
+        b.extend_from_slice(&(qw as i32).to_le_bytes());
+        b.extend_from_slice(&(qh as i32).to_le_bytes());
+        b.extend_from_slice(&1u16.to_le_bytes());
+        b.extend_from_slice(&24u16.to_le_bytes());
+        b.extend_from_slice(&[0; 24]);
+        for y in 0..qh {
+            b.extend_from_slice(&small[y * qw * 3..(y + 1) * qw * 3]);
+            b.resize(b.len() + row - qw * 3, 0);
+        }
+        std::fs::write(path, b)?;
+    }
+    let tn = tn.max(1);
+    let n = n.max(1);
+    let pct = |p: f64| {
+        let target = (n as f64 * p) as u64;
+        let mut acc = 0;
+        hist.iter()
+            .position(|&c| {
+                acc += c;
+                acc > target
+            })
+            .unwrap_or(255)
+    };
+    let mean = hist
+        .iter()
+        .enumerate()
+        .map(|(v, &c)| v as u64 * c)
+        .sum::<u64>() as f64
+        / n as f64;
+    Ok(format!(
+        "8-bit BGRA | brightness average {mean:.1}, darkest 1% {}, brightest 1% {} | red {:.1} green {:.1} blue {:.1} | taskbar red {:.1} green {:.1} blue {:.1}",
+        pct(0.01),
+        pct(0.99),
+        sr as f64 / n as f64,
+        sg as f64 / n as f64,
+        sb as f64 / n as f64,
+        tr as f64 / tn as f64,
+        tg as f64 / tn as f64,
+        tb as f64 / tn as f64
+    ))
 }
 
 fn names() -> Vec<String> {

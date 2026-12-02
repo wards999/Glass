@@ -113,6 +113,9 @@ pub(crate) struct Args {
     /// off: the viewer gets this PC's own screen; 2026-12-01, to compare a
     /// game's smoothness with and without it).
     pub(crate) virtual_display: bool,
+    /// The virtual display at twice the viewer's refresh
+    /// (`--vd-double-refresh`; `vscreen::DOUBLE_REFRESH`).
+    pub(crate) vd_double: bool,
     /// The service's pipes to its helpers (ADR 0017): their name prefix.
     pub(crate) pipes: String,
     pub(crate) out: String,
@@ -134,6 +137,7 @@ pub(crate) fn parse(args: &[String]) -> Res<Args> {
         clipboard: true,
         anywhere: false,
         virtual_display: true,
+        vd_double: false,
         pipes: "Glass".to_string(),
         out: String::new(),
     };
@@ -154,6 +158,7 @@ pub(crate) fn parse(args: &[String]) -> Res<Args> {
             "--no-clipboard" => a.clipboard = false,
             "--anywhere" => a.anywhere = true,
             "--no-virtual-display" => a.virtual_display = false,
+            "--vd-double-refresh" => a.vd_double = true,
             "--pipes" => a.pipes = val()?.to_string(),
             "--chroma" => {
                 a.chroma444 = match val()?.as_str() {
@@ -1251,6 +1256,7 @@ pub(crate) fn media_session<V: ViewerLink>(
     // View modes (the viewer's Ctrl+Alt+Shift+R or menu): each one is the
     // virtual display at another size, rebuilt when the viewer switches.
     let modes = vdisplay::installed() && !scorecard && a.virtual_display;
+    vscreen::DOUBLE_REFRESH.store(a.vd_double, Ordering::Relaxed);
     let mut mode = session.viewer().mode;
     let mut chroma_pref: Option<bool> = None;
     let (base_w, base_h, base_fps) = (w, h, fps);

@@ -213,10 +213,8 @@ struct GlassApp {
     settings: Settings,
     machines: Vec<Machine>,
     last_scan: Instant,
-    /// When the window first drew: the title bar's theme is sent again
-    /// once Windows shows it (`logic`).
-    started: Instant,
-    title_theme_sent: u8,
+    /// The title bar's theme as last set (`set_title_dark`).
+    title_dark: Option<bool>,
     address: String,
     show_address: bool,
     /// The address being connected to (its row shows a spinner).
@@ -294,6 +292,20 @@ pub fn run(share: bool) -> Res<()> {
             let ctx = cc.egui_ctx.clone();
             style(&ctx);
             ctx.set_theme(settings.theme);
+            // The title bar's theme before Windows first shows the window:
+            // otherwise it shows light and Windows may not redraw it.
+            let title = {
+                use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+                match cc.window_handle().map(|h| h.as_raw()) {
+                    Ok(RawWindowHandle::Win32(h)) => {
+                        let hwnd = windows::Win32::Foundation::HWND(h.hwnd.get() as *mut _);
+                        let dark = title_dark(settings.theme, &ctx);
+                        set_title_dark(hwnd, dark);
+                        Some(dark)
+                    }
+                    _ => None,
+                }
+            };
             let (tx, rx) = channel();
             let wake = Wake { tx, ctx };
             *TRAY_WAKE.get_or_init(|| Mutex::new(None)).lock().unwrap() = Some(wake.clone());
@@ -312,8 +324,7 @@ pub fn run(share: bool) -> Res<()> {
                 settings,
                 machines: Vec::new(),
                 last_scan: Instant::now() - Duration::from_secs(10),
-                started: Instant::now(),
-                title_theme_sent: 0,
+                title_dark: title,
                 address,
                 show_address: false,
                 connecting: None,
@@ -1830,30 +1841,14 @@ impl eframe::App for GlassApp {
         while let Ok(m) = self.rx.try_recv() {
             self.handle(ctx, m);
         }
-        // The title bar: the theme egui sends with the first frame comes
-        // before Windows shows the window, so a dark Glass started with a
-        // light title bar and unreadable title (2026-12-02). m5-test87 sent
-        // the theme again 300 ms in, which a slow first start (a new build,
-        // scanned by Defender) beat: the bug came back (m5-test92). Now set
-        // on the window itself once Windows shows it, and again 0.7 s later.
-        if self.title_theme_sent < 2 {
-            let dark = match self.settings.theme {
-                ThemePreference::Dark => true,
-                ThemePreference::Light => false,
-                ThemePreference::System => ctx.global_style().visuals.dark_mode,
-            };
-            let hwnd = frame_hwnd(frame);
-            let shown = hwnd.is_some_and(|h| unsafe {
-                windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(h).as_bool()
-            });
-            if shown {
-                set_title_dark(hwnd.unwrap_or_default(), dark);
-                self.title_theme_sent += 1;
-                ctx.request_repaint_after(Duration::from_millis(700));
-            } else if self.started.elapsed() < Duration::from_secs(30) {
-                ctx.request_repaint_after(Duration::from_millis(100));
-            } else {
-                self.title_theme_sent = 2;
+        // The title bar follows the theme: set before the window first
+        // shows, and again whenever the theme changes (the sun/moon button,
+        // Settings, Windows' own for System). See `set_title_dark`.
+        let dark = title_dark(self.settings.theme, ctx);
+        if self.title_dark != Some(dark) {
+            if let Some(h) = frame_hwnd(frame) {
+                set_title_dark(h, dark);
+                self.title_dark = Some(dark);
             }
         }
         // Closing the window while sharing keeps Glass in the tray.
@@ -2603,12 +2598,26 @@ fn frame_hwnd(frame: &eframe::Frame) -> Option<windows::Win32::Foundation::HWND>
     }
 }
 
-/// A dark or light title bar, redrawn now.
+/// Whether the title bar should be dark for `theme`.
+fn title_dark(theme: ThemePreference, ctx: &egui::Context) -> bool {
+    match theme {
+        ThemePreference::Dark => true,
+        ThemePreference::Light => false,
+        ThemePreference::System => ctx.global_style().visuals.dark_mode,
+    }
+}
+
+/// A dark or light title bar, redrawn now. Setting the attribute alone
+/// left the bar light on screen (m5-test94, started by a double-click):
+/// Windows redraws the caption when the window's active state is re-sent,
+/// so that is done here too.
 fn set_title_dark(hwnd: windows::Win32::Foundation::HWND, dark: bool) {
     use windows::core::BOOL;
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
     use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
     use windows::Win32::UI::WindowsAndMessaging::{
-        SetWindowPos, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+        GetForegroundWindow, IsWindowVisible, SendMessageW, SetWindowPos, SWP_FRAMECHANGED,
+        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WM_NCACTIVATE,
     };
     let v = BOOL::from(dark);
     unsafe {
@@ -2627,6 +2636,21 @@ fn set_title_dark(hwnd: windows::Win32::Foundation::HWND, dark: bool) {
             0,
             SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
         );
+        if IsWindowVisible(hwnd).as_bool() {
+            let active = GetForegroundWindow() == hwnd;
+            let _ = SendMessageW(
+                hwnd,
+                WM_NCACTIVATE,
+                Some(WPARAM(usize::from(!active))),
+                Some(LPARAM(0)),
+            );
+            let _ = SendMessageW(
+                hwnd,
+                WM_NCACTIVATE,
+                Some(WPARAM(usize::from(active))),
+                Some(LPARAM(0)),
+            );
+        }
     }
 }
 

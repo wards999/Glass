@@ -1516,6 +1516,19 @@ typedef struct {
    * or a stall left more than the target waiting.
    */
   uint64_t skipped_ms;
+  /**
+   * Pauses in the sound's arrival (it comes every 10 ms): over 30 ms,
+   * over 60 ms, and the longest (ms). A Mac's Wi-Fi leaves its channel
+   * now and then (AirDrop/Handoff), holding packets back (2026-12-02:
+   * 121 gaps in 6.5 min on the Mac, no packets lost).
+   */
+  uint32_t arrival_pauses_30;
+  uint32_t arrival_pauses_60;
+  uint32_t arrival_pause_max_ms;
+  /**
+   * The steadier buffer was on (`AudioReceiver::set_steady`).
+   */
+  bool steady;
 } GLASS_AudioStats;
 
 /**
@@ -2573,6 +2586,15 @@ size_t glass_client_test_link_text(const GLASS_Client *c, char *buf, size_t len)
  * `c` from `glass_client_connect`.
  */
 void glass_client_set_audio_min_target(const GLASS_Client *c, uint64_t us);
+
+/**
+ * The steadier sound buffer: grows further after a gap and shrinks more
+ * slowly (more delay, fewer gaps; the viewer's setting).
+ *
+ * # Safety
+ * `c` from `glass_client_connect`.
+ */
+void glass_client_set_audio_steady(const GLASS_Client *c, bool on);
 
 /**
  * What the sound did so far (M4b).

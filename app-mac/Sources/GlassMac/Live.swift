@@ -253,6 +253,8 @@ final class LiveViewer: NSObject, NSWindowDelegate {
                              fullColourOK: Int32(client.hostCaps) & GLASS_HOST_CAP_444 != 0)
         bar.onCommand = { [weak self] c in self?.barCommand(c) }
         bar.setSound(on: soundOn, volume: soundVolume, offOnHost: soundOffOnHost)
+        // Settings -> Sound buffer: Steadiest (a trial).
+        client.setAudioSteady(UserDefaults.standard.bool(forKey: "soundSteady"))
         // Off from the last session: tell the host at once (v21).
         if !soundOn { client.setSoundMode(soundMode) }
         bar.isHidden = true

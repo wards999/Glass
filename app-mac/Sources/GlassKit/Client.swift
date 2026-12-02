@@ -201,6 +201,11 @@ public final class GlassClient {
     }
 
     /// Hold at least `us` of sound, to wait for a slower picture (M4b).
+    /// The steadier sound buffer (more delay, fewer gaps; a setting).
+    public func setAudioSteady(_ on: Bool) {
+        with(()) { glass_client_set_audio_steady($0, on) }
+    }
+
     public func setAudioMinTarget(_ us: UInt64) {
         with(()) { glass_client_set_audio_min_target($0, us) }
     }

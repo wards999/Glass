@@ -1860,6 +1860,16 @@ pub unsafe extern "C" fn glass_client_set_audio_min_target(c: *const Client, us:
     (*c).set_audio_min_target(us);
 }
 
+/// The steadier sound buffer: grows further after a gap and shrinks more
+/// slowly (more delay, fewer gaps; the viewer's setting).
+///
+/// # Safety
+/// `c` from `glass_client_connect`.
+#[no_mangle]
+pub unsafe extern "C" fn glass_client_set_audio_steady(c: *const Client, on: bool) {
+    (*c).set_audio_steady(on);
+}
+
 /// What the sound did so far (M4b).
 ///
 /// # Safety

@@ -320,6 +320,15 @@ pub struct AudioStats {
     /// Sound skipped to catch up (ms): after the output was late to start,
     /// or a stall left more than the target waiting.
     pub skipped_ms: u64,
+    /// Pauses in the sound's arrival (it comes every 10 ms): over 30 ms,
+    /// over 60 ms, and the longest (ms). A Mac's Wi-Fi leaves its channel
+    /// now and then (AirDrop/Handoff), holding packets back (2026-12-02:
+    /// 121 gaps in 6.5 min on the Mac, no packets lost).
+    pub arrival_pauses_30: u32,
+    pub arrival_pauses_60: u32,
+    pub arrival_pause_max_ms: u32,
+    /// The steadier buffer was on (`AudioReceiver::set_steady`).
+    pub steady: bool,
 }
 
 /// The viewer's results line (the same on both platforms).
@@ -328,7 +337,7 @@ pub fn describe(s: &AudioStats) -> String {
         return "sound (M4b): none came".into();
     }
     format!(
-        "sound (M4b): {} frames played ({} rebuilt from a later packet, {} resent; {} asks) | concealed {} | gaps {} | queued {} ms (target {}), skipped {} ms to catch up | drift {:+} ppm | latency {} ms + the output's",
+        "sound (M4b): {} frames played ({} rebuilt from a later packet, {} resent; {} asks) | concealed {} | gaps {} | queued {} ms (target {}{}), skipped {} ms to catch up | drift {:+} ppm | latency {} ms + the output's | arrival paused over 30 ms {} times, over 60 ms {} (longest {} ms)",
         s.frames,
         s.from_redundancy,
         s.from_resend,
@@ -337,9 +346,13 @@ pub fn describe(s: &AudioStats) -> String {
         s.underruns,
         s.queued_ms,
         s.target_ms,
+        if s.steady { ", steadiest" } else { "" },
         s.skipped_ms,
         s.drift_ppm,
-        s.latency_ms
+        s.latency_ms,
+        s.arrival_pauses_30,
+        s.arrival_pauses_60,
+        s.arrival_pause_max_ms
     )
 }
 
@@ -347,6 +360,11 @@ const SLOTS: usize = 64;
 const START_TARGET_US: u64 = 30_000;
 const MIN_TARGET_US: u64 = 20_000;
 const MAX_TARGET_US: u64 = 50_000;
+/// The steadier buffer (`set_steady`): up in bigger steps, to more, and
+/// down only after a longer calm, for links that pause now and then.
+const STEADY_STEP_US: u64 = 10_000;
+const STEADY_MAX_US: u64 = 120_000;
+const STEADY_CALM_US: u64 = 30_000_000;
 /// How much sound may be held to wait for a slow picture.
 const SYNC_MAX_US: u64 = 80_000;
 /// Conceal the next frame only when the buffer is this low and it hasn't come.
@@ -409,6 +427,8 @@ pub struct AudioReceiver {
     /// The least the target may be (µs): set so the sound isn't ahead of
     /// a slower picture ([`Self::set_min_target`]).
     sync_floor_us: u64,
+    /// The steadier buffer (the viewer's setting).
+    steady: bool,
     pub stats: AudioStats,
 }
 
@@ -448,6 +468,7 @@ impl AudioReceiver {
             latency_avg: 0.0,
             fade_left: 0,
             sync_floor_us: MIN_TARGET_US,
+            steady: false,
             stats: AudioStats::default(),
         })
     }
@@ -466,6 +487,13 @@ impl AudioReceiver {
     /// noticeable than late).
     pub fn set_min_target(&mut self, us: u64) {
         self.sync_floor_us = us.clamp(MIN_TARGET_US, SYNC_MAX_US);
+    }
+
+    /// The steadier buffer: grows in bigger steps after a gap, to 120 ms,
+    /// and shrinks only after 30 s without one. More delay, fewer gaps.
+    pub fn set_steady(&mut self, on: bool) {
+        self.steady = on;
+        self.stats.steady = on;
     }
 
     /// `host clock - local clock` (µs), for the latency measurement.
@@ -502,6 +530,17 @@ impl AudioReceiver {
         }
         if self.next.is_none() {
             self.next = Some(p.seq);
+        }
+        if self.last_push_us > 0 {
+            let gap = now_us.saturating_sub(self.last_push_us);
+            if gap > 30_000 {
+                self.stats.arrival_pauses_30 += 1;
+            }
+            if gap > 60_000 {
+                self.stats.arrival_pauses_60 += 1;
+            }
+            self.stats.arrival_pause_max_ms =
+                self.stats.arrival_pause_max_ms.max((gap / 1_000) as u32);
         }
         self.last_push_us = now_us;
         self.ring.active.store(true, Ordering::Relaxed);
@@ -553,9 +592,20 @@ impl AudioReceiver {
             self.last_underruns = u;
             // Small steps, quick to come back (m5-test4: 5 concealed and a
             // gap left 35 ms of margin, keeping the sound 18 ms behind).
-            self.loss_target_us = (self.loss_target_us + 5_000).min(MAX_TARGET_US);
+            let (step, cap) = if self.steady {
+                (STEADY_STEP_US, STEADY_MAX_US)
+            } else {
+                (5_000, MAX_TARGET_US)
+            };
+            self.loss_target_us = (self.loss_target_us + step).min(cap);
             self.calm_since_us = now_us;
-        } else if now_us.saturating_sub(self.calm_since_us) > 5_000_000 {
+        } else if now_us.saturating_sub(self.calm_since_us)
+            > if self.steady {
+                STEADY_CALM_US
+            } else {
+                5_000_000
+            }
+        {
             self.loss_target_us = self.loss_target_us.saturating_sub(5_000).max(MIN_TARGET_US);
             self.calm_since_us = now_us;
         }
@@ -602,7 +652,12 @@ impl AudioReceiver {
                 // It really didn't come: conceal (Opus fades it in), no
                 // click, and make room so the next burst is covered.
                 self.stats.concealed += 1;
-                self.loss_target_us = (self.loss_target_us + 2_000).min(MAX_TARGET_US);
+                let cap = if self.steady {
+                    STEADY_MAX_US
+                } else {
+                    MAX_TARGET_US
+                };
+                self.loss_target_us = (self.loss_target_us + 2_000).min(cap);
                 self.target_us = self.loss_target_us.max(self.sync_floor_us);
                 self.calm_since_us = now_us;
                 self.dec.decode_float(&[], &mut self.pcm, false)

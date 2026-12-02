@@ -1970,6 +1970,8 @@ struct ClientShared {
     audio_stats: Mutex<crate::audio::AudioStats>,
     /// The least sound to hold (µs), so it isn't ahead of the picture.
     audio_floor: AtomicU64,
+    /// The steadier sound buffer (the viewer's setting).
+    audio_steady: AtomicBool,
     /// The weak-link test mode (Mbps, 0 = off), what it dropped, when the
     /// session started, and each time it was switched (µs into the
     /// session, Mbps).
@@ -2293,6 +2295,7 @@ impl Client {
             audio_ring: Mutex::new(None),
             audio_stats: Mutex::new(Default::default()),
             audio_floor: AtomicU64::new(0),
+            audio_steady: AtomicBool::new(false),
             test_link: AtomicU32::new(0),
             test_dropped: AtomicU64::new(0),
             started_us: clock::now_us(),
@@ -2623,6 +2626,11 @@ impl Client {
         self.shared.audio_floor.store(us, Ordering::Relaxed);
     }
 
+    /// The steadier sound buffer (more delay, fewer gaps; a setting).
+    pub fn set_audio_steady(&self, on: bool) {
+        self.shared.audio_steady.store(on, Ordering::Relaxed);
+    }
+
     /// What the sound did so far (M4b).
     pub fn audio_stats(&self) -> crate::audio::AudioStats {
         *lock(&self.shared.audio_stats)
@@ -2744,6 +2752,7 @@ fn spawn_receiver(
             if let Some(a) = audio.as_mut() {
                 a.set_rtt(sh.last_rtt.load(Ordering::Relaxed));
                 a.set_min_target(sh.audio_floor.load(Ordering::Relaxed));
+                a.set_steady(sh.audio_steady.load(Ordering::Relaxed));
                 a.set_clock_offset(
                     sh.clock_valid
                         .load(Ordering::Acquire)

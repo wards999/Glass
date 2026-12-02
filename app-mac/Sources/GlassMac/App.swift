@@ -366,6 +366,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let soundNote = NSTextField(wrappingLabelWithString: "While viewing, the other computer's sound plays here and its own speakers are silent. Turn it off from Sound in the viewer's bar (which also sets the volume). Silent on both: then nothing plays anywhere. Play on the host: it plays on the other computer's own speakers instead. Changes apply from the next session.")
         soundNote.font = .systemFont(ofSize: 11)
         soundNote.textColor = .secondaryLabelColor
+        let soundBuffer = NSSegmentedControl(labels: ["Lowest delay", "Steadiest"], trackingMode: .selectOne,
+                                             target: self, action: #selector(pickSoundBuffer(_:)))
+        soundBuffer.selectedSegment = UserDefaults.standard.bool(forKey: "soundSteady") ? 1 : 0
+        soundBuffer.segmentDistribution = .fillEqually
+        let bufferNote = NSTextField(wrappingLabelWithString: "How much of the other computer's sound this Mac holds in hand. Lowest delay: as little as works, so the sound stays closest to the picture. Steadiest: more after any gap, kept for longer, for Wi-Fi that pauses now and then (a Mac's AirDrop and Handoff can do that): fewer gaps, a little more delay. A trial: compare both. Applies from the next session.")
+        bufferNote.font = .systemFont(ofSize: 11)
+        bufferNote.textColor = .secondaryLabelColor
         let network = NSSegmentedControl(labels: ["Local network and VPN", "Anywhere"], trackingMode: .selectOne,
                                          target: self, action: #selector(pickNetwork(_:)))
         network.selectedSegment = UserDefaults.standard.bool(forKey: "acceptAnywhere") ? 1 : 0
@@ -386,6 +393,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                                heading("Clipboard"), clipboard, clipNote,
                                heading("Resolution"), resolution, resNote,
                                heading("Sound off in the viewer"), soundOff, soundNote,
+                               heading("Sound buffer"), soundBuffer, bufferNote,
                                heading("Network"), network, netNote,
                                heading("Session results"), resultsButton,
                                heading("Paired devices")]
@@ -463,6 +471,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     @objc private func pickResolution(_ sender: NSSegmentedControl) {
         UserDefaults.standard.set(sender.selectedSegment == 1, forKey: "autoResolution")
+    }
+
+    @objc private func pickSoundBuffer(_ sender: NSSegmentedControl) {
+        UserDefaults.standard.set(sender.selectedSegment == 1, forKey: "soundSteady")
     }
 
     @objc private func pickSoundOff(_ sender: NSSegmentedControl) {

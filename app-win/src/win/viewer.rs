@@ -1918,6 +1918,7 @@ impl Ui {
             self.fullscreen,
             self.sh.show_stats.load(Ordering::Relaxed),
             c.test_link(),
+            (self.sh.game_mouse.load(Ordering::Relaxed), self.relative),
             &status,
             match c.host_os() {
                 HOST_OS_MAC => "Mac's screen",
@@ -2242,6 +2243,16 @@ impl Ui {
                     if on { "on, 15 Mbps" } else { "off" }
                 );
                 self.tick_stats();
+            }
+            bar::ID_GAME_MOUSE => {
+                let on = !self.sh.game_mouse.load(Ordering::Relaxed);
+                self.sh.game_mouse.store(on, Ordering::Relaxed);
+                println!(
+                    "Game mouse {} for this session.",
+                    if on { "allowed" } else { "off" }
+                );
+                self.update_relative();
+                self.update_bar();
             }
             bar::ID_KEYS => self.keys_menu(),
             bar::ID_RATE => self.rate_menu(),
@@ -2629,10 +2640,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         return Some(LRESULT(0));
                     }
                     if vk == VK_M.0 {
-                        let on = !ui.sh.game_mouse.load(Ordering::Relaxed);
-                        ui.sh.game_mouse.store(on, Ordering::Relaxed);
-                        println!("Game mouse {} for this session.", if on { "allowed" } else { "off" });
-                        ui.update_relative();
+                        let _ = PostMessageW(
+                            Some(hwnd),
+                            bar::WM_BAR_COMMAND,
+                            WPARAM(bar::ID_GAME_MOUSE),
+                            LPARAM(0),
+                        );
                         return Some(LRESULT(0));
                     }
                     if vk == VK_S.0 {

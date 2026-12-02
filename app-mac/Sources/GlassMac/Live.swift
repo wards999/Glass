@@ -414,6 +414,7 @@ final class LiveViewer: NSObject, NSWindowDelegate {
     func toggleGameMouse() {
         gameMouse.toggle()
         updateRelative()
+        updateBar()
     }
 
     /// Game mouse on while wanted, a game on the host holds its pointer and
@@ -712,7 +713,8 @@ final class LiveViewer: NSObject, NSWindowDelegate {
         let status = "\(client.hostName)  ·  \(i.width)x\(i.height)  ·  \(client.is444 ? "4:4:4" : "4:2:0")  ·  round trip \(Int((Double(st.last_rtt_us) / 1000).rounded())) ms"
         lastBarUpdate = GlassClock.nowUs()
         bar?.update(mode: i.mode, fullColour: client.is444, fullScreen: window.styleMask.contains(.fullScreen),
-                    statsShown: !statsHidden, pcKeys: pcStyleModifiers, testLinkMbps: client.testLink, status: status)
+                    statsShown: !statsHidden, pcKeys: pcStyleModifiers, testLinkMbps: client.testLink,
+                    gameMouse: (gameMouse, relative), status: status)
     }
 
     /// Where the host's sound goes now (v21).
@@ -758,6 +760,8 @@ final class LiveViewer: NSObject, NSWindowDelegate {
             }
         case .testLink:
             toggleTestLink()
+        case .gameMouse:
+            toggleGameMouse()
         case .keys(let keys):
             client.releaseAll()
             for k in keys { client.key(k, down: true) }

@@ -6,7 +6,7 @@ import AppKit
 /// Controls never take keyboard focus, so typing keeps going to the host.
 final class ControlBar: NSVisualEffectView {
     enum Command {
-        case view(UInt8), colour(Bool), fullScreen, stats, pcKeys, testLink, disconnect
+        case view(UInt8), colour(Bool), fullScreen, stats, pcKeys, testLink, gameMouse, disconnect
         /// HID keys to press in order and release in reverse (the Keys menu).
         case keys([UInt8])
         /// The Rate menu (v19): at most this many frames a second, 0 none.
@@ -22,6 +22,8 @@ final class ControlBar: NSVisualEffectView {
     private let colour = NSSegmentedControl()
     private let full = NSButton()
     private let stats = NSButton()
+    /// Game mouse allowed for this session (a trial; ⌃⌥⌘M).
+    private let gameMouse = NSButton()
     private let pin = NSButton()
     /// The Keys menu: shortcuts macOS keeps for itself, sent to the host on
     /// a click (as on the Windows viewer, ADR 0029).
@@ -160,6 +162,7 @@ final class ControlBar: NSVisualEffectView {
         soundMenu.action = #selector(soundChosen)
         soundMenu.toolTip = "The other computer's sound, played here: on or off, and how loud. Where it goes while off is in Settings."
 
+        button(gameMouse, "Game mouse", #selector(gameMouseTapped), toggle: true)
         button(stats, "Stats", #selector(statsTapped), toggle: true)
         button(testLink, "Weak Wi-Fi test", #selector(testLinkTapped), toggle: true)
         testLink.toolTip = "Test mode: what arrives goes through a pretend 15 Mbps link, to try rate control. Logged in the results."
@@ -172,7 +175,7 @@ final class ControlBar: NSVisualEffectView {
         status.lineBreakMode = .byTruncatingTail
         status.setContentCompressionResistancePriority(.init(1), for: .horizontal)
 
-        for c in [views, colour, full, keysMenu, rateMenu, soundMenu, stats, testLink, pin, disconnect] as [NSControl] { c.refusesFirstResponder = true }
+        for c in [views, colour, full, keysMenu, rateMenu, soundMenu, gameMouse, stats, testLink, pin, disconnect] as [NSControl] { c.refusesFirstResponder = true }
         // What each control does, on the status line while hovered. The
         // tooltips said some of it, but only after a wait.
         let viewText: [UInt8: String] = [
@@ -194,6 +197,7 @@ final class ControlBar: NSVisualEffectView {
             (keysMenu, { _ in keysText }),
             (rateMenu, { _ in "How many pictures a second the other computer sends at most." }),
             (soundMenu, { _ in "The other computer's sound here: on or off, and how loud." }),
+            (gameMouse, { _ in "Game mouse: when a game on the other computer hides its pointer, this mouse moves it directly, for aiming and looking around (⌃⌥⌘M)." }),
             (stats, { _ in "Show or hide the numbers: delay, frame rate, bandwidth (⌃⌥⌘S)." }),
             (testLink, { _ in "Test mode: what arrives goes through a pretend 15 Mbps link, to try rate control." }),
             (pin, { _ in "Keep this bar open." }),
@@ -201,7 +205,7 @@ final class ControlBar: NSVisualEffectView {
         ]
         // Only one view to pick (a PC host shares its own screen): no switch.
         views.isHidden = modes.count < 2
-        let buttons = NSStackView(views: [views, colour, full, keysMenu, rateMenu, soundMenu, stats, testLink, pin, disconnect])
+        let buttons = NSStackView(views: [views, colour, full, keysMenu, rateMenu, soundMenu, gameMouse, stats, testLink, pin, disconnect])
         buttons.orientation = .horizontal
         buttons.spacing = 8
         // The status on its own line under the buttons: the bar had grown
@@ -229,7 +233,9 @@ final class ControlBar: NSVisualEffectView {
 
     override var acceptsFirstResponder: Bool { false }
 
-    func update(mode: UInt8, fullColour: Bool, fullScreen: Bool, statsShown: Bool, pcKeys: Bool, testLinkMbps: UInt32, status text: String) {
+    func update(mode: UInt8, fullColour: Bool, fullScreen: Bool, statsShown: Bool, pcKeys: Bool, testLinkMbps: UInt32, gameMouse game: (allowed: Bool, inUse: Bool), status text: String) {
+        gameMouse.state = game.allowed ? .on : .off
+        gameMouse.title = game.inUse ? "Game mouse · in use" : "Game mouse"
         if let i = modes.firstIndex(of: mode) { views.selectedSegment = i }
         colour.selectedSegment = fullColour ? 1 : 0
         full.title = fullScreen ? "Window" : "Full screen"
@@ -286,6 +292,7 @@ final class ControlBar: NSVisualEffectView {
     @objc private func colourChanged() { onCommand(.colour(colour.selectedSegment == 1)) }
     @objc private func fullTapped() { onCommand(.fullScreen) }
     @objc private func statsTapped() { onCommand(.stats) }
+    @objc private func gameMouseTapped() { onCommand(.gameMouse) }
     @objc private func testLinkTapped() { onCommand(.testLink) }
     @objc private func keysChosen() {
         guard let tag = keysMenu.selectedItem?.tag else { return }

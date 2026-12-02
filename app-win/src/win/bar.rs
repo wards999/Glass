@@ -49,6 +49,8 @@ pub const ID_KEYS: usize = 125;
 pub const ID_RATE: usize = 126;
 /// The Sound menu (v21): on/off, the volume, where it plays when off.
 pub const ID_SOUND: usize = 127;
+/// Game mouse allowed for this session (a trial; Ctrl+Alt+Shift+M).
+pub const ID_GAME_MOUSE: usize = 128;
 
 /// The part of `client` (screen coordinates) that is on `owner`'s monitor:
 /// the handle and the bar stay inside it, so they're never off screen when
@@ -370,6 +372,7 @@ fn describe(id: usize) -> Option<&'static str> {
         ID_KEYS => "Send shortcuts this PC keeps for itself (Win, Alt+Tab, Ctrl+Alt+Del) to the other computer.",
         ID_RATE => "How many pictures a second the other computer sends.",
         ID_SOUND => "The other computer's sound here: on or off, and how loud.",
+        ID_GAME_MOUSE => "Game mouse: when a game on the other computer hides its pointer, this mouse moves it directly, for aiming and looking around (Ctrl+Alt+Shift+M).",
         ID_STATS => "Show or hide the numbers: delay, frame rate, bandwidth (Ctrl+Alt+Shift+S).",
         ID_PIN => "Keep this bar open.",
         ID_DISCONNECT => "End the session (Ctrl+Alt+Shift+Q).",
@@ -572,6 +575,7 @@ impl Bar {
                 item(ID_KEYS, "Keys \u{25BE}", 0, false),
                 item(ID_RATE, "Rate \u{25BE}", 0, false),
                 item(ID_SOUND, "Sound \u{25BE}", 0, false),
+                item(ID_GAME_MOUSE, "Game mouse", 0, false),
                 item(ID_STATS, "Stats", 0, false),
                 item(ID_TEST_LINK, "Weak Wi-Fi test", 0, false),
                 item(ID_PIN, "Pin", 0, false),
@@ -644,6 +648,7 @@ impl Bar {
         fullscreen: bool,
         stats: bool,
         test_link: u32,
+        game_mouse: (bool, bool),
         status: &str,
         host_screen: &str,
         sound: &str,
@@ -675,6 +680,16 @@ impl Bar {
                 }
                 ID_FULLSCREEN => i.label = if fullscreen { "Window" } else { "Full screen" }.into(),
                 ID_STATS => i.on = stats,
+                ID_GAME_MOUSE => {
+                    // (allowed, in use right now)
+                    i.on = game_mouse.0;
+                    i.label = if game_mouse.1 {
+                        "Game mouse \u{00B7} in use"
+                    } else {
+                        "Game mouse"
+                    }
+                    .into();
+                }
                 ID_TEST_LINK => {
                     i.on = test_link > 0;
                     i.label = if test_link > 0 {

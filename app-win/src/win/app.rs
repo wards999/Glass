@@ -204,6 +204,10 @@ struct GlassApp {
     settings: Settings,
     machines: Vec<Machine>,
     last_scan: Instant,
+    /// When the window first drew: the title bar's theme is sent again
+    /// once Windows shows it (`logic`).
+    started: Instant,
+    title_theme_sent: u8,
     address: String,
     show_address: bool,
     /// The address being connected to (its row shows a spinner).
@@ -299,6 +303,8 @@ pub fn run(share: bool) -> Res<()> {
                 settings,
                 machines: Vec::new(),
                 last_scan: Instant::now() - Duration::from_secs(10),
+                started: Instant::now(),
+                title_theme_sent: 0,
                 address,
                 show_address: false,
                 connecting: None,
@@ -1803,6 +1809,35 @@ impl eframe::App for GlassApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         while let Ok(m) = self.rx.try_recv() {
             self.handle(ctx, m);
+        }
+        // The title bar: the theme egui sends with the first frame comes
+        // before Windows shows the window, so a dark Glass started with a
+        // light title bar and unreadable title (2026-12-02); switching light
+        // and back fixed it. The same here, once it's on screen.
+        if self.title_theme_sent < 2 {
+            use egui::{SystemTheme, ViewportCommand};
+            let pair = match self.settings.theme {
+                ThemePreference::Dark => Some((SystemTheme::Light, SystemTheme::Dark)),
+                ThemePreference::Light => Some((SystemTheme::Dark, SystemTheme::Light)),
+                ThemePreference::System => None,
+            };
+            match pair {
+                None => self.title_theme_sent = 2,
+                Some(_) if self.started.elapsed() < Duration::from_millis(300) => {
+                    ctx.request_repaint_after(Duration::from_millis(100));
+                }
+                Some((other, want)) => {
+                    ctx.send_viewport_cmd(ViewportCommand::SetTheme(
+                        if self.title_theme_sent == 0 {
+                            other
+                        } else {
+                            want
+                        },
+                    ));
+                    self.title_theme_sent += 1;
+                    ctx.request_repaint();
+                }
+            }
         }
         // Closing the window while sharing keeps Glass in the tray.
         if ctx.input(|i| i.viewport().close_requested()) && self.sharing.is_some() && !self.quitting

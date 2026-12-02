@@ -326,8 +326,15 @@ pub fn run(
         };
         say(&format!("\nWaiting for a viewer on port {port} ..."));
         let so = screen_out.clone();
-        let sink: glass_core::net::InputSink =
-            Box::new(move |action| send(&so, &ToHelper::Input(action)));
+        let mut sas = super::sas::SasWatch::default();
+        let sink: glass_core::net::InputSink = Box::new(move |action| {
+            if let glass_core::input::InputAction::Key { hid, down } = action {
+                if sas.key(hid, down) {
+                    super::sas::send();
+                }
+            }
+            send(&so, &ToHelper::Input(action))
+        });
         let accepted = listener.accept(info, sink);
         if stop.load(Ordering::Relaxed) {
             break;
@@ -400,6 +407,9 @@ pub fn run(
                 sound_mode(&clip_out, m);
                 mode_sent = m;
                 mode_again = now + 1_000_000;
+            }
+            if let Some(n) = super::sas::take_note() {
+                say(&n);
             }
             match rx.recv_timeout(Duration::from_millis(2)) {
                 Ok(Msg::Frame {

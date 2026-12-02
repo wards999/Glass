@@ -2356,6 +2356,16 @@ mod tests {
                 CStr::from_ptr(name.as_ptr()).to_str().unwrap(),
                 "Glass test host"
             );
+            // A second viewer while that session runs hears "busy".
+            let c2 = glass_client_connect(
+                d,
+                c"127.0.0.1".as_ptr(),
+                port,
+                ViewerHello::default(),
+                &mut err,
+            );
+            assert!(c2.is_null());
+            assert_eq!(err, ConnectError::Busy as i32);
             glass_client_close(c);
             // Forget: back to not paired.
             assert!(glass_device_forget(d, fp.as_ptr()));

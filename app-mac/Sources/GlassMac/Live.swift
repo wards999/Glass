@@ -237,6 +237,13 @@ final class LiveViewer: NSObject, NSWindowDelegate {
         layer.pixelFormat = .bgra8Unorm
         layer.framebufferOnly = true
         layer.displaySyncEnabled = true
+        // Settings -> Colour matching (a trial): the picture is sRGB (BT.709
+        // primaries), so labelling it lets macOS show it as the PC does on a
+        // wide-gamut (P3) screen. Unlabelled, it goes to the screen as is:
+        // a little oversaturated there, but no conversion.
+        if UserDefaults.standard.bool(forKey: "colourMatch") {
+            layer.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
+        }
         // Opaque, so full screen can skip compositing.
         layer.isOpaque = true
         layer.backgroundColor = NSColor.black.cgColor

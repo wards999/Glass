@@ -36,6 +36,7 @@ mod nvenc_sys;
 mod pipe;
 mod play;
 mod present;
+mod sas;
 mod scale;
 mod scene;
 pub mod service;

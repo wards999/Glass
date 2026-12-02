@@ -972,6 +972,10 @@ enum GLASS_ConnectError
    * The host is this machine, or already sees it: it would loop.
    */
   GLASS_ConnectError_Loop = 11,
+  /**
+   * The host is in a session with another viewer.
+   */
+  GLASS_ConnectError_Busy = 12,
 };
 #if __STDC_VERSION__ >= 202311L
 typedef enum GLASS_ConnectError GLASS_ConnectError;

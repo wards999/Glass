@@ -382,6 +382,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let gameNote = NSTextField(wrappingLabelWithString: "For games that turn the view as the mouse moves. When a game on the other computer hides and holds its pointer, this Mac's mouse movement goes to it as a mouse's would, instead of as a position; the pointer here stays still and hidden until the game lets go (its menus, or ⌃⌥⌘M). A trial. Applies from the next session.")
         gameNote.font = .systemFont(ofSize: 11)
         gameNote.textColor = .secondaryLabelColor
+        let colourMatch = NSSegmentedControl(labels: ["Off", "Exact colours (sRGB)"], trackingMode: .selectOne,
+                                             target: self, action: #selector(pickColourMatch(_:)))
+        colourMatch.selectedSegment = UserDefaults.standard.bool(forKey: "colourMatch") ? 1 : 0
+        colourMatch.segmentDistribution = .fillEqually
+        let colourNote = NSTextField(wrappingLabelWithString: "How the other computer's picture is coloured on this Mac's screen. Off: as it arrives, which on a MacBook's wide-colour screen looks a little more saturated than on the PC. Exact colours: macOS converts it for this screen, so it matches the PC; this may add a little work in full screen. A trial: compare both. Applies from the next session.")
+        colourNote.font = .systemFont(ofSize: 11)
+        colourNote.textColor = .secondaryLabelColor
         let network = NSSegmentedControl(labels: ["Local network and VPN", "Anywhere"], trackingMode: .selectOne,
                                          target: self, action: #selector(pickNetwork(_:)))
         network.selectedSegment = UserDefaults.standard.bool(forKey: "acceptAnywhere") ? 1 : 0
@@ -404,6 +411,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                                heading("Sound off in the viewer"), soundOff, soundNote,
                                heading("Sound buffer"), soundBuffer, bufferNote,
                                heading("Game mouse"), gameMouse, gameNote,
+                               heading("Colour matching"), colourMatch, colourNote,
                                heading("Network"), network, netNote,
                                heading("Session results"), resultsButton,
                                heading("Paired devices")]
@@ -481,6 +489,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     @objc private func pickResolution(_ sender: NSSegmentedControl) {
         UserDefaults.standard.set(sender.selectedSegment == 1, forKey: "autoResolution")
+    }
+
+    @objc private func pickColourMatch(_ sender: NSSegmentedControl) {
+        UserDefaults.standard.set(sender.selectedSegment == 1, forKey: "colourMatch")
     }
 
     @objc private func pickGameMouse(_ sender: NSSegmentedControl) {

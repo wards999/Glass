@@ -102,6 +102,8 @@ final class ControlBar: NSVisualEffectView {
             ("Show desktop  (Win+D)", [gui, 0x07]),
             ("File Explorer  (Win+E)", [gui, 0x08]),
             ("Screenshot  (Win+Shift+S)", [gui, shift, 0x16]),
+            // The Glass service on the PC asks Windows for it.
+            ("Ctrl+Alt+Del  (needs the Glass service)", [ctrl, alt, 0x4C]),
         ]
         keysMenu.bezelStyle = .rounded
         keysMenu.addItem(withTitle: "Keys") // a pull-down's title item
@@ -117,7 +119,7 @@ final class ControlBar: NSVisualEffectView {
         keysMenu.action = #selector(keysChosen)
         keysMenu.toolTip = hostIsMac
             ? "Shortcuts this Mac keeps for itself, sent to the other Mac."
-            : "Windows shortcuts sent to the PC on a click. (Ctrl+Alt+Del comes later: it needs the Glass service on the PC.)"
+            : "Windows shortcuts sent to the PC on a click. Ctrl+Alt+Del needs the Glass service on the PC (unattended access) and a Windows setting there; the service's log says which."
 
         let hz = max(UInt16(NSScreen.main?.maximumFramesPerSecond ?? 60), 30)
         rateMenu.bezelStyle = .rounded

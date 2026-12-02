@@ -34,8 +34,8 @@ use crate::pairing::{self, PinState};
 use crate::protocol::{
     decode_punch, encode_pair, encode_punch, Control, ControlError, CursorShape, Message,
     StreamInfo, CONTROL_MAX, FRAME_MAX, MAX_SEEN_BY, PAIR_CONFIRM, PAIR_PAKE, PAIR_READY,
-    PAIR_START, PROTOCOL_VERSION, PUNCH_SIZE, REJECT_DENIED, REJECT_LOOP, REJECT_NOT_PAIRED,
-    REJECT_PAIRING_LOCKED, REJECT_VERSION, REJECT_WRONG_PIN,
+    PAIR_START, PROTOCOL_VERSION, PUNCH_SIZE, REJECT_BUSY, REJECT_DENIED, REJECT_LOOP,
+    REJECT_NOT_PAIRED, REJECT_PAIRING_LOCKED, REJECT_VERSION, REJECT_WRONG_PIN,
 };
 use crate::seal::{Opener, Sealer, Secret, WIRE_MAX};
 use crate::tls::{self, Channel, TlsReader, TlsWriter};
@@ -346,6 +346,119 @@ pub struct HostListener {
     /// Connections turned away before TLS (outside the local network, or
     /// over the limits).
     turned_away: u64,
+    /// While a session runs: answers other viewers "busy" (see [`BusyDoor`]).
+    busy: Option<BusyDoor>,
+    /// A viewer the busy door held while the session ended: `accept` goes on
+    /// with it.
+    handover: Option<Handover>,
+}
+
+/// A connection past its handshake and first message.
+struct Handover {
+    ch: Channel,
+    reader: ControlReader,
+    peer: SocketAddr,
+    first: Incoming,
+}
+
+/// A paired viewer arriving just as a session ends (a reconnect right after
+/// a disconnect) waits this long for it to end before hearing "busy".
+const BUSY_GRACE: Duration = Duration::from_secs(3);
+
+/// While a session runs nobody calls `accept`, so a second viewer's
+/// connection sat unanswered until its handshake timed out ("handshake
+/// failed"). This thread answers it instead: paired viewers hear
+/// `REJECT_BUSY` (after [`BUSY_GRACE`]), and stops when `accept` is next
+/// called, handing over a viewer still waiting.
+struct BusyDoor {
+    stop: Arc<AtomicBool>,
+    thread: JoinHandle<Option<Handover>>,
+}
+
+impl BusyDoor {
+    fn open(
+        tcp: &TcpListener,
+        tls: &Arc<rustls::ServerConfig>,
+        device: &Arc<Device>,
+        anywhere: bool,
+    ) -> Option<Self> {
+        let l = tcp.try_clone().ok()?;
+        l.set_nonblocking(true).ok()?;
+        let stop = Arc::new(AtomicBool::new(false));
+        let (s, tls, device) = (stop.clone(), tls.clone(), device.clone());
+        let thread = std::thread::spawn(move || {
+            while !s.load(Ordering::Relaxed) {
+                match l.accept() {
+                    Ok((tcp, peer)) if anywhere || is_local(peer.ip()) => {
+                        if let Ok(Some(h)) = Self::answer(tcp, peer, &tls, &device, &s) {
+                            return Some(h);
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(_) => std::thread::sleep(Duration::from_millis(50)),
+                }
+            }
+            None
+        });
+        Some(Self { stop, thread })
+    }
+
+    /// One connection during a session: the handshake (bounded), then busy.
+    fn answer(
+        tcp: TcpStream,
+        peer: SocketAddr,
+        tls: &Arc<rustls::ServerConfig>,
+        device: &Device,
+        stop: &AtomicBool,
+    ) -> io::Result<Option<Handover>> {
+        tcp.set_nonblocking(false)?;
+        tcp.set_nodelay(true)?;
+        tcp.set_read_timeout(Some(HANDSHAKE_READ))?;
+        let until = std::time::Instant::now() + HANDSHAKE_BUDGET;
+        let mut ch = tls::handshake_by(tcp, tls::server_conn(tls)?, Some(until))?;
+        let mut reader = ControlReader::new();
+        reader.until = Some(until);
+        let first = reader.read_one(&mut ch.reader)?;
+        let Incoming::Control(Control::Hello { version, .. }) = first else {
+            return Ok(None);
+        };
+        let reason = if version != PROTOCOL_VERSION {
+            REJECT_VERSION
+        } else if device.peer_with(&ch.peer, ROLE_VIEWER).is_none() {
+            REJECT_NOT_PAIRED
+        } else {
+            let since = std::time::Instant::now();
+            while since.elapsed() < BUSY_GRACE {
+                if stop.load(Ordering::Relaxed) {
+                    return Ok(Some(Handover {
+                        ch,
+                        reader,
+                        peer,
+                        first,
+                    }));
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            REJECT_BUSY
+        };
+        send_control(&ch.writer, Control::Reject { reason })?;
+        Ok(None)
+    }
+
+    fn close(self, tcp: &TcpListener) -> Option<Handover> {
+        self.stop.store(true, Ordering::Relaxed);
+        let h = self.thread.join().ok().flatten();
+        let _ = tcp.set_nonblocking(false);
+        h
+    }
+}
+
+impl Drop for HostListener {
+    fn drop(&mut self) {
+        if let Some(b) = self.busy.take() {
+            b.close(&self.tcp);
+        }
+    }
 }
 
 /// The longest a connection may take from accepting to its first message
@@ -669,6 +782,8 @@ impl HostListener {
             pins,
             gate: Gate::new(),
             turned_away: 0,
+            busy: None,
+            handover: None,
         })
     }
 
@@ -705,25 +820,46 @@ impl HostListener {
         info: StreamInfo,
         on_input: InputSink,
     ) -> io::Result<Option<HostSession>> {
-        let (tcp, peer_tcp) = self.tcp.accept()?;
-        // Before any TLS work (M6b): only the local network unless told
-        // otherwise, and not too many attempts.
-        if !self.opts.anywhere && !is_local(peer_tcp.ip()) {
-            self.turned_away += 1;
-            return Ok(None);
+        if let Some(b) = self.busy.take() {
+            self.handover = b.close(&self.tcp);
         }
-        if !self.gate.allow(peer_tcp.ip(), clock::now_us()) {
-            self.turned_away += 1;
-            return Ok(None);
+        let r = self.accept_one(info, on_input);
+        if let Ok(Some(_)) = &r {
+            self.busy = BusyDoor::open(&self.tcp, &self.tls, &self.device, self.opts.anywhere);
         }
-        tcp.set_nodelay(true)?;
-        tcp.set_read_timeout(Some(HANDSHAKE_READ))?;
-        let until = std::time::Instant::now() + HANDSHAKE_BUDGET;
-        let mut ch = tls::handshake_by(tcp, tls::server_conn(&self.tls)?, Some(until))?;
-        let mut reader = ControlReader::new();
-        reader.until = Some(until);
+        r
+    }
+
+    fn accept_one(
+        &mut self,
+        info: StreamInfo,
+        on_input: InputSink,
+    ) -> io::Result<Option<HostSession>> {
+        let (mut ch, peer_tcp, mut reader, first) = match self.handover.take() {
+            Some(h) => (h.ch, h.peer, h.reader, h.first),
+            None => {
+                let (tcp, peer_tcp) = self.tcp.accept()?;
+                // Before any TLS work (M6b): only the local network unless
+                // told otherwise, and not too many attempts.
+                if !self.opts.anywhere && !is_local(peer_tcp.ip()) {
+                    self.turned_away += 1;
+                    return Ok(None);
+                }
+                if !self.gate.allow(peer_tcp.ip(), clock::now_us()) {
+                    self.turned_away += 1;
+                    return Ok(None);
+                }
+                tcp.set_nodelay(true)?;
+                tcp.set_read_timeout(Some(HANDSHAKE_READ))?;
+                let until = std::time::Instant::now() + HANDSHAKE_BUDGET;
+                let mut ch = tls::handshake_by(tcp, tls::server_conn(&self.tls)?, Some(until))?;
+                let mut reader = ControlReader::new();
+                reader.until = Some(until);
+                let first = reader.read_one(&mut ch.reader)?;
+                (ch, peer_tcp, reader, first)
+            }
+        };
         let seen: Vec<SeenId>;
-        let first = reader.read_one(&mut ch.reader)?;
         // The first message is in: pairing and approval take as long as
         // the person needs (they have their own limits).
         reader.until = None;
@@ -1713,6 +1849,8 @@ pub enum ConnectError {
     Identity = 10,
     /// The host is this machine, or already sees it: it would loop.
     Loop = 11,
+    /// The host is in a session with another viewer.
+    Busy = 12,
 }
 
 /// What the last failed handshake said (for the message: m5-test74's
@@ -1743,6 +1881,9 @@ impl std::fmt::Display for ConnectError {
             ConnectError::Socket => "could not open a UDP socket",
             ConnectError::NotPaired => "not paired with this host (pair with its PIN first)",
             ConnectError::Refused => "the host refused the connection",
+            ConnectError::Busy => {
+                "it's already showing its screen to another device: disconnect that one first"
+            }
             ConnectError::WrongPin => "wrong or expired PIN",
             ConnectError::PairingLocked => {
                 "too many wrong PINs: restart Glass on the host to pair again"
@@ -2022,7 +2163,8 @@ fn reject_error(reason: u8) -> ConnectError {
         REJECT_PAIRING_LOCKED => ConnectError::PairingLocked,
         REJECT_WRONG_PIN => ConnectError::WrongPin,
         REJECT_LOOP => ConnectError::Loop,
-        _ => ConnectError::Refused, // REJECT_DENIED, REJECT_BUSY
+        REJECT_BUSY => ConnectError::Busy,
+        _ => ConnectError::Refused, // REJECT_DENIED
     }
 }
 

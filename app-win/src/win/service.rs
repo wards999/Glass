@@ -22,8 +22,10 @@
 //!   carry on, registers the service, allows it through Windows Firewall on
 //!   private networks, starts it. Installing again updates it.
 //!
-//! LATER(M3f): Ctrl+Alt+Del (SendSAS) for PCs set to require it; updates
-//! through the service without an admin prompt.
+//! - Ctrl+Alt+Del from a viewer: the broker asks Windows with SendSAS
+//!   (`sas.rs`), where the software SAS policy allows services.
+//!
+//! LATER(M3f): updates through the service without an admin prompt.
 
 use super::Res;
 use std::path::{Path, PathBuf};

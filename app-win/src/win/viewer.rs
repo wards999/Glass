@@ -2133,6 +2133,11 @@ impl Ui {
                 ("Show desktop  (Win+D)", &[GUI, 0x07]),
                 ("File Explorer  (Win+E)", &[GUI, 0x08]),
                 ("Screenshot  (Win+Shift+S)", &[GUI, SHIFT, 0x16]),
+                // The Glass service on the PC asks Windows for it (sas.rs).
+                (
+                    "Ctrl+Alt+Del  (needs the Glass service)",
+                    &[CTRL, ALT, 0x4C],
+                ),
             ]
         };
         let chosen = unsafe {

@@ -1247,6 +1247,13 @@ fn render_loop(
     // stood still).
     let mut no_picture = 0u32;
     const STUCK_FRAMES: u32 = 60;
+    // GLASS_DEBUG_DUMP=FILE: every access unit as received, each with what
+    // the decoder made of it (to study decoder stalls offline). Records:
+    // u32 length, u8 result (0 no picture, 1 picture, 2 error, 3 restarted
+    // after), u8 4:4:4, then the bytes. Off unless set.
+    let mut dump = std::env::var_os("GLASS_DEBUG_DUMP")
+        .and_then(|p| std::fs::File::create(p).ok())
+        .map(std::io::BufWriter::new);
     let size = sh.size.load(Ordering::Relaxed);
     let mut pres = Presenter::new(
         device,
@@ -1415,10 +1422,14 @@ fn render_loop(
                         Dec::Hw(d) => d.decode(data).map(|p| p.map(Pic::Hw)),
                         Dec::Nv(d) => d.decode(data).map(|p| p.map(Pic::Nv)),
                     };
+                    let dumped = dump.as_mut().map(|_| data.to_vec());
                     c.release_frame();
                     r.decode.push(span(clock::now_us(), t0));
+                    let resets_before = r.decoder_resets;
+                    let mut code = 0u8;
                     match res {
                         Ok(Some(pic)) => {
+                            code = 1;
                             errors_in_row = 0;
                             no_picture = 0;
                             if let Some(s) = sc.as_mut().filter(|s| s.wants_picture(capture)) {
@@ -1450,6 +1461,7 @@ fn render_loop(
                             }
                         }
                         Err(e) => {
+                            code = 2;
                             r.decode_errors += 1;
                             r.last_error = Some(e.to_string());
                             c.request_keyframe();
@@ -1460,6 +1472,15 @@ fn render_loop(
                                 c.set_mode(sh.mode.load(Ordering::Relaxed), false);
                             }
                         }
+                    }
+                    if let (Some(f), Some(au)) = (dump.as_mut(), dumped) {
+                        use std::io::Write;
+                        if r.decoder_resets != resets_before {
+                            code = 3;
+                        }
+                        let _ = f.write_all(&(au.len() as u32).to_le_bytes());
+                        let _ = f.write_all(&[code, (info.chroma == CHROMA_444) as u8]);
+                        let _ = f.write_all(&au);
                     }
                     timeout = Duration::ZERO;
                 }

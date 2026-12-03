@@ -128,6 +128,17 @@ impl CudaDecoder {
             // no frame threads (each holds a picture back).
             (*ctx).flags |= ff::AV_CODEC_FLAG_LOW_DELAY as i32;
             (*ctx).thread_count = 1;
+            // The Mac's VideoToolbox 4:4:4 stream, at each wrap of its
+            // picture count (every 2048 frames), lists four earlier pictures
+            // as references though it had dropped three and uses only the
+            // newest (one active reference). FFmpeg refused that frame and
+            // every one after it ("Error constructing the frame RPS") until
+            // the stuck-decoder restart: a freeze of ~0.5 s every 2048
+            // frames (m5-test95, 16 in 7.7 min). With this it fills the
+            // unused gaps and decodes the frame exactly. Loss can't reach
+            // the decoder this way: after one, frames are skipped until a
+            // keyframe or a recovery frame (core `packet.rs`).
+            (*ctx).flags |= ff::AV_CODEC_FLAG_OUTPUT_CORRUPT as i32;
             (*ctx).pkt_timebase = ff::AVRational {
                 num: 1,
                 den: 1_000_000,

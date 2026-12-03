@@ -163,3 +163,20 @@ that re-armed four more (m5-test56: 24 keyframes). m5-test57 sends two passes
 4:2:0 (low-latency rate control) is sharp at once.
 - m5-test58: one pass against two compared in one scorecard run (`--try
   passes=1,2`): 0 and 1 of 6 sharp. Frozen at one pass; known gap.
+
+## Addendum (m5-test96): the stuck 4:4:4 decoder's cause
+Recorded with `GLASS_DEBUG_DUMP` (m5-test96): the decoder stuck at exactly
+frame 2048 of the Mac's 4:4:4 stream, the first wrap of its picture count
+(log2_max_pic_order_cnt_lsb 11). VideoToolbox's frame there takes the SPS's
+first reference set (four earlier pictures, all marked used) though the
+three before it had been dropped; it has one active reference, the newest,
+which is still there, so the frame is decodable as it stands. FFmpeg 8
+refuses a non-IRAP frame with a missing reference unless
+`AV_CODEC_FLAG_OUTPUT_CORRUPT` is set ("Error constructing the frame RPS"),
+and then each next frame for want of the one before: no picture until the
+60-frame restart (m5-test95: 16 in 7.7 min, ~0.5 s each). The 4:4:4
+decoder now sets the flag; FFmpeg fills the unused gaps and the frame
+decodes exactly. Losses can't reach the decoder this way (frames are
+skipped after one until a keyframe or recovery frame). The restart stays as
+a backstop. Offline: 2100 of 2100 recorded frames out (was stuck from
+2048); live from the Mac: 3420 frames, 0 restarts.

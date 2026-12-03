@@ -51,15 +51,15 @@ pub struct SoundCounters {
     /// (it normally comes every 10 ms), and the longest (µs).
     pub stalls: AtomicU64,
     pub stall_max_us: AtomicU64,
-    /// The sound-priority trial was on (`TUNE_SOUND_PRIO`).
+    /// The capture thread ran in the "Pro Audio" class (`TUNE_SOUND_PRIO`).
     pub prio: AtomicBool,
     /// The output captured (its name in Windows' sound settings).
     pub device: std::sync::Mutex<String>,
     pub error: std::sync::Mutex<Option<String>>,
 }
 
-/// In the sound mode the service sends its helper: the sound-priority trial
-/// (`TUNE_SOUND_PRIO`) is on.
+/// In the sound mode the service sends its helper: the capture thread's
+/// "Pro Audio" class (`TUNE_SOUND_PRIO`, the default) is on.
 pub const PRIO_BIT: u8 = 0x80;
 
 /// Where the frames go: the session itself, or the service's pipe.
@@ -72,7 +72,8 @@ pub trait Sink: Send + 'static {
     fn mode(&self) -> u8 {
         SOUND_MODE_VIEWER
     }
-    /// The capture thread runs in Windows' "Pro Audio" class (a trial).
+    /// The capture thread runs in Windows' "Pro Audio" class (the default
+    /// for the session's own sink; the service's pipe passes the broker's).
     fn priority(&self) -> bool {
         false
     }
@@ -89,7 +90,7 @@ impl Sink for AudioOut {
         AudioOut::mode(self)
     }
     fn priority(&self) -> bool {
-        self.tuned(TUNE_SOUND_PRIO) == Some(1)
+        self.tuned(TUNE_SOUND_PRIO) != Some(0)
     }
 }
 
@@ -161,9 +162,9 @@ impl Capture {
                     l(&c.stalls),
                     l(&c.stall_max_us) as f64 / 1e3,
                     if c.prio.load(Ordering::Relaxed) {
-                        " | trial soundprio=1: capture thread in the Pro Audio class"
+                        " | capture thread in the Pro Audio class"
                     } else {
-                        ""
+                        " | capture thread at normal priority (soundprio=0, or Windows refused)"
                     },
                     if c.muted.load(Ordering::Relaxed) {
                         "muted during the session"

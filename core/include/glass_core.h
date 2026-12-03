@@ -506,10 +506,11 @@
 
 /**
  * A PC host's sound capture thread (1: Windows' "Pro Audio" scheduling
- * class, as music players use, so it keeps running when the PC is busy; 0
- * a normal thread, the default). m5-test96, QUIETPC playing YouTube: sound
- * handed on 38 ms after its last sample on average, worst 269 ms, while
- * its capture and encode stalled too. Hosts that don't know a key ignore it.
+ * class, as music players use, so it keeps running when the PC is busy,
+ * the default since m5-test98; 0 a normal thread, to compare). m5-test97,
+ * QUIETPC playing YouTube, same run off/on: gaps heard 14 / 6 in ~45 s,
+ * sound behind the picture 110 / 29 ms, Windows' late packets 2 / 0.
+ * Hosts that don't know a key ignore it.
  */
 #define GLASS_TUNE_SOUND_PRIO 13
 

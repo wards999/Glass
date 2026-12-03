@@ -392,7 +392,12 @@ pub fn clipboard(args: &[String]) -> Res<()> {
                 if let Some(mut c) = sound.take() {
                     c.finish();
                 }
-                mode.store(glass_core::protocol::SOUND_MODE_VIEWER, Ordering::Relaxed);
+                // To the viewer, in the "Pro Audio" class (the default) until
+                // the broker says otherwise.
+                mode.store(
+                    glass_core::protocol::SOUND_MODE_VIEWER | super::sound::PRIO_BIT,
+                    Ordering::Relaxed,
+                );
                 sound = Some(super::sound::Capture::start(
                     PipeSound {
                         tx: tx.clone(),

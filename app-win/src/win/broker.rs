@@ -400,9 +400,14 @@ pub fn run(
         let sound_out = session.audio_out();
         let (mut mode_sent, mut mode_again) = (glass_core::protocol::SOUND_MODE_VIEWER, 0u64);
         while session.connected() && !stop.load(Ordering::Relaxed) && !end.load(Ordering::Relaxed) {
-            let m = sound_out.mode();
+            // Bit 7: the sound-priority trial (`TUNE_SOUND_PRIO`), which the
+            // helper's capture thread applies.
+            let prio = session.tuned(glass_core::protocol::TUNE_SOUND_PRIO) == Some(1);
+            let m = sound_out.mode() | if prio { super::sound::PRIO_BIT } else { 0 };
             let now = clock::now_us();
-            if m != mode_sent || (m != glass_core::protocol::SOUND_MODE_VIEWER && now >= mode_again)
+            if m != mode_sent
+                || (m & !super::sound::PRIO_BIT != glass_core::protocol::SOUND_MODE_VIEWER
+                    && now >= mode_again)
             {
                 sound_mode(&clip_out, m);
                 mode_sent = m;

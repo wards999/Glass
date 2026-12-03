@@ -100,6 +100,9 @@ struct Settings {
     /// Relative mouse movement while a game on the host holds its pointer
     /// (v22; a trial, off by default).
     game_mouse: bool,
+    /// The steadier sound buffer (more in hand after a gap; as the Mac's
+    /// "Sound buffer: Steadiest"). Off: the lowest delay.
+    sound_steady: bool,
 }
 
 impl Settings {
@@ -123,6 +126,7 @@ impl Settings {
             virtual_display: true,
             vd_double: true,
             game_mouse: false,
+            sound_steady: false,
         };
         for line in std::fs::read_to_string(Self::path())
             .unwrap_or_default()
@@ -145,6 +149,7 @@ impl Settings {
                 Some(("vdhz", "2")) => s.vd_double = true,
                 Some(("vdrefresh", v)) => s.vd_double = v != "viewer",
                 Some(("gamemouse", v)) => s.game_mouse = v == "1",
+                Some(("soundbuffer", v)) => s.sound_steady = v == "steady",
                 _ => {}
             }
         }
@@ -161,7 +166,7 @@ impl Settings {
         let _ = std::fs::write(
             Self::path(),
             format!(
-                "theme={theme}\nview={}\ncolour={colour}\nclipboard={}\nhookkeys={}\nvrr={}\nanywhere={}\nautores={}\nsoundoff={}\nvdisplay={}\nvdrefresh={}\ngamemouse={}\n",
+                "theme={theme}\nview={}\ncolour={colour}\nclipboard={}\nhookkeys={}\nvrr={}\nanywhere={}\nautores={}\nsoundoff={}\nvdisplay={}\nvdrefresh={}\ngamemouse={}\nsoundbuffer={}\n",
                 self.view,
                 self.clipboard as u8,
                 self.hook_shortcuts as u8,
@@ -171,7 +176,8 @@ impl Settings {
                 if self.sound_on_host { "host" } else { "silent" },
                 self.virtual_display as u8,
                 if self.vd_double { "double" } else { "viewer" },
-                self.game_mouse as u8
+                self.game_mouse as u8,
+                if self.sound_steady { "steady" } else { "lowest" }
             ),
         );
     }
@@ -1058,6 +1064,7 @@ fn connect_worker(
                     scorecard: false,
                     sound_on_host: s.sound_on_host,
                     game_mouse: s.game_mouse,
+                    sound_steady: s.sound_steady,
                 };
                 let (report, m) = match viewer::run(c, prep, opts, &crate::banner()) {
                     Ok(r) => r,
@@ -2284,6 +2291,20 @@ impl GlassApp {
                     );
                     ui.label(
                         RichText::new("While viewing, Windows keeps a few shortcuts for itself: the Windows key, Alt+Tab, Ctrl+Esc. From the Keys menu: send them from the Keys menu in the viewer's bar. Sent directly: they go straight to the other computer while Glass is in front, using a keyboard hook, which Windows Defender may mistake for a keylogger. Changes apply from the next session.")
+                            .size(12.5)
+                            .color(p.weak),
+                    );
+                    ui.add_space(10.0);
+
+                    section(ui, "Sound buffer", p);
+                    segmented(
+                        ui,
+                        &mut s.sound_steady,
+                        &[(false, "Lowest delay"), (true, "Steadiest")],
+                        p,
+                    );
+                    ui.label(
+                        RichText::new("How much of the other computer's sound this PC holds in hand. Lowest delay: as little as works, so the sound stays closest to the picture. Steadiest: more after any gap, kept for longer, for a network or a computer that pauses now and then: fewer gaps, a little more delay. Applies from the next session.")
                             .size(12.5)
                             .color(p.weak),
                     );

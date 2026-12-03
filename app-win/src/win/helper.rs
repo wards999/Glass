@@ -334,7 +334,10 @@ impl super::sound::Sink for PipeSound {
         self.ok.load(Ordering::Relaxed)
     }
     fn mode(&self) -> u8 {
-        self.mode.load(Ordering::Relaxed)
+        self.mode.load(Ordering::Relaxed) & !super::sound::PRIO_BIT
+    }
+    fn priority(&self) -> bool {
+        self.mode.load(Ordering::Relaxed) & super::sound::PRIO_BIT != 0
     }
 }
 

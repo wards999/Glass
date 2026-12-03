@@ -96,6 +96,8 @@ pub struct Options {
     /// Relative mouse movement while a game on the host holds its pointer
     /// (Settings, a trial; Ctrl+Alt+Shift+M switches it while viewing).
     pub game_mouse: bool,
+    /// The steadier sound buffer (Settings; `--sound-steady`).
+    pub sound_steady: bool,
 }
 
 /// The display scaling of the monitor at `r` (percent; 0 if unknown).
@@ -568,6 +570,7 @@ pub fn run(client: Client, prep: Prepared, opts: Options, banner: &str) -> Res<(
     } = prep;
     let started = clock::now_us();
     let client_os = client.host_os();
+    client.set_audio_steady(opts.sound_steady);
     let sh = Arc::new(Shared {
         wifi: super::wlan::WifiWatch::start(),
         client,

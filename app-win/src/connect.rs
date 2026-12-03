@@ -69,6 +69,7 @@ pub fn connect(args: &[String]) -> Res<()> {
         scorecard: false,
         sound_on_host: false,
         game_mouse: false,
+        sound_steady: false,
     };
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -79,6 +80,7 @@ pub fn connect(args: &[String]) -> Res<()> {
             "--log" => log = Some(val()?.clone()),
             "--windowed" => opts.windowed = true,
             "--game-mouse" => opts.game_mouse = true,
+            "--sound-steady" => opts.sound_steady = true,
             "--scorecard" => opts.scorecard = true,
             "--try" => trials = parse_trials(val()?)?,
             "--no-clipboard" => opts.clipboard = false,
@@ -329,7 +331,8 @@ pub fn debug_keys(args: &[String]) -> Res<()> {
 fn parse_trials(spec: &str) -> Res<Vec<Vec<(u8, u32)>>> {
     use glass_core::protocol::{
         TUNE_FILE_CUT, TUNE_LOAD_PCT, TUNE_PACE, TUNE_REFINE_AFTER_INPUT_MS, TUNE_REFINE_AFTER_MS,
-        TUNE_REFINE_PASSES, TUNE_SCALE, TUNE_SOUND_LOW, TUNE_SOUND_TAP, TUNE_STILL_QP, TUNE_YIELD,
+        TUNE_REFINE_PASSES, TUNE_SCALE, TUNE_SOUND_LOW, TUNE_SOUND_PRIO, TUNE_SOUND_TAP,
+        TUNE_STILL_QP, TUNE_YIELD,
     };
     let mut combos: Vec<Vec<(u8, u32)>> = vec![Vec::new()];
     for part in spec.split_whitespace() {
@@ -347,10 +350,11 @@ fn parse_trials(spec: &str) -> Res<Vec<Vec<(u8, u32)>>> {
             "filecut" => TUNE_FILE_CUT,
             "soundlow" => TUNE_SOUND_LOW,
             "soundtap" => TUNE_SOUND_TAP,
+            "soundprio" => TUNE_SOUND_PRIO,
             "scale" => TUNE_SCALE,
             _ => {
                 return Err(format!(
-                "--try: {k}: use qp, wait, input, load, pace, passes, yield, filecut, soundlow, soundtap or scale"
+                "--try: {k}: use qp, wait, input, load, pace, passes, yield, filecut, soundlow, soundtap, soundprio or scale"
             )
                 .into())
             }
@@ -383,7 +387,8 @@ fn parse_trials(spec: &str) -> Res<Vec<Vec<(u8, u32)>>> {
 fn trial_name(c: &[(u8, u32)]) -> String {
     use glass_core::protocol::{
         TUNE_FILE_CUT, TUNE_LOAD_PCT, TUNE_PACE, TUNE_REFINE_AFTER_INPUT_MS, TUNE_REFINE_AFTER_MS,
-        TUNE_REFINE_PASSES, TUNE_SCALE, TUNE_SOUND_LOW, TUNE_SOUND_TAP, TUNE_STILL_QP, TUNE_YIELD,
+        TUNE_REFINE_PASSES, TUNE_SCALE, TUNE_SOUND_LOW, TUNE_SOUND_PRIO, TUNE_SOUND_TAP,
+        TUNE_STILL_QP, TUNE_YIELD,
     };
     c.iter()
         .map(|&(k, v)| {
@@ -398,6 +403,7 @@ fn trial_name(c: &[(u8, u32)]) -> String {
                 TUNE_FILE_CUT => "filecut",
                 TUNE_SOUND_LOW => "soundlow",
                 TUNE_SOUND_TAP => "soundtap",
+                TUNE_SOUND_PRIO => "soundprio",
                 TUNE_SCALE => "scale",
                 _ => "?",
             };

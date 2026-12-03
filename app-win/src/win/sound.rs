@@ -17,7 +17,7 @@
 use glass_core::audio::FRAME_LEN;
 use glass_core::clock;
 use glass_core::net::AudioOut;
-use glass_core::protocol::{SOUND_MODE_HOST, SOUND_MODE_VIEWER};
+use glass_core::protocol::{SOUND_MODE_HOST, SOUND_MODE_VIEWER, TUNE_SOUND_PRIO};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
@@ -47,8 +47,20 @@ pub struct SoundCounters {
     pub handover_sum_us: AtomicU64,
     pub handover_n: AtomicU64,
     pub handover_max_us: AtomicU64,
+    /// While sound played: waits of over 30 ms for Windows' next packet
+    /// (it normally comes every 10 ms), and the longest (µs).
+    pub stalls: AtomicU64,
+    pub stall_max_us: AtomicU64,
+    /// The sound-priority trial was on (`TUNE_SOUND_PRIO`).
+    pub prio: AtomicBool,
+    /// The output captured (its name in Windows' sound settings).
+    pub device: std::sync::Mutex<String>,
     pub error: std::sync::Mutex<Option<String>>,
 }
+
+/// In the sound mode the service sends its helper: the sound-priority trial
+/// (`TUNE_SOUND_PRIO`) is on.
+pub const PRIO_BIT: u8 = 0x80;
 
 /// Where the frames go: the session itself, or the service's pipe.
 pub trait Sink: Send + 'static {
@@ -59,6 +71,10 @@ pub trait Sink: Send + 'static {
     /// Where the viewer wants the sound (`protocol::SOUND_*`, v21).
     fn mode(&self) -> u8 {
         SOUND_MODE_VIEWER
+    }
+    /// The capture thread runs in Windows' "Pro Audio" class (a trial).
+    fn priority(&self) -> bool {
+        false
     }
 }
 
@@ -71,6 +87,9 @@ impl Sink for AudioOut {
     }
     fn mode(&self) -> u8 {
         AudioOut::mode(self)
+    }
+    fn priority(&self) -> bool {
+        self.tuned(TUNE_SOUND_PRIO) == Some(1)
     }
 }
 
@@ -132,12 +151,20 @@ impl Capture {
                     n => format!(", {n} not sent (sound off on the viewer)"),
                 };
                 let n = l(&c.handover_n).max(1);
+                let device = c.device.lock().unwrap_or_else(|e| e.into_inner()).clone();
                 format!(
-                    "sound (M4b): {} frames sent ({} silent){off} | handed on {:.1} ms after a frame's last sample (worst {:.1}) | this PC's speakers {}{}",
+                    "sound (M4b): {} frames sent ({} silent){off} | handed on {:.1} ms after a frame's last sample (worst {:.1}) | Windows' packets late (over 30 ms apart while playing) {} times, longest {:.0} ms | from \"{device}\"{} | this PC's speakers {}{}",
                     l(&c.frames),
                     l(&c.silent_frames),
                     l(&c.handover_sum_us) as f64 / n as f64 / 1e3,
                     l(&c.handover_max_us) as f64 / 1e3,
+                    l(&c.stalls),
+                    l(&c.stall_max_us) as f64 / 1e3,
+                    if c.prio.load(Ordering::Relaxed) {
+                        " | trial soundprio=1: capture thread in the Pro Audio class"
+                    } else {
+                        ""
+                    },
                     if c.muted.load(Ordering::Relaxed) {
                         "muted during the session"
                     } else {
@@ -202,6 +229,7 @@ fn run(out: &impl Sink, mute: bool, stop: &AtomicBool, c: &SoundCounters) -> Res
         let dev = en
             .GetDefaultAudioEndpoint(eRender, eConsole)
             .map_err(e("no output device"))?;
+        *c.device.lock().unwrap_or_else(|e| e.into_inner()) = device_name(&dev);
         let client: IAudioClient = dev.Activate(CLSCTX_ALL, None).map_err(e("audio client"))?;
         let fmt = WAVEFORMATEX {
             wFormatTag: 3, // WAVE_FORMAT_IEEE_FLOAT
@@ -235,7 +263,30 @@ fn run(out: &impl Sink, mute: bool, stop: &AtomicBool, c: &SoundCounters) -> Res
         let silence = [0f32; FRAME_LEN];
         let mut last_data = clock::now_us();
         let mut next_silence = last_data;
+        // The "Pro Audio" class while the trial asks for it (avrt's handle).
+        let mut mmcss: Option<windows::Win32::Foundation::HANDLE> = None;
         while !stop.load(Ordering::Relaxed) && out.connected() {
+            if out.priority() != mmcss.is_some() {
+                use windows::Win32::System::Threading::{
+                    AvRevertMmThreadCharacteristics, AvSetMmThreadCharacteristicsW,
+                };
+                match mmcss.take() {
+                    Some(h) => {
+                        let _ = AvRevertMmThreadCharacteristics(h);
+                    }
+                    None => {
+                        let mut task = 0u32;
+                        mmcss = AvSetMmThreadCharacteristicsW(
+                            windows::core::w!("Pro Audio"),
+                            &mut task,
+                        )
+                        .ok();
+                        if mmcss.is_some() {
+                            c.prio.store(true, Ordering::Relaxed);
+                        }
+                    }
+                }
+            }
             // The viewer's choice (v21): played there with these speakers
             // silent, nowhere (still silent), or here.
             let m = out.mode();
@@ -284,6 +335,14 @@ fn run(out: &impl Sink, mute: bool, stop: &AtomicBool, c: &SoundCounters) -> Res
             }
             let now = clock::now_us();
             if got {
+                // A wait for Windows' next packet while sound plays (it
+                // sends every 10 ms; a pause over a second is sound that
+                // stopped, not a stall).
+                let gap = now.saturating_sub(last_data);
+                if gap > 30_000 && gap < 1_000_000 {
+                    c.stalls.fetch_add(1, Ordering::Relaxed);
+                    c.stall_max_us.fetch_max(gap, Ordering::Relaxed);
+                }
                 last_data = now;
             }
             // While sound flows: a frame whenever 10 ms are here, stamped
@@ -328,8 +387,38 @@ fn run(out: &impl Sink, mute: bool, stop: &AtomicBool, c: &SoundCounters) -> Res
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
         let _ = client.Stop();
+        if let Some(h) = mmcss {
+            let _ = windows::Win32::System::Threading::AvRevertMmThreadCharacteristics(h);
+        }
     }
     Ok(())
+}
+
+/// The output's name in Windows' sound settings ("Speakers (Realtek(R)
+/// Audio)"), for the results.
+unsafe fn device_name(dev: &IMMDevice) -> String {
+    use windows::Win32::Foundation::PROPERTYKEY;
+    use windows::Win32::System::Com::StructuredStorage::PropVariantToStringAlloc;
+    use windows::Win32::System::Com::{CoTaskMemFree, STGM_READ};
+    // PKEY_Device_FriendlyName.
+    const NAME: PROPERTYKEY = PROPERTYKEY {
+        fmtid: windows::core::GUID::from_u128(0xa45c254e_df1c_4efd_8020_67d146a850e0),
+        pid: 14,
+    };
+    let Ok(store) = dev.OpenPropertyStore(STGM_READ) else {
+        return "?".into();
+    };
+    let Ok(v) = store.GetValue(&NAME) else {
+        return "?".into();
+    };
+    match PropVariantToStringAlloc(&v) {
+        Ok(p) => {
+            let s = p.to_string().unwrap_or_default();
+            CoTaskMemFree(Some(p.0 as *const _));
+            s
+        }
+        Err(_) => "?".into(),
+    }
 }
 
 #[cfg(test)]

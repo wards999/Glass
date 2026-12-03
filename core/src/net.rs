@@ -691,6 +691,15 @@ impl AudioOut {
     pub fn mode(&self) -> u8 {
         self.sh.sound_mode.load(Ordering::Relaxed)
     }
+
+    /// The viewer's trial value for `TUNE_*` `key`, if it sent one
+    /// (`HostSession::tuned`).
+    pub fn tuned(&self, key: u8) -> Option<u32> {
+        match self.sh.tune.get(key as usize)?.load(Ordering::Relaxed) {
+            0 => None,
+            v => Some(v - 1),
+        }
+    }
 }
 
 /// Video out: frames from the encoder and, for NACKs, resends from the UDP

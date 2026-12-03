@@ -505,9 +505,18 @@
 #define GLASS_TUNE_SCALE 12
 
 /**
+ * A PC host's sound capture thread (1: Windows' "Pro Audio" scheduling
+ * class, as music players use, so it keeps running when the PC is busy; 0
+ * a normal thread, the default). m5-test96, QUIETPC playing YouTube: sound
+ * handed on 38 ms after its last sample on average, worst 269 ms, while
+ * its capture and encode stalled too. Hosts that don't know a key ignore it.
+ */
+#define GLASS_TUNE_SOUND_PRIO 13
+
+/**
  * Keys are below this.
  */
-#define GLASS_TUNE_KEYS 13
+#define GLASS_TUNE_KEYS 14
 
 /**
  * Default TCP control port; the host's UDP media socket uses the same number.

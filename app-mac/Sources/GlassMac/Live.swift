@@ -2,6 +2,7 @@ import AppKit
 import Carbon.HIToolbox
 import CGlassCore
 import Foundation
+import GameController
 import GlassKit
 import QuartzCore
 
@@ -166,6 +167,10 @@ final class LiveViewer: NSObject, NSWindowDelegate {
     private var cursorCaptured = false
     private var relative = false
     private var moveAccum = (dx: 0.0, dy: 0.0)
+    /// When a mouse last gave raw movement (GameController's GCMouse;
+    /// `CACurrentMediaTime`); while recent, NSEvent's movement is ignored.
+    private var rawMoveAt = 0.0
+    private var rawHooked = false
 
     // Shared by the decode thread, presented handlers and main; guarded by `lock`.
     private let lock = NSLock()
@@ -426,6 +431,7 @@ final class LiveViewer: NSObject, NSWindowDelegate {
         moveAccum = (0, 0)
         client.setRelative(want)
         if want {
+            hookRawMice()
             // Park the pointer on the picture, so clicks land in this window.
             if let view, let w = view.window {
                 let r = w.convertToScreen(view.convert(view.bounds, to: nil))
@@ -438,6 +444,44 @@ final class LiveViewer: NSObject, NSWindowDelegate {
             _ = CGAssociateMouseAndMouseCursorPosition(1)
             NSCursor.unhide()
         }
+    }
+
+    /// Game mouse movement to the host, in whole units (the rest kept).
+    private func sendMove(_ x: Double, _ y: Double) {
+        moveAccum.dx += x
+        moveAccum.dy += y
+        let dx = moveAccum.dx.rounded(.towardZero), dy = moveAccum.dy.rounded(.towardZero)
+        moveAccum.dx -= dx
+        moveAccum.dy -= dy
+        if dx != 0 || dy != 0 { client.moveBy(dx: Int32(dx), dy: Int32(dy)) }
+    }
+
+    /// A mouse's raw movement for the game mouse: GameController's GCMouse
+    /// gives what the mouse itself reports, without macOS's acceleration and
+    /// tracking speed, as a game on a PC reads its own mouse (and as the
+    /// Windows viewer sends, from raw input). NSEvent's deltas have both
+    /// applied: viewing a game on QUIETPC22 from the Mac, the view turned far
+    /// too fast (2026-12-03). No permission needed. Trackpads keep NSEvent's.
+    private func hookRawMice() {
+        guard !rawHooked else { return }
+        rawHooked = true
+        let hook: (GCMouse) -> Void = { [weak self] m in
+            m.handlerQueue = .main
+            m.mouseInput?.mouseMovedHandler = { _, dx, dy in
+                self?.rawMoved(Double(dx), Double(dy))
+            }
+        }
+        GCMouse.mice().forEach(hook)
+        _ = NotificationCenter.default.addObserver(forName: .GCMouseDidConnect, object: nil, queue: .main) { n in
+            if let m = n.object as? GCMouse { hook(m) }
+        }
+    }
+
+    /// GCMouse's y is up; the host's is down (as SDL does with it).
+    private func rawMoved(_ dx: Double, _ dy: Double) {
+        guard relative else { return }
+        rawMoveAt = CACurrentMediaTime()
+        sendMove(dx, -dy)
     }
 
     private func updateDrawableSize() {
@@ -466,13 +510,12 @@ final class LiveViewer: NSObject, NSWindowDelegate {
         if relative {
             switch e.type {
             case .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
-                // The pointer stays put; the movement goes to the game.
-                moveAccum.dx += Double(e.deltaX)
-                moveAccum.dy += Double(e.deltaY)
-                let dx = moveAccum.dx.rounded(.towardZero), dy = moveAccum.dy.rounded(.towardZero)
-                moveAccum.dx -= dx
-                moveAccum.dy -= dy
-                if dx != 0 || dy != 0 { client.moveBy(dx: Int32(dx), dy: Int32(dy)) }
+                // The pointer stays put; the movement goes to the game. A
+                // mouse's own (raw) movement comes from `rawMoved`; this is
+                // for a trackpad, which isn't a GCMouse.
+                if CACurrentMediaTime() - rawMoveAt > 0.25 {
+                    sendMove(Double(e.deltaX), Double(e.deltaY))
+                }
                 return
             default:
                 break

@@ -1,4 +1,4 @@
-"""Draws the Glass icon (2026-12-06: a glass screen and pointer on violet to
+"""Draws the Glass icon (2026-12-06: two glass screens on violet to
 cyan; design/icon/glass-icon-256.png is the preview) and
 writes app-win/packaging/glass.ico and app-mac/packaging/Glass.icns.
 
@@ -25,44 +25,35 @@ def hexrgb(h):
 
 PANE = (112, 112, 800, 800, 180)
 
-# The design (2026-12-06, "something cool"): a glass screen on a violet to
-# cyan pane, with a pointer over its corner (control from afar). The screen
-# is a white frame round a frosted, see-through pane with two shines. Small
-# sizes (<= 32 px) drop the shines and draw the frame thicker.
+# The design (2026-12-06, "something cool"; the pointer of the first try
+# was confusing): two glass screens on a violet to cyan pane, one machine
+# seeing another. Each is a white frame round a frosted, see-through pane;
+# the one behind shows through the front one, which has two shines. Small
+# sizes (<= 32 px) draw just the front screen, with a thicker frame.
 VIOLET = '#6D28D9'
 CYAN = '#06B6D4'
 WHITE = '#FFFFFF'
-INK = '#1B1340'
 
-SCREEN = (232, 262, 560, 380, 48)
-GLASS = (270, 300, 484, 304, 20)
-ARROW = [(0, 0), (0, 300), (72, 232), (118, 338), (170, 316), (124, 212), (222, 212)]
-
-
-def arrow(tip, k, grow=1.0):
-    """The pointer, its tip at `tip`, scaled by `k` (and `grow` about its
-    middle, for the dark edge round it)."""
-    cx, cy = 90, 170
-    return [(tip[0] + k * (cx + (x - cx) * grow), tip[1] + k * (cy + (y - cy) * grow)) for x, y in ARROW]
-
+BACK = (186, 230, 470, 320, 44)
+BACK_GLASS = (220, 264, 402, 252, 18)
+FRONT = (368, 432, 470, 320, 44)
+FRONT_GLASS = (402, 466, 402, 252, 18)
 
 FULL = [
     # (kind, geometry, colour, opacity, clip: False, True (the pane) or a rounded rect)
     ('grad', PANE, (VIOLET, CYAN), 1.0, False),
-    ('rrect', GLASS, WHITE, 0.16, False),
-    ('poly', [(270, 520), (470, 300), (560, 300), (270, 620)], WHITE, 0.30, GLASS),
-    ('poly', [(330, 604), (610, 300), (650, 300), (372, 604)], WHITE, 0.20, GLASS),
-    ('ring', (SCREEN, GLASS), WHITE, 1.0, False),
-    ('poly', arrow((612, 492), 0.85, 1.22), INK, 0.9, True),
-    ('poly', arrow((612, 492), 0.85), WHITE, 1.0, True),
+    ('rrect', BACK_GLASS, WHITE, 0.12, False),
+    ('ring', (BACK, BACK_GLASS), WHITE, 0.55, False),
+    ('rrect', FRONT_GLASS, WHITE, 0.18, False),
+    ('poly', [(402, 640), (578, 466), (668, 466), (402, 718)], WHITE, 0.30, FRONT_GLASS),
+    ('poly', [(462, 718), (716, 466), (752, 466), (500, 718)], WHITE, 0.20, FRONT_GLASS),
+    ('ring', (FRONT, FRONT_GLASS), WHITE, 1.0, False),
 ]
 
 SMALL = [
     ('grad', PANE, (VIOLET, CYAN), 1.0, False),
-    ('rrect', (282, 312, 460, 270, 16), WHITE, 0.22, False),
-    ('ring', ((214, 244, 596, 400, 56), (282, 312, 460, 270, 16)), WHITE, 1.0, False),
-    ('poly', arrow((590, 470), 1.0, 1.25), INK, 0.95, True),
-    ('poly', arrow((590, 470), 1.0), WHITE, 1.0, True),
+    ('rrect', (282, 352, 460, 290, 16), WHITE, 0.22, False),
+    ('ring', ((214, 284, 596, 426, 56), (282, 352, 460, 290, 16)), WHITE, 1.0, False),
 ]
 
 

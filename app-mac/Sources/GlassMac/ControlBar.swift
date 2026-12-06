@@ -201,12 +201,18 @@ final class ControlBar: NSVisualEffectView {
         ]
         // Only one view to pick (a PC host shares its own screen): no switch.
         views.isHidden = modes.count < 2
-        let buttons = NSStackView(views: [views, colour, full, keysMenu, rateMenu, soundMenu, gameMouse, stats, pin, disconnect])
-        buttons.orientation = .horizontal
-        buttons.spacing = 8
+        // Two rows of buttons: in one, the bar was wider than a MacBook's
+        // window and Disconnect, at its right end, was cut off (m5-test104).
+        let top = NSStackView(views: [views, colour, full, keysMenu, rateMenu])
+        let bottom = NSStackView(views: [soundMenu, gameMouse, stats, pin, disconnect])
+        for b in [top, bottom] {
+            b.orientation = .horizontal
+            b.spacing = 8
+            b.setClippingResistancePriority(.defaultLow, for: .horizontal)
+        }
         // The status on its own line under the buttons: the bar had grown
         // wider than the screen (m5-test16).
-        let row = NSStackView(views: [buttons, status])
+        let row = NSStackView(views: [top, bottom, status])
         row.orientation = .vertical
         row.alignment = .centerX
         row.spacing = 4
@@ -214,7 +220,6 @@ final class ControlBar: NSVisualEffectView {
         // Too narrow a window clips the bar rather than widening the view
         // (m5-test12: a wider button pushed the picture off the screen).
         row.setClippingResistancePriority(.defaultLow, for: .horizontal)
-        buttons.setClippingResistancePriority(.defaultLow, for: .horizontal)
         row.translatesAutoresizingMaskIntoConstraints = false
         addSubview(row)
         NSLayoutConstraint.activate([

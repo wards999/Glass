@@ -11,13 +11,14 @@ use glass_core::protocol::CURSOR_MAX_DIM;
 use windows::Win32::Foundation::POINT;
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Gdi::{
-    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetObjectW, SelectObject, BITMAP,
-    BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HGDIOBJ,
+    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetMonitorInfoW, GetObjectW,
+    MonitorFromWindow, SelectObject, BITMAP, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
+    HBITMAP, HGDIOBJ, MONITORINFO, MONITOR_DEFAULTTONULL,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    DrawIconEx, GetClipCursor, GetCursorInfo, GetIconInfo, GetSystemMetrics, CURSORINFO,
-    CURSOR_SHOWING, DI_NORMAL, HCURSOR, HICON, ICONINFO, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
-    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+    DrawIconEx, GetClipCursor, GetCursorInfo, GetForegroundWindow, GetIconInfo, GetSystemMetrics,
+    GetWindowRect, CURSORINFO, CURSOR_SHOWING, DI_NORMAL, HCURSOR, HICON, ICONINFO,
+    SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
 };
 
 /// A pointer image ready for `CursorShape`.
@@ -49,6 +50,10 @@ pub struct CursorWatch {
 /// A game that turns its view by mouse movement hides the pointer and
 /// confines it (`ClipCursor`, to its window or a point) so it can't wander
 /// off. Hidden alone isn't enough: video players and typing hide it too.
+/// A full-screen game on a PC with one screen confines it to that whole
+/// screen, which looks the same as not confining it: the viewer kept
+/// sending positions and the Mac's view spun (the user, 2026-12-06). So a
+/// hidden pointer over a full-screen window counts too.
 fn captured() -> bool {
     let mut r = RECT::default();
     if unsafe { GetClipCursor(&mut r) }.is_err() {
@@ -57,7 +62,34 @@ fn captured() -> bool {
     let m = |i| unsafe { GetSystemMetrics(i) };
     let (x, y) = (m(SM_XVIRTUALSCREEN), m(SM_YVIRTUALSCREEN));
     let (w, h) = (m(SM_CXVIRTUALSCREEN), m(SM_CYVIRTUALSCREEN));
-    r.left > x || r.top > y || r.right < x + w || r.bottom < y + h
+    r.left > x || r.top > y || r.right < x + w || r.bottom < y + h || full_screen_in_front()
+}
+
+/// The window in front covers its whole monitor (a full-screen game).
+fn full_screen_in_front() -> bool {
+    unsafe {
+        let fg = GetForegroundWindow();
+        if fg.is_invalid() {
+            return false;
+        }
+        let mut wr = RECT::default();
+        if GetWindowRect(fg, &mut wr).is_err() {
+            return false;
+        }
+        let mon = MonitorFromWindow(fg, MONITOR_DEFAULTTONULL);
+        if mon.is_invalid() {
+            return false;
+        }
+        let mut mi = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if !GetMonitorInfoW(mon, &mut mi).as_bool() {
+            return false;
+        }
+        let s = mi.rcMonitor;
+        wr.left <= s.left && wr.top <= s.top && wr.right >= s.right && wr.bottom >= s.bottom
+    }
 }
 
 impl CursorWatch {

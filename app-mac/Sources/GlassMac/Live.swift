@@ -185,6 +185,8 @@ final class LiveViewer: NSObject, NSWindowDelegate {
     /// that moved, and raw movement ignored from a second mouse at once.
     private var gm = (raw: 0.0, pointer: 0.0, sent: 0.0, ignored: 0.0)
     private var gmMice = Set<ObjectIdentifier>()
+    /// Times the host said a game took hold of its pointer.
+    private var gmHeld = 0
     private var gmMoved = Set<ObjectIdentifier>()
 
     // Shared by the decode thread, presented handlers and main; guarded by `lock`.
@@ -647,6 +649,7 @@ final class LiveViewer: NSObject, NSWindowDelegate {
         guard info.generation != cursorGeneration else { return }
         cursorGeneration = info.generation
         if let rgba { cursorShape = (info, rgba) } else if var s = cursorShape { s.info.visible = info.visible; cursorShape = s }
+        if info.captured && !cursorCaptured { gmHeld += 1 }
         cursorCaptured = info.captured
         updateRelative()
         applyCursor()
@@ -1212,9 +1215,9 @@ final class LiveViewer: NSObject, NSWindowDelegate {
                               Double(s.bytes) * 8 / secs / 1e6, st.clock_valid ? "ok" : "NOT SYNCED",
                               Double(st.clock_rtt_us) / 1e3, Double(st.last_rtt_us) / 1e3))
             out.append("  input: \(st.input_events) events in \(st.input_packets) packets | keyboard \(iso ? "ISO" : "ANSI"), \(pcStyleModifiers ? "PC-style (⌘→Win)" : "Mac-style (⌘→Ctrl)")")
-            if gm.pointer + gm.raw > 0 {
-                out.append(String(format: "  game mouse: speed %.2f× | moved %.0f as the mouse reported (raw), %.0f as macOS moved the pointer (%.2f×) | sent %.0f before the speed | mice: %d seen, %d moved, %.0f ignored from a second one at once",
-                                  moveScale, gm.raw, gm.pointer, gm.raw > 0 ? gm.pointer / gm.raw : 0, gm.sent,
+            if gameMouse || gm.pointer + gm.raw > 0 {
+                out.append(String(format: "  game mouse: %@ | the host said a game held its pointer %d times | speed %.2f× | moved %.0f as the mouse reported (raw), %.0f as macOS moved the pointer (%.2f×) | sent %.0f before the speed | mice: %d seen, %d moved, %.0f ignored from a second one at once",
+                                  gameMouse ? "on" : "off", gmHeld, moveScale, gm.raw, gm.pointer, gm.raw > 0 ? gm.pointer / gm.raw : 0, gm.sent,
                                   gmMice.count, gmMoved.count, gm.ignored))
             }
             if !noticesSeen.isEmpty {

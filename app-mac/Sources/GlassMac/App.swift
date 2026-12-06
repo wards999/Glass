@@ -354,6 +354,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let clipNote = NSTextField(wrappingLabelWithString: "Shared: text, pictures and files copied on one computer can be pasted on the other, both ways, while a session is on. Pictures and files are sent only when you paste them. Changes apply from the next session.")
         clipNote.font = .systemFont(ofSize: 11)
         clipNote.textColor = .secondaryLabelColor
+        let pasteFiles = NSSegmentedControl(labels: ["As before", "Only when pasted"], trackingMode: .selectOne,
+                                            target: self, action: #selector(pickPasteFiles(_:)))
+        pasteFiles.selectedSegment = ClipboardSync.promiseFiles ? 1 : 0
+        pasteFiles.segmentDistribution = .fillEqually
+        let pasteNote = NSTextField(wrappingLabelWithString: "Files copied on the other computer, pasted in Finder. As before: they start coming over as soon as Finder looks at the clipboard, which includes opening its right-click menu. Only when pasted: Finder is told what's coming and asks for the files only when you choose Paste; other apps may not take them this way. A trial. Applies from the next session.")
+        pasteNote.font = .systemFont(ofSize: 11)
+        pasteNote.textColor = .secondaryLabelColor
         let resolution = NSSegmentedControl(labels: ["Always full size", "Auto"], trackingMode: .selectOne,
                                             target: self, action: #selector(pickResolution(_:)))
         resolution.selectedSegment = UserDefaults.standard.bool(forKey: "autoResolution") ? 1 : 0
@@ -413,6 +420,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                                heading("When viewing, start in"), radios,
                                heading("Colour"), colour, note,
                                heading("Clipboard"), clipboard, clipNote,
+                               heading("Paste files"), pasteFiles, pasteNote,
                                heading("Resolution"), resolution, resNote,
                                heading("Sound off in the viewer"), soundOff, soundNote,
                                heading("Sound buffer"), soundBuffer, bufferNote,
@@ -520,6 +528,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     @objc private func pickNetwork(_ sender: NSSegmentedControl) {
         UserDefaults.standard.set(sender.selectedSegment == 1, forKey: "acceptAnywhere")
+    }
+
+    @objc private func pickPasteFiles(_ sender: NSSegmentedControl) {
+        UserDefaults.standard.set(sender.selectedSegment == 1, forKey: "pasteFilesAsPromises")
     }
 
     @objc private func pickClipboard(_ sender: NSSegmentedControl) {

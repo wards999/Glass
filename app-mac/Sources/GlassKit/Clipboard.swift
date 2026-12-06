@@ -1,5 +1,7 @@
 import AppKit
+import Carbon
 import CGlassCore
+import UniformTypeIdentifiers
 
 /// Clipboard sharing for a session (M5c): text, pictures and files, both
 /// ways, on the main thread, through the session's clipboard link (core).
@@ -55,6 +57,24 @@ public final class ClipboardSync: NSObject, NSPasteboardItemDataProvider {
     private static let marker = NSPasteboard.PasteboardType("com.glass.promise")
     /// Asks clipboard managers to leave them alone (nspasteboard.org).
     private static let transient = NSPasteboard.PasteboardType("org.nspasteboard.TransientType")
+
+    /// Files as promises (a trial, Settings "Paste files"): Finder is told
+    /// what's coming (its type and name) and asks for the file itself only
+    /// when it pastes, giving the folder it's pasting into. With plain file
+    /// URLs, Finder asked as soon as its right-click menu opened, so the
+    /// copy started before Paste was chosen (the user, 2026-12-06).
+    private static let promisedType = NSPasteboard.PasteboardType("com.apple.pasteboard.promised-file-content-type")
+    private static let promisedName = NSPasteboard.PasteboardType("com.apple.pasteboard.promised-suggested-file-name")
+    private static let promisedURL = NSPasteboard.PasteboardType("com.apple.pasteboard.promised-file-url")
+
+    /// The trial is on (off unless chosen).
+    public static var promiseFiles: Bool {
+        UserDefaults.standard.bool(forKey: "pasteFilesAsPromises")
+    }
+
+    /// For the results: files offered as promises, asked for by an app,
+    /// and of those, how many came with a folder to paste into.
+    public private(set) static var promises = (offered: 0, asked: 0, toFolder: 0)
 
     private let pb = NSPasteboard.general
     private let ep: Endpoint
@@ -169,9 +189,19 @@ public final class ClipboardSync: NSObject, NSPasteboardItemDataProvider {
         var items: [NSPasteboardItem] = []
         itemFile = [:]
         if o.kind == UInt8(GLASS_CLIP_FILES) {
+            let promise = Self.promiseFiles
             for url in o.files {
                 let item = NSPasteboardItem()
-                item.setDataProvider(self, forTypes: [.fileURL])
+                if promise {
+                    // Known now, without the file: what it is and its name.
+                    let type = url.pathExtension.isEmpty ? UTType.data : (UTType(filenameExtension: url.pathExtension) ?? .data)
+                    item.setString(type.identifier, forType: Self.promisedType)
+                    item.setString(url.lastPathComponent, forType: Self.promisedName)
+                    item.setDataProvider(self, forTypes: [Self.promisedURL])
+                    Self.promises.offered += 1
+                } else {
+                    item.setDataProvider(self, forTypes: [.fileURL])
+                }
                 itemFile[ObjectIdentifier(item)] = url
                 items.append(item)
             }
@@ -230,8 +260,18 @@ public final class ClipboardSync: NSObject, NSPasteboardItemDataProvider {
     // MARK: NSPasteboardItemDataProvider
 
     public func pasteboard(_ pasteboard: NSPasteboard?, item: NSPasteboardItem, provideDataForType type: NSPasteboard.PasteboardType) {
+        if type == Self.promisedURL { Self.promises.asked += 1 }
         guard let o = offer, fetched() != nil else { return }
-        if o.kind == UInt8(GLASS_CLIP_FILES), type == .fileURL, let url = itemFile[ObjectIdentifier(item)] {
+        if o.kind == UInt8(GLASS_CLIP_FILES), type == Self.promisedURL, let url = itemFile[ObjectIdentifier(item)] {
+            // Into the folder Finder is pasting into, if it said; otherwise
+            // where it arrived.
+            var placed = url
+            if let folder = Self.pasteLocation(), let copy = Self.copy(url, into: folder) {
+                placed = copy
+                Self.promises.toFolder += 1
+            }
+            item.setString(placed.absoluteString, forType: Self.promisedURL)
+        } else if o.kind == UInt8(GLASS_CLIP_FILES), type == .fileURL, let url = itemFile[ObjectIdentifier(item)] {
             item.setString(url.absoluteString, forType: .fileURL)
         } else if type == .png, let g = got {
             item.setData(g.data, forType: .png)
@@ -239,6 +279,37 @@ public final class ClipboardSync: NSObject, NSPasteboardItemDataProvider {
     }
 
     public func pasteboardFinishedWithDataProvider(_ pasteboard: NSPasteboard) {}
+
+    /// The folder an app is pasting promised files into (Finder sets it on
+    /// the pasteboard before asking), if any.
+    private static func pasteLocation() -> URL? {
+        var pb: PasteboardRef?
+        guard PasteboardCreate(kPasteboardClipboard, &pb) == noErr, let pb else { return nil }
+        var where_: Unmanaged<CFURL>?
+        guard PasteboardCopyPasteLocation(pb, &where_) == noErr, let u = where_?.takeRetainedValue() else { return nil }
+        return u as URL
+    }
+
+    /// Copies a fetched file or folder into `folder` (a clone on the same
+    /// disk, so quick), with " 2", " 3" … if the name is taken.
+    private static func copy(_ src: URL, into folder: URL) -> URL? {
+        let fm = FileManager.default
+        let base = src.deletingPathExtension().lastPathComponent, ext = src.pathExtension
+        var dst = folder.appendingPathComponent(src.lastPathComponent)
+        var n = 2
+        while fm.fileExists(atPath: dst.path) {
+            dst = folder.appendingPathComponent(ext.isEmpty ? "\(base) \(n)" : "\(base) \(n).\(ext)")
+            n += 1
+        }
+        do { try fm.copyItem(at: src, to: dst); return dst } catch { return nil }
+    }
+
+    /// The results line for the promise trial, if it was on.
+    public static var promiseLine: String? {
+        let p = promises
+        guard promiseFiles || p.offered > 0 else { return nil }
+        return "files as promises (trial): on | \(p.offered) offered, \(p.asked) asked for by an app, \(p.toFolder) pasted into its folder"
+    }
 
     /// "Sending files to “QUIETPC” … 45%" while files are on their way.
     public static func progressLine(_ p: GLASS_ClipProgress, peer: String) -> String? {

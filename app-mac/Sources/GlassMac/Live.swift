@@ -635,7 +635,8 @@ final class LiveViewer: NSObject, NSWindowDelegate {
         }
         guard let clip else { return }
         clip.poll()
-        let summary = ClipboardSync.summary(client.clipProgress, other: "host")
+        var summary = ClipboardSync.summary(client.clipProgress, other: "host")
+        if let p = ClipboardSync.promiseLine { summary += " | " + p }
         lock.withLock { clipSummary = summary }
     }
 

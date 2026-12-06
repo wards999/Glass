@@ -91,7 +91,7 @@ Framing (inside TLS): `u16 length` (type + body) · `u8 type` · body. Max
 | 7 | Bye | either | — |
 | 8 | CursorShape | host → viewer | `serial u32`, `width u16`, `height u16`, `hot_x u16`, `hot_y u16`, then `width × height × 4` bytes RGBA (straight alpha, top row first). 1–96 px per side; the host scales larger pointers down. Sent when the shape changes. |
 | 9 | CursorVisible | host → viewer | `state u8`: bit 0 visible, bit 1 captured (v22: hidden and held by an app, e.g. a game confining it with `ClipCursor`; the viewer may switch to relative movement). Sent after every CursorShape and when either changes. |
-| 10 | HostNotice | host → viewer | `code u8`: 0 none (clears), 1 input blocked by an administrator window in front (UIPI), 2 input blocked by the secure desktop (UAC prompt, lock screen). The viewer shows it even with stats hidden. |
+| 10 | HostNotice | host → viewer | `code u8`: 0 none (clears), 1 input blocked by an administrator window in front (UIPI), 2 input blocked by the secure desktop (UAC prompt, lock screen), 3 Ctrl+Alt+Del was sent but the PC's policy doesn't allow it (a few seconds; v22 addition). The viewer shows it even with stats hidden. |
 | 11 | PairStart | viewer → host | `name` UTF-8, ≤ 63 bytes (the rest of the body) |
 | 12 | PairReady | host → viewer | `name` UTF-8, ≤ 63 bytes; the host is showing a PIN |
 | 13 | PairPake | either | SPAKE2 message, 33 bytes |

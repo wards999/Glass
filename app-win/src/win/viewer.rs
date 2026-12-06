@@ -173,8 +173,6 @@ const WM_STREAM_CHANGED: u32 = WM_APP + 3;
 const WM_NEXT_MODE: u32 = WM_APP + 4;
 /// Posted by the keyboard hook: full colour (4:4:4) on/off.
 const WM_TOGGLE_444: u32 = WM_APP + 5;
-/// The test mode's pretend bottleneck (Mbps).
-const TEST_LINK_MBPS: u32 = 15;
 const TIMER_CURSOR: usize = 1;
 const TIMER_SHOT: usize = 2;
 const TIMER_FRONT: usize = 4;
@@ -580,7 +578,7 @@ pub fn run(client: Client, prep: Prepared, opts: Options, banner: &str) -> Res<(
         stop: AtomicBool::new(false),
         reason: Mutex::new(None),
         size: AtomicU64::new(0),
-        show_stats: AtomicBool::new(load_stats_pref()),
+        show_stats: AtomicBool::new(false),
         stats_text: Mutex::new(String::new()),
         stats_gen: AtomicU32::new(0),
         keys_sent: AtomicU32::new(0),
@@ -826,9 +824,6 @@ fn session_report(sh: &Shared, r: &Report, head: &ReportHead, reason: &str) -> S
             String::new()
         }
     );
-    if let Some(t) = sh.client.test_link_line() {
-        let _ = writeln!(out, "  {t}");
-    }
     let played = match sh
         .sound_problem
         .lock()
@@ -1136,13 +1131,6 @@ fn overlay_text(
         r.decode_errors,
         st.last_rtt_us as f64 / 1e3
     ));
-    let test = sh.client.test_link();
-    if test > 0 {
-        lines.insert(
-            0,
-            format!("TEST: weak Wi-Fi, {test} Mbps (turn off in the bar)"),
-        );
-    }
     lines.push("Ctrl+Alt+Shift+S hide stats \u{00B7} +F full screen \u{00B7} +M game mouse \u{00B7} +Q disconnect".into());
     lines.join("\n")
 }
@@ -1171,6 +1159,9 @@ fn notice_text(code: u8, host: &str) -> String {
         glass_core::protocol::NOTICE_INPUT_BLOCKED_ELEVATED => format!(
             "\u{26A0} \u{201C}{host}\u{201D} is ignoring the mouse and keyboard: a program running as\nadministrator is in front. Click another window there, or restart Glass on it as administrator."
         ),
+        glass_core::protocol::NOTICE_SAS_NEEDS_POLICY => format!(
+            "\u{26A0} \u{201C}{host}\u{201D} didn't allow Ctrl+Alt+Del from here. On that PC, as administrator,\nset the policy (gpedit.msc) Windows Logon Options > Disable or enable software\nSecure Attention Sequence to Enabled, with Services."
+        ),
         _ => format!(
             "\u{26A0} \u{201C}{host}\u{201D} is locked or showing a Windows security prompt.\nGlass can't show or control that screen yet: unlock it at the PC itself."
         ),
@@ -1178,18 +1169,6 @@ fn notice_text(code: u8, host: &str) -> String {
 }
 
 /// Whether the on-screen stats are on, kept between sessions.
-fn load_stats_pref() -> bool {
-    glass_core::identity::default_dir()
-        .and_then(|d| std::fs::read_to_string(d.join("viewer-stats.txt")).ok())
-        .is_some_and(|s| s.trim() == "1")
-}
-
-fn save_stats_pref(on: bool) {
-    if let Some(d) = glass_core::identity::default_dir() {
-        let _ = std::fs::write(d.join("viewer-stats.txt"), if on { "1" } else { "0" });
-    }
-}
-
 fn view_line(info: &glass_core::protocol::StreamInfo, dec: &Dec) -> String {
     format!(
         "{} {}x{} {} ({})",
@@ -1250,13 +1229,6 @@ fn render_loop(
     // stood still).
     let mut no_picture = 0u32;
     const STUCK_FRAMES: u32 = 60;
-    // GLASS_DEBUG_DUMP=FILE: every access unit as received, each with what
-    // the decoder made of it (to study decoder stalls offline). Records:
-    // u32 length, u8 result (0 no picture, 1 picture, 2 error, 3 restarted
-    // after), u8 4:4:4, then the bytes. Off unless set.
-    let mut dump = std::env::var_os("GLASS_DEBUG_DUMP")
-        .and_then(|p| std::fs::File::create(p).ok())
-        .map(std::io::BufWriter::new);
     let size = sh.size.load(Ordering::Relaxed);
     let mut pres = Presenter::new(
         device,
@@ -1425,14 +1397,10 @@ fn render_loop(
                         Dec::Hw(d) => d.decode(data).map(|p| p.map(Pic::Hw)),
                         Dec::Nv(d) => d.decode(data).map(|p| p.map(Pic::Nv)),
                     };
-                    let dumped = dump.as_mut().map(|_| data.to_vec());
                     c.release_frame();
                     r.decode.push(span(clock::now_us(), t0));
-                    let resets_before = r.decoder_resets;
-                    let mut code = 0u8;
                     match res {
                         Ok(Some(pic)) => {
-                            code = 1;
                             errors_in_row = 0;
                             no_picture = 0;
                             if let Some(s) = sc.as_mut().filter(|s| s.wants_picture(capture)) {
@@ -1464,7 +1432,6 @@ fn render_loop(
                             }
                         }
                         Err(e) => {
-                            code = 2;
                             r.decode_errors += 1;
                             r.last_error = Some(e.to_string());
                             c.request_keyframe();
@@ -1475,15 +1442,6 @@ fn render_loop(
                                 c.set_mode(sh.mode.load(Ordering::Relaxed), false);
                             }
                         }
-                    }
-                    if let (Some(f), Some(au)) = (dump.as_mut(), dumped) {
-                        use std::io::Write;
-                        if r.decoder_resets != resets_before {
-                            code = 3;
-                        }
-                        let _ = f.write_all(&(au.len() as u32).to_le_bytes());
-                        let _ = f.write_all(&[code, (info.chroma == CHROMA_444) as u8]);
-                        let _ = f.write_all(&au);
                     }
                     timeout = Duration::ZERO;
                 }
@@ -1941,7 +1899,6 @@ impl Ui {
             caps & HOST_CAP_VIEW_MODES != 0,
             self.fullscreen,
             self.sh.show_stats.load(Ordering::Relaxed),
-            c.test_link(),
             (self.sh.game_mouse.load(Ordering::Relaxed), self.relative),
             &status,
             match c.host_os() {
@@ -2255,17 +2212,6 @@ impl Ui {
             bar::ID_STATS => {
                 let on = !self.sh.show_stats.load(Ordering::Relaxed);
                 self.sh.show_stats.store(on, Ordering::Relaxed);
-                save_stats_pref(on);
-                self.tick_stats();
-            }
-            bar::ID_TEST_LINK => {
-                let c = &self.sh.client;
-                let on = c.test_link() == 0;
-                c.set_test_link(if on { TEST_LINK_MBPS } else { 0 });
-                println!(
-                    "Test mode (weak Wi-Fi): {}",
-                    if on { "on, 15 Mbps" } else { "off" }
-                );
                 self.tick_stats();
             }
             bar::ID_GAME_MOUSE => {

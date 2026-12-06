@@ -41,8 +41,6 @@ pub const ID_FULLSCREEN: usize = 120;
 pub const ID_PIN: usize = 121;
 pub const ID_STATS: usize = 123;
 pub const ID_DISCONNECT: usize = 122;
-/// The weak-link test mode on/off (M5), amber while on.
-pub const ID_TEST_LINK: usize = 124;
 /// The Keys menu: Windows' own shortcuts, sent to the host (no hook).
 pub const ID_KEYS: usize = 125;
 /// The Rate menu: this screen's refresh, half or a third (v19).
@@ -128,9 +126,6 @@ mod look {
     pub const WEAK: (u8, u8, u8) = (139, 149, 163);
     pub const DISABLED: (u8, u8, u8) = (88, 96, 108);
     pub const DANGER: (u8, u8, u8) = (240, 110, 110);
-    /// The test mode while on: hard to miss, so a result isn't mistaken
-    /// for a real link's.
-    pub const TEST: (u8, u8, u8) = (222, 146, 40);
     pub const EDGE: u32 = 0x0048_3E37; // COLORREF 0x00BBGGRR: rgb(55, 62, 72)
 }
 
@@ -297,8 +292,6 @@ impl State {
                         },
                     )
                 }
-            } else if item.on && item.id == ID_TEST_LINK {
-                (Some(look::TEST), look::STRONG)
             } else if item.on {
                 (Some(look::ACCENT), look::STRONG)
             } else {
@@ -577,7 +570,6 @@ impl Bar {
                 item(ID_SOUND, "Sound \u{25BE}", 0, false),
                 item(ID_GAME_MOUSE, "Game mouse", 0, false),
                 item(ID_STATS, "Stats", 0, false),
-                item(ID_TEST_LINK, "Weak Wi-Fi test", 0, false),
                 item(ID_PIN, "Pin", 0, false),
                 item(ID_DISCONNECT, "Disconnect", 0, true),
             ];
@@ -647,7 +639,6 @@ impl Bar {
         views_ok: bool,
         fullscreen: bool,
         stats: bool,
-        test_link: u32,
         game_mouse: (bool, bool),
         status: &str,
         host_screen: &str,
@@ -689,18 +680,6 @@ impl Bar {
                         "Game mouse"
                     }
                     .into();
-                }
-                ID_TEST_LINK => {
-                    i.on = test_link > 0;
-                    i.label = if test_link > 0 {
-                        format!("Weak Wi-Fi test \u{00B7} {test_link} Mbps")
-                    } else {
-                        "Weak Wi-Fi test".into()
-                    };
-                    i.hint = Some(
-                        "Test mode: what arrives goes through a pretend 15 Mbps link, to try rate control. Logged in the results."
-                            .into(),
-                    );
                 }
                 ID_PIN => i.on = self.pinned,
                 ID_SOUND => i.label = format!("{sound} \u{25BE}"),

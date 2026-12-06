@@ -628,6 +628,13 @@
 #define GLASS_NOTICE_INPUT_BLOCKED_SECURE_DESKTOP 2
 
 /**
+ * Ctrl+Alt+Del was sent, but Windows on the host doesn't let services ask
+ * for it (the `SoftwareSASGeneration` policy). Shown for a few seconds.
+ * A v22 addition: older viewers show it as 2.
+ */
+#define GLASS_NOTICE_SAS_NEEDS_POLICY 3
+
+/**
  * Why a host refused a viewer.
  */
 #define GLASS_REJECT_VERSION 1
@@ -2596,30 +2603,6 @@ void glass_audio_out_free(GLASS_AudioOut *a);
  * `path` a NUL-terminated UTF-8 string.
  */
 void glass_results_add_dir(const char *path);
-
-/**
- * The weak-link test mode (Mbps, 0 = off): received packets go through a
- * pretend bottleneck. Each switch is logged.
- *
- * # Safety
- * `c` from `glass_client_connect`.
- */
-void glass_client_set_test_link(const GLASS_Client *c, uint32_t mbps);
-
-/**
- * # Safety
- * `c` from `glass_client_connect`.
- */
-uint32_t glass_client_test_link(const GLASS_Client *c);
-
-/**
- * The test mode's results line (empty if it was never on), NUL-terminated
- * into `buf`; returns its full length.
- *
- * # Safety
- * `c` from `glass_client_connect`; `buf` valid for `len` bytes (or null).
- */
-size_t glass_client_test_link_text(const GLASS_Client *c, char *buf, size_t len);
 
 /**
  * Hold at least `us` of sound (20–80 ms), so it isn't ahead of a slower

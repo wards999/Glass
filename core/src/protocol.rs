@@ -393,6 +393,10 @@ pub const NOTICE_NONE: u8 = 0;
 pub const NOTICE_INPUT_BLOCKED_ELEVATED: u8 = 1;
 /// UAC prompt / lock screen: the secure desktop takes no input and isn't captured.
 pub const NOTICE_INPUT_BLOCKED_SECURE_DESKTOP: u8 = 2;
+/// Ctrl+Alt+Del was sent, but Windows on the host doesn't let services ask
+/// for it (the `SoftwareSASGeneration` policy). Shown for a few seconds.
+/// A v22 addition: older viewers show it as 2.
+pub const NOTICE_SAS_NEEDS_POLICY: u8 = 3;
 
 /// Why a host refused a viewer.
 pub const REJECT_VERSION: u8 = 1;

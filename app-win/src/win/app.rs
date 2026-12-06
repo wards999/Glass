@@ -221,6 +221,8 @@ struct GlassApp {
     last_scan: Instant,
     /// The title bar's theme as last set (`set_title_dark`).
     title_dark: Option<bool>,
+    /// The window was on screen (shown and not minimised) last time.
+    on_screen: bool,
     address: String,
     show_address: bool,
     /// The address being connected to (its row shows a spinner).
@@ -331,6 +333,7 @@ pub fn run(share: bool) -> Res<()> {
                 machines: Vec::new(),
                 last_scan: Instant::now() - Duration::from_secs(10),
                 title_dark: title,
+                on_screen: false,
                 address,
                 show_address: false,
                 connecting: None,
@@ -612,6 +615,8 @@ fn show(ctx: &egui::Context) {
     ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
     ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
     ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+    // A pass once it's on screen, to set the title bar's colour again.
+    ctx.request_repaint_after(Duration::from_millis(150));
 }
 
 fn save_report(file: &str, report: &str) {
@@ -1851,9 +1856,20 @@ impl eframe::App for GlassApp {
         // The title bar follows the theme: set before the window first
         // shows, and again whenever the theme changes (the sun/moon button,
         // Settings, Windows' own for System). See `set_title_dark`.
+        // Back on screen (from the tray, or minimised): set again, as
+        // Windows drew it in the wrong colour after the tray (m5-test99).
+        let hwnd = frame_hwnd(frame);
+        let on_screen = hwnd.is_some_and(|h| unsafe {
+            use windows::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindowVisible};
+            IsWindowVisible(h).as_bool() && !IsIconic(h).as_bool()
+        });
+        if on_screen && !self.on_screen {
+            self.title_dark = None;
+        }
+        self.on_screen = on_screen;
         let dark = title_dark(self.settings.theme, ctx);
         if self.title_dark != Some(dark) {
-            if let Some(h) = frame_hwnd(frame) {
+            if let Some(h) = hwnd {
                 set_title_dark(h, dark);
                 self.title_dark = Some(dark);
             }

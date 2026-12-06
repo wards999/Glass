@@ -399,6 +399,10 @@ pub fn run(
         // change, and every second while off (a helper that joins late).
         let sound_out = session.audio_out();
         let (mut mode_sent, mut mode_again) = (glass_core::protocol::SOUND_MODE_VIEWER, 0u64);
+        // The helper's latest notice, and until when the Ctrl+Alt+Del one
+        // is shown over it.
+        let mut notice = glass_core::protocol::NOTICE_NONE;
+        let mut sas_shown_until: Option<u64> = None;
         while session.connected() && !stop.load(Ordering::Relaxed) && !end.load(Ordering::Relaxed) {
             // Bit 7: the capture thread's "Pro Audio" class (`TUNE_SOUND_PRIO`,
             // on unless a trial says 0), which the helper applies.
@@ -415,7 +419,16 @@ pub fn run(
                 mode_again = now + 1_000_000;
             }
             if let Some(n) = super::sas::take_note() {
+                // Not allowed here: the viewer is told, for a few seconds.
+                if n == super::sas::NEEDS_POLICY {
+                    let _ = session.send_notice(glass_core::protocol::NOTICE_SAS_NEEDS_POLICY);
+                    sas_shown_until = Some(now + 8_000_000);
+                }
                 say(&n);
+            }
+            if sas_shown_until.is_some_and(|t| now >= t) {
+                sas_shown_until = None;
+                let _ = session.send_notice(notice);
             }
             match rx.recv_timeout(Duration::from_millis(2)) {
                 Ok(Msg::Frame {
@@ -474,7 +487,10 @@ pub fn run(
                     let _ = session.send_cursor_visible(v, c);
                 }
                 Ok(Msg::Notice(n)) => {
-                    let _ = session.send_notice(n);
+                    notice = n;
+                    if sas_shown_until.is_none() {
+                        let _ = session.send_notice(n);
+                    }
                 }
                 Ok(Msg::Stream(i)) => {
                     let _ = session.send_stream_change(i);

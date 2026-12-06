@@ -379,7 +379,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                                            target: self, action: #selector(pickGameMouse(_:)))
         gameMouse.selectedSegment = UserDefaults.standard.bool(forKey: "gameMouse") ? 1 : 0
         gameMouse.segmentDistribution = .fillEqually
-        let gameNote = NSTextField(wrappingLabelWithString: "For games that turn the view as the mouse moves. When a game on the other computer hides and holds its pointer, this Mac's mouse movement goes to it as a mouse's would, instead of as a position; the pointer here stays still and hidden until the game lets go (its menus, or ⌃⌥⌘M). A trial. Applies from the next session.")
+        let speeds: [Double] = [0.25, 0.5, 0.75, 1, 1.5, 2]
+        let gameSpeed = NSSegmentedControl(labels: ["¼×", "½×", "¾×", "1×", "1½×", "2×"], trackingMode: .selectOne,
+                                           target: self, action: #selector(pickGameMouseSpeed(_:)))
+        let speedNow = UserDefaults.standard.double(forKey: "gameMouseSpeed")
+        gameSpeed.selectedSegment = speeds.firstIndex(of: speedNow > 0 ? speedNow : 1) ?? 3
+        gameSpeed.segmentDistribution = .fillEqually
+        let gameNote = NSTextField(wrappingLabelWithString: "For games that turn the view as the mouse moves. When a game on the other computer hides and holds its pointer, this Mac's mouse movement goes to it as a mouse's would, instead of as a position; the pointer here stays still and hidden until the game lets go (its menus, or ⌃⌥⌘M). A trial. Applies from the next session. Speed: × the mouse's own movement, if a game turns too fast or slow compared with the mouse on the other computer itself.")
         gameNote.font = .systemFont(ofSize: 11)
         gameNote.textColor = .secondaryLabelColor
         let colourMatch = NSSegmentedControl(labels: ["Off", "Exact colours (sRGB)"], trackingMode: .selectOne,
@@ -410,7 +416,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                                heading("Resolution"), resolution, resNote,
                                heading("Sound off in the viewer"), soundOff, soundNote,
                                heading("Sound buffer"), soundBuffer, bufferNote,
-                               heading("Game mouse"), gameMouse, gameNote,
+                               heading("Game mouse"), gameMouse, gameSpeed, gameNote,
                                heading("Colour matching"), colourMatch, colourNote,
                                heading("Network"), network, netNote,
                                heading("Session results"), resultsButton,
@@ -460,7 +466,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         stack.edgeInsets = NSEdgeInsets(top: 18, left: 18, bottom: 18, right: 18)
         stack.translatesAutoresizingMaskIntoConstraints = false
         stack.widthAnchor.constraint(equalToConstant: 380).isActive = true
-        for v in views where !(v is NSTextField) || v === note || v === clipNote || v === version {
+        for v in views where !(v is NSTextField) || (v as? NSTextField)?.cell?.wraps == true {
             v.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -36).isActive = true
         }
         return stack
@@ -493,6 +499,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     @objc private func pickColourMatch(_ sender: NSSegmentedControl) {
         UserDefaults.standard.set(sender.selectedSegment == 1, forKey: "colourMatch")
+    }
+
+    @objc private func pickGameMouseSpeed(_ sender: NSSegmentedControl) {
+        let speeds: [Double] = [0.25, 0.5, 0.75, 1, 1.5, 2]
+        UserDefaults.standard.set(speeds[max(0, min(speeds.count - 1, sender.selectedSegment))], forKey: "gameMouseSpeed")
     }
 
     @objc private func pickGameMouse(_ sender: NSSegmentedControl) {

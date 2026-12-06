@@ -1,6 +1,6 @@
 //! The viewer's on-screen stats (M3d): a see-through box at the top left
 //! with live numbers, as on the Mac viewer. Off unless chosen (bar "Stats" or
-//! Ctrl+Alt+Shift+S; kept). Clicks go through it to the host, and it never
+//! Ctrl+Alt+Shift+S), each session. Clicks go through it to the host, and it never
 //! takes the keyboard. The render thread builds the text four times a
 //! second while it's shown; nothing per frame.
 
@@ -154,7 +154,13 @@ impl StatsBox {
             let mut r = RECT::default();
             TEXT.with(|t| {
                 let mut t = t.borrow_mut();
-                DrawTextW(dc, &mut t, &mut r, DT_LEFT | DT_NOPREFIX | DT_CALCRECT);
+                // Never with no text: DrawTextW reads it anyway, and an
+                // empty Vec's pointer is a placeholder (0x2). That crashed
+                // the viewer on 4 Dec (2026, viewing the Mac, after a file
+                // copy; WER: user32 DrawTextW reading address 2).
+                if !t.is_empty() {
+                    DrawTextW(dc, &mut t, &mut r, DT_LEFT | DT_NOPREFIX | DT_CALCRECT);
+                }
             });
             if let Some(o) = old {
                 SelectObject(dc, o);

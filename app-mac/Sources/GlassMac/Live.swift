@@ -171,6 +171,21 @@ final class LiveViewer: NSObject, NSWindowDelegate {
     /// `CACurrentMediaTime`); while recent, NSEvent's movement is ignored.
     private var rawMoveAt = 0.0
     private var rawHooked = false
+    /// The mouse giving raw movement now: one at a time, as one mouse can
+    /// show up as more than one GCMouse (a receiver's several interfaces),
+    /// which would count each movement twice.
+    private var rawSource: ObjectIdentifier?
+    /// Game mouse speed (Settings), × what the mouse reports.
+    private let moveScale: Double = {
+        let v = UserDefaults.standard.double(forKey: "gameMouseSpeed")
+        return v > 0 ? v : 1
+    }()
+    /// For the results: movement as the mouse reported it (raw), as macOS
+    /// moved the pointer (NSEvent), and what was sent; mice seen, mice
+    /// that moved, and raw movement ignored from a second mouse at once.
+    private var gm = (raw: 0.0, pointer: 0.0, sent: 0.0, ignored: 0.0)
+    private var gmMice = Set<ObjectIdentifier>()
+    private var gmMoved = Set<ObjectIdentifier>()
 
     // Shared by the decode thread, presented handlers and main; guarded by `lock`.
     private let lock = NSLock()
@@ -282,7 +297,7 @@ final class LiveViewer: NSObject, NSWindowDelegate {
         let barCentre = bar.centerXAnchor.constraint(equalTo: view.centerXAnchor)
         barCentre.priority = .defaultHigh
         // Never required: the bar must not decide the view's size. With
-        // required edges, the Weak Wi-Fi button's longer title made the bar
+        // required edges, a longer button title made the bar
         // wider than the view, and AppKit widened the full-screen view to
         // fit it, pushing the right of the picture off the screen
         // (m5-test12). Below the window's own 500, the bar gives way.
@@ -340,22 +355,11 @@ final class LiveViewer: NSObject, NSWindowDelegate {
         t.start()
     }
 
-    /// Stats are off unless chosen (bar or ⌃⌥⌘S); the choice is kept.
-    private var statsHidden = !UserDefaults.standard.bool(forKey: "showStats")
-
-    /// The weak-link test mode, in the bar: a pretend 15 Mbps bottleneck on
-    /// what arrives (logged in the results with its times).
-    static let testLinkMbps: UInt32 = 15
-
-    func toggleTestLink() {
-        client.testLink = client.testLink == 0 ? Self.testLinkMbps : 0
-        lastOverlay = 0 // show it at once
-        updateBar()
-    }
+    /// Stats are off at the start of each session (bar or ⌃⌥⌘S for them).
+    private var statsHidden = true
 
     func toggleOverlay() {
         statsHidden.toggle()
-        UserDefaults.standard.set(!statsHidden, forKey: "showStats")
         overlay?.isHidden = statsHidden
     }
 
@@ -366,6 +370,8 @@ final class LiveViewer: NSObject, NSWindowDelegate {
             return "⚠️ The PC is ignoring mouse and keyboard: a program running as administrator is in front. Click another window on the PC, or use “Restart as administrator” in Glass on the PC."
         case GLASS_NOTICE_INPUT_BLOCKED_SECURE_DESKTOP:
             return "⚠️ The PC is showing a UAC prompt or the lock screen, which Glass can't see or control. Answer it on the PC itself."
+        case GLASS_NOTICE_SAS_NEEDS_POLICY:
+            return "⚠️ The PC didn't allow Ctrl+Alt+Del from here. On the PC, as administrator, set the policy (gpedit.msc) Windows Logon Options > Disable or enable software Secure Attention Sequence to Enabled, with Services."
         default:
             return nil
         }
@@ -448,8 +454,9 @@ final class LiveViewer: NSObject, NSWindowDelegate {
 
     /// Game mouse movement to the host, in whole units (the rest kept).
     private func sendMove(_ x: Double, _ y: Double) {
-        moveAccum.dx += x
-        moveAccum.dy += y
+        gm.sent += abs(x) + abs(y)
+        moveAccum.dx += x * moveScale
+        moveAccum.dy += y * moveScale
         let dx = moveAccum.dx.rounded(.towardZero), dy = moveAccum.dy.rounded(.towardZero)
         moveAccum.dx -= dx
         moveAccum.dy -= dy
@@ -466,9 +473,11 @@ final class LiveViewer: NSObject, NSWindowDelegate {
         guard !rawHooked else { return }
         rawHooked = true
         let hook: (GCMouse) -> Void = { [weak self] m in
+            let id = ObjectIdentifier(m)
+            self?.gmMice.insert(id)
             m.handlerQueue = .main
             m.mouseInput?.mouseMovedHandler = { _, dx, dy in
-                self?.rawMoved(Double(dx), Double(dy))
+                self?.rawMoved(id, Double(dx), Double(dy))
             }
         }
         GCMouse.mice().forEach(hook)
@@ -478,9 +487,17 @@ final class LiveViewer: NSObject, NSWindowDelegate {
     }
 
     /// GCMouse's y is up; the host's is down (as SDL does with it).
-    private func rawMoved(_ dx: Double, _ dy: Double) {
+    private func rawMoved(_ id: ObjectIdentifier, _ dx: Double, _ dy: Double) {
         guard relative else { return }
-        rawMoveAt = CACurrentMediaTime()
+        let now = CACurrentMediaTime()
+        if let s = rawSource, s != id, now - rawMoveAt < 0.25 {
+            gm.ignored += abs(dx) + abs(dy)
+            return
+        }
+        rawSource = id
+        gmMoved.insert(id)
+        rawMoveAt = now
+        gm.raw += abs(dx) + abs(dy)
         sendMove(dx, -dy)
     }
 
@@ -513,6 +530,7 @@ final class LiveViewer: NSObject, NSWindowDelegate {
                 // The pointer stays put; the movement goes to the game. A
                 // mouse's own (raw) movement comes from `rawMoved`; this is
                 // for a trackpad, which isn't a GCMouse.
+                gm.pointer += abs(Double(e.deltaX)) + abs(Double(e.deltaY))
                 if CACurrentMediaTime() - rawMoveAt > 0.25 {
                     sendMove(Double(e.deltaX), Double(e.deltaY))
                 }
@@ -756,7 +774,7 @@ final class LiveViewer: NSObject, NSWindowDelegate {
         let status = "\(client.hostName)  ·  \(i.width)x\(i.height)  ·  \(client.is444 ? "4:4:4" : "4:2:0")  ·  round trip \(Int((Double(st.last_rtt_us) / 1000).rounded())) ms"
         lastBarUpdate = GlassClock.nowUs()
         bar?.update(mode: i.mode, fullColour: client.is444, fullScreen: window.styleMask.contains(.fullScreen),
-                    statsShown: !statsHidden, pcKeys: pcStyleModifiers, testLinkMbps: client.testLink,
+                    statsShown: !statsHidden, pcKeys: pcStyleModifiers,
                     gameMouse: (gameMouse, relative), status: status)
     }
 
@@ -801,8 +819,6 @@ final class LiveViewer: NSObject, NSWindowDelegate {
                 pcStyleModifiers.toggle()
                 UserDefaults.standard.set(pcStyleModifiers, forKey: "pcStyleModifiers")
             }
-        case .testLink:
-            toggleTestLink()
         case .gameMouse:
             toggleGameMouse()
         case .keys(let keys):
@@ -1056,8 +1072,6 @@ final class LiveViewer: NSObject, NSWindowDelegate {
                                     audioLatencyMs, outputLatencyMs, Double(total.p50_us) / 1e3), at: 4)
             }
             if let n = noticeText(st.host_notice) { lines.insert(n, at: 0) }
-            let test = client.testLink
-            if test > 0 { lines.insert("TEST: weak Wi-Fi, \(test) Mbps (turn off in the bar)", at: 0) }
             if let f = files { lines.insert(f, at: 0) }
             if now - windowStart >= 2_000_000 {
                 recent.reset()
@@ -1066,10 +1080,9 @@ final class LiveViewer: NSObject, NSWindowDelegate {
             return lines.joined(separator: "\n")
         }
         overlay.stringValue = text
-        // A blocking notice, the test mode and files on their way show even
-        // when the stats are hidden.
-        let testOn = client.testLink > 0 ? "TEST: weak Wi-Fi, \(client.testLink) Mbps (turn off in the bar)" : nil
-        let notice = noticeText(st.host_notice) ?? testOn ?? files
+        // A blocking notice and files on their way show even when the stats
+        // are hidden.
+        let notice = noticeText(st.host_notice) ?? files
         if statsHidden {
             overlay.isHidden = notice == nil
             if let notice { overlay.stringValue = notice }
@@ -1176,8 +1189,6 @@ final class LiveViewer: NSObject, NSWindowDelegate {
             }
             out.append("  sound here (v21): " + (soundOn ? "on, volume \(soundVolume)%" : soundOffOnHost ? "off here, played on the host" : "off (silent on both)"))
             out.append("  " + wifi.line())
-            let testLine = client.testLinkLine
-            if !testLine.isEmpty { out.append("  " + testLine) }
             out.append(String(format: "  rate control (M5): %@ | backed off %u times%@",
                               st.video_limit_bps == 0 ? "no limit now" : String(format: "limit %.1f Mbps now", Double(st.video_limit_bps) / 1e6),
                               st.video_backoffs,
@@ -1200,6 +1211,11 @@ final class LiveViewer: NSObject, NSWindowDelegate {
                               Double(s.bytes) * 8 / secs / 1e6, st.clock_valid ? "ok" : "NOT SYNCED",
                               Double(st.clock_rtt_us) / 1e3, Double(st.last_rtt_us) / 1e3))
             out.append("  input: \(st.input_events) events in \(st.input_packets) packets | keyboard \(iso ? "ISO" : "ANSI"), \(pcStyleModifiers ? "PC-style (⌘→Win)" : "Mac-style (⌘→Ctrl)")")
+            if gm.pointer + gm.raw > 0 {
+                out.append(String(format: "  game mouse: speed %.2f× | moved %.0f as the mouse reported (raw), %.0f as macOS moved the pointer (%.2f×) | sent %.0f before the speed | mice: %d seen, %d moved, %.0f ignored from a second one at once",
+                                  moveScale, gm.raw, gm.pointer, gm.raw > 0 ? gm.pointer / gm.raw : 0, gm.sent,
+                                  gmMice.count, gmMoved.count, gm.ignored))
+            }
             if !noticesSeen.isEmpty {
                 out.append("  PC notices: \(noticesSeen.sorted().map { $0 == UInt8(GLASS_NOTICE_INPUT_BLOCKED_ELEVATED) ? "input blocked by an admin window" : "UAC prompt / lock screen" }.joined(separator: ", "))")
             }

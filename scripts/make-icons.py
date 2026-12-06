@@ -1,8 +1,9 @@
-"""Draws the Glass icon (design/icon/glass-icon.svg, chosen 2026-12-02) and
+"""Draws the Glass icon (2026-12-06: a glass screen and pointer on violet to
+cyan; design/icon/glass-icon-256.png is the preview) and
 writes app-win/packaging/glass.ico and app-mac/packaging/Glass.icns.
 
 No image libraries needed: numpy rasterises the few shapes the design uses
-(rounded rectangles and quadrilaterals) with supersampling, and the PNG, ICO
+(rounded rectangles, polygons and a gradient) with supersampling, and the PNG, ICO
 and ICNS containers are written by hand. Small sizes (≤ 32 px) draw the
 outline thicker.
 
@@ -24,27 +25,44 @@ def hexrgb(h):
 
 PANE = (112, 112, 800, 800, 180)
 
-# The design (2026-12-02, the user's pick): a white monitor outline on a
-# plain green pane. No reflections, rings or extra shades. Small sizes draw
-# the outline thicker so it stays crisp at 16-32 px.
-GREEN = '#3B6D11'
+# The design (2026-12-06, "something cool"): a glass screen on a violet to
+# cyan pane, with a pointer over its corner (control from afar). The screen
+# is a white frame round a frosted, see-through pane with two shines. Small
+# sizes (<= 32 px) drop the shines and draw the frame thicker.
+VIOLET = '#6D28D9'
+CYAN = '#06B6D4'
 WHITE = '#FFFFFF'
+INK = '#1B1340'
+
+SCREEN = (232, 262, 560, 380, 48)
+GLASS = (270, 300, 484, 304, 20)
+ARROW = [(0, 0), (0, 300), (72, 232), (118, 338), (170, 316), (124, 212), (222, 212)]
+
+
+def arrow(tip, k, grow=1.0):
+    """The pointer, its tip at `tip`, scaled by `k` (and `grow` about its
+    middle, for the dark edge round it)."""
+    cx, cy = 90, 170
+    return [(tip[0] + k * (cx + (x - cx) * grow), tip[1] + k * (cy + (y - cy) * grow)) for x, y in ARROW]
+
 
 FULL = [
-    # (kind, geometry, colour, opacity, clipped to the pane)
-    ('rrect', PANE, GREEN, 1.0, False),
-    ('rrect', (252, 292, 520, 340, 36), WHITE, 1.0, True),
-    ('rrect', (300, 340, 424, 244, 12), GREEN, 1.0, True),
-    ('rrect', (470, 632, 84, 64, 0), WHITE, 1.0, True),
-    ('rrect', (372, 692, 280, 40, 20), WHITE, 1.0, True),
+    # (kind, geometry, colour, opacity, clip: False, True (the pane) or a rounded rect)
+    ('grad', PANE, (VIOLET, CYAN), 1.0, False),
+    ('rrect', GLASS, WHITE, 0.16, False),
+    ('poly', [(270, 520), (470, 300), (560, 300), (270, 620)], WHITE, 0.30, GLASS),
+    ('poly', [(330, 604), (610, 300), (650, 300), (372, 604)], WHITE, 0.20, GLASS),
+    ('ring', (SCREEN, GLASS), WHITE, 1.0, False),
+    ('poly', arrow((612, 492), 0.85, 1.22), INK, 0.9, True),
+    ('poly', arrow((612, 492), 0.85), WHITE, 1.0, True),
 ]
 
 SMALL = [
-    ('rrect', PANE, GREEN, 1.0, False),
-    ('rrect', (232, 272, 560, 370, 40), WHITE, 1.0, True),
-    ('rrect', (296, 336, 432, 242, 10), GREEN, 1.0, True),
-    ('rrect', (466, 642, 92, 60, 0), WHITE, 1.0, True),
-    ('rrect', (352, 700, 320, 64, 32), WHITE, 1.0, True),
+    ('grad', PANE, (VIOLET, CYAN), 1.0, False),
+    ('rrect', (282, 312, 460, 270, 16), WHITE, 0.22, False),
+    ('ring', ((214, 244, 596, 400, 56), (282, 312, 460, 270, 16)), WHITE, 1.0, False),
+    ('poly', arrow((590, 470), 1.0, 1.25), INK, 0.95, True),
+    ('poly', arrow((590, 470), 1.0), WHITE, 1.0, True),
 ]
 
 
@@ -84,6 +102,20 @@ def quad_mask(X, Y, pts):
     return m
 
 
+def poly_mask(X, Y, pts):
+    """Even-odd fill of any simple polygon."""
+    m = np.zeros_like(X, dtype=bool)
+    n = len(pts)
+    for i in range(n):
+        (x1, y1), (x2, y2) = pts[i], pts[(i + 1) % n]
+        if y1 == y2:
+            continue
+        cross = ((y1 <= Y) & (Y < y2)) | ((y2 <= Y) & (Y < y1))
+        xs = x1 + (Y - y1) * (x2 - x1) / (y2 - y1)
+        m ^= cross & (X < xs)
+    return m
+
+
 def render(size, shapes, crop):
     x0, y0, x1, y1 = crop
     ss = 4 if size <= 256 else 2
@@ -99,16 +131,29 @@ def render(size, shapes, crop):
         return mask.reshape(size, ss, size, ss).mean(axis=(1, 3)).astype(np.float32)
 
     for kind, g, col, op, clip in shapes:
-        if kind == 'rrect':
+        if kind in ('rrect', 'grad'):
             m = rrect_mask(X, Y, g)
         elif kind == 'quad':
             m = quad_mask(X, Y, g)
+        elif kind == 'poly':
+            m = poly_mask(X, Y, g)
         else:  # ring between two rounded rects
             m = rrect_mask(X, Y, g[0]) & ~rrect_mask(X, Y, g[1])
-        if clip:
+        if clip is True:
             m &= pane
+        elif clip:
+            m &= rrect_mask(X, Y, clip)
         cov = cover(m) * op
-        c = np.array(hexrgb(col), np.float32)
+        if kind == 'grad':
+            # Top left to bottom right, across the shape.
+            x, y, w, h, _ = g
+            t = np.clip(((X - x) + (Y - y)) / (w + h), 0, 1)
+            c1, c2 = (np.array(hexrgb(c), np.float32) for c in col)
+            field = c1 * (1 - t[..., None]) + c2 * t[..., None]
+            summed = (field * m[..., None]).reshape(size, ss, size, ss, 3).mean(axis=(1, 3))
+            c = summed / np.maximum(cover(m), 1e-6)[..., None]
+        else:
+            c = np.array(hexrgb(col), np.float32)
         rgb = rgb * (1 - cov[..., None]) + c * cov[..., None]
         a = a * (1 - cov) + cov
     out = np.zeros((size, size, 4), np.uint8)

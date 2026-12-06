@@ -283,11 +283,11 @@ public final class ClipboardSync: NSObject, NSPasteboardItemDataProvider {
     /// The folder an app is pasting promised files into (Finder sets it on
     /// the pasteboard before asking), if any.
     private static func pasteLocation() -> URL? {
-        var pb: PasteboardRef?
-        guard PasteboardCreate(kPasteboardClipboard, &pb) == noErr, let pb else { return nil }
-        var where_: Unmanaged<CFURL>?
-        guard PasteboardCopyPasteLocation(pb, &where_) == noErr, let u = where_?.takeRetainedValue() else { return nil }
-        return u as URL
+        var pb: Pasteboard?
+        guard PasteboardCreate(kPasteboardClipboard as CFString, &pb) == noErr, let pb else { return nil }
+        var folder: CFURL?
+        guard PasteboardCopyPasteLocation(pb, &folder) == noErr, let folder else { return nil }
+        return folder as URL
     }
 
     /// Copies a fetched file or folder into `folder` (a clone on the same

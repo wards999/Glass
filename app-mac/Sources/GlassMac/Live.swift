@@ -290,6 +290,8 @@ final class LiveViewer: NSObject, NSWindowDelegate {
         bar.setSound(on: soundOn, volume: soundVolume, offOnHost: soundOffOnHost)
         // Settings -> Sound buffer: Steadiest (a trial).
         client.setAudioSteady(UserDefaults.standard.bool(forKey: "soundSteady"))
+        // Settings -> Wi-Fi pauses: Wait them out (a trial).
+        if UserDefaults.standard.bool(forKey: "waitOutPauses") { client.setWaitOutPauses(true) }
         // Off from the last session: tell the host at once (v21).
         if !soundOn { client.setSoundMode(soundMode) }
         bar.isHidden = true
@@ -1165,9 +1167,11 @@ final class LiveViewer: NSObject, NSWindowDelegate {
                 out.append(String(format: "  send timing: locked to this screen (%.3f Hz; %ld adjustments, %+.1f ms in all)",
                                   1e9 / Double(max(pacePeriodNs, 1)), paceSent, Double(paceTotalUs) / 1000))
             }
-            out.append(String(format: "  FEC (M4): rebuilt %llu lost packets in %llu frames | NACK: %llu asks, %llu packets resent, %llu frames saved | packet loss seen %.2f%% | hitches after a loss: %llu (avg %.0f ms, max %.0f ms)",
+            out.append(String(format: "  FEC (M4): rebuilt %llu lost packets in %llu frames | NACK: %llu asks, %llu packets resent, %llu frames saved, %llu completed after an ask | Wi-Fi pauses waited out: %llu (%@) | packet loss seen %.2f%% | hitches after a loss: %llu (avg %.0f ms, max %.0f ms)",
                               st.rx.recovered, st.rx.frames_recovered,
                               st.rx.nacks, st.rx.resent, st.rx.frames_nacked,
+                              st.rx.asked_completed, st.rx.pause_waits,
+                              UserDefaults.standard.bool(forKey: "waitOutPauses") ? "trial on" : "off",
                               Double(st.rx.data_missing) * 100 / Double(max(st.rx.data_expected, 1)),
                               st.rx.recoveries,
                               Double(st.rx.recovery_us_total) / Double(max(st.rx.recoveries, 1)) / 1e3,

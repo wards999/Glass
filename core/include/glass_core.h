@@ -338,6 +338,19 @@
 
 #define GLASS_NACK_GIVE_UP_MAX_US 60000
 
+/**
+ * Waiting out pauses (`Reassembler::set_wait_out_pauses`, trial
+ * `nackwait`): a gap of more than this between datagrams counts as the
+ * link being silent (µs) ...
+ */
+#define GLASS_PAUSE_GAP_US 4000
+
+/**
+ * ... and a frame asked for is given up after this however quiet the link
+ * was (within the host's [`RESEND_MAX_AGE_US`]).
+ */
+#define GLASS_PAUSE_GIVE_UP_MAX_US 120000
+
 #define GLASS_PIN_LIFETIME_US 120000000
 
 #define GLASS_WRONG_PER_PIN 3
@@ -515,9 +528,16 @@
 #define GLASS_TUNE_SOUND_PRIO 13
 
 /**
+ * The viewer waits out Wi-Fi pauses before giving up on a frame (1; 0 as
+ * before, the default): `Reassembler::set_wait_out_pauses`. Viewer-side
+ * only (also a Settings switch); hosts ignore it.
+ */
+#define GLASS_TUNE_NACK_WAIT 14
+
+/**
  * Keys are below this.
  */
-#define GLASS_TUNE_KEYS 14
+#define GLASS_TUNE_KEYS 15
 
 /**
  * Default TCP control port; the host's UDP media socket uses the same number.
@@ -1271,6 +1291,13 @@ typedef struct {
   uint64_t recoveries;
   uint64_t recovery_us_total;
   uint64_t recovery_us_max;
+  /**
+   * Frames completed after being asked for, however (a resend, or the
+   * originals turning up late), and frames whose giving up waited out a
+   * pause in which nothing arrived (`set_wait_out_pauses`).
+   */
+  uint64_t asked_completed;
+  uint64_t pause_waits;
 } GLASS_ReassemblyStats;
 
 /**
@@ -2621,6 +2648,14 @@ void glass_client_set_audio_min_target(const GLASS_Client *c, uint64_t us);
  * `c` from `glass_client_connect`.
  */
 void glass_client_set_audio_steady(const GLASS_Client *c, bool on);
+
+/**
+ * Wait out Wi-Fi pauses before giving up on a frame (a trial).
+ *
+ * # Safety
+ * `c` from `glass_client_connect`.
+ */
+void glass_client_set_wait_out_pauses(const GLASS_Client *c, bool on);
 
 /**
  * What the sound did so far (M4b).

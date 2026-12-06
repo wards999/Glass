@@ -191,6 +191,11 @@ public final class GlassClient {
         with(()) { glass_client_set_audio_steady($0, on) }
     }
 
+    /// Wait out Wi-Fi pauses before giving up on a frame (a trial).
+    public func setWaitOutPauses(_ on: Bool) {
+        with(()) { glass_client_set_wait_out_pauses($0, on) }
+    }
+
     public func setAudioMinTarget(_ us: UInt64) {
         with(()) { glass_client_set_audio_min_target($0, us) }
     }

@@ -1964,7 +1964,7 @@ struct CursorState {
 
 #[derive(Default)]
 struct AtomicRx {
-    v: [AtomicU64; 18],
+    v: [AtomicU64; 20],
 }
 
 impl AtomicRx {
@@ -1988,6 +1988,8 @@ impl AtomicRx {
             s.recoveries,
             s.recovery_us_total,
             s.recovery_us_max,
+            s.asked_completed,
+            s.pause_waits,
         ];
         for (slot, v) in self.v.iter().zip(a) {
             slot.store(v, Ordering::Relaxed);
@@ -2015,6 +2017,8 @@ impl AtomicRx {
             recoveries: l(15),
             recovery_us_total: l(16),
             recovery_us_max: l(17),
+            asked_completed: l(18),
+            pause_waits: l(19),
         }
     }
 }
@@ -2745,6 +2749,14 @@ impl Client {
         self.shared.audio_steady.store(on, Ordering::Relaxed);
     }
 
+    /// Wait out Wi-Fi pauses before giving up on a frame (the viewer's
+    /// setting; trial `nackwait`, `TUNE_NACK_WAIT`). A trial sent with
+    /// `send_tune` sets the same.
+    pub fn set_wait_out_pauses(&self, on: bool) {
+        self.shared.trials[crate::protocol::TUNE_NACK_WAIT as usize]
+            .store(if on { 2 } else { 1 }, Ordering::Relaxed);
+    }
+
     /// What the sound did so far (M4b).
     pub fn audio_stats(&self) -> crate::audio::AudioStats {
         *lock(&self.shared.audio_stats)
@@ -2826,6 +2838,9 @@ fn spawn_receiver(
                 short_wait = short;
             }
             r.set_rtt(sh.last_rtt.load(Ordering::Relaxed));
+            r.set_wait_out_pauses(
+                sh.trials[crate::protocol::TUNE_NACK_WAIT as usize].load(Ordering::Relaxed) == 2,
+            );
             match udp.recv_from(&mut buf) {
                 Ok((n, from)) if from.ip() == host_ip => match opener.open(&mut buf[..n]) {
                     Ok(plain) if crate::protocol::is_keepalive(plain) => {}

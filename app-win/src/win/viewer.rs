@@ -98,6 +98,8 @@ pub struct Options {
     pub game_mouse: bool,
     /// The steadier sound buffer (Settings; `--sound-steady`).
     pub sound_steady: bool,
+    /// Wait out Wi-Fi pauses (Settings, a trial; `--try nackwait=1`).
+    pub wait_out_pauses: bool,
 }
 
 /// The display scaling of the monitor at `r` (percent; 0 if unknown).
@@ -569,6 +571,10 @@ pub fn run(client: Client, prep: Prepared, opts: Options, banner: &str) -> Res<(
     let started = clock::now_us();
     let client_os = client.host_os();
     client.set_audio_steady(opts.sound_steady);
+    // Only when chosen: off leaves a `--try nackwait` trial as it is.
+    if opts.wait_out_pauses {
+        client.set_wait_out_pauses(true);
+    }
     let sh = Arc::new(Shared {
         wifi: super::wlan::WifiWatch::start(),
         client,
@@ -786,12 +792,19 @@ fn session_report(sh: &Shared, r: &Report, head: &ReportHead, reason: &str) -> S
     );
     let _ = writeln!(
         out,
-        "  FEC (M4): rebuilt {} lost packets in {} frames | NACK: {} asks, {} packets resent, {} frames saved | packet loss seen {:.2}% | hitches after a loss: {} (avg {:.0} ms, max {:.0} ms)",
+        "  FEC (M4): rebuilt {} lost packets in {} frames | NACK: {} asks, {} packets resent, {} frames saved, {} completed after an ask | Wi-Fi pauses waited out: {} ({}) | packet loss seen {:.2}% | hitches after a loss: {} (avg {:.0} ms, max {:.0} ms)",
         st.rx.recovered,
         st.rx.frames_recovered,
         st.rx.nacks,
         st.rx.resent,
         st.rx.frames_nacked,
+        st.rx.asked_completed,
+        st.rx.pause_waits,
+        if sh.client.trial(glass_core::protocol::TUNE_NACK_WAIT) == Some(1) {
+            "trial nackwait on"
+        } else {
+            "off"
+        },
         st.rx.data_missing as f64 * 100.0 / st.rx.data_expected.max(1) as f64,
         st.rx.recoveries,
         st.rx.recovery_us_total as f64 / st.rx.recoveries.max(1) as f64 / 1e3,

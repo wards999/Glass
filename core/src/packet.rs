@@ -336,6 +336,11 @@ pub struct ReassemblyStats {
     pub recoveries: u64,
     pub recovery_us_total: u64,
     pub recovery_us_max: u64,
+    /// Frames completed after being asked for, however (a resend, or the
+    /// originals turning up late), and frames whose giving up waited out a
+    /// pause in which nothing arrived (`set_wait_out_pauses`).
+    pub asked_completed: u64,
+    pub pause_waits: u64,
 }
 
 /// Frames in flight at once: those arriving plus, while an older frame is
@@ -364,6 +369,13 @@ pub const NACK_IDLE_US: u64 = 8_000;
 pub const NACK_RETRY_MIN_US: u64 = 4_000;
 pub const NACK_GIVE_UP_MIN_US: u64 = 20_000;
 pub const NACK_GIVE_UP_MAX_US: u64 = 60_000;
+/// Waiting out pauses (`Reassembler::set_wait_out_pauses`, trial
+/// `nackwait`): a gap of more than this between datagrams counts as the
+/// link being silent (µs) ...
+pub const PAUSE_GAP_US: u64 = 4_000;
+/// ... and a frame asked for is given up after this however quiet the link
+/// was (within the host's [`RESEND_MAX_AGE_US`]).
+pub const PAUSE_GIVE_UP_MAX_US: u64 = 120_000;
 
 struct Slot {
     used: bool,
@@ -387,6 +399,10 @@ struct Slot {
     /// When it was first and last asked for (0: never).
     nack_first: u64,
     nack_last: u64,
+    /// The link's silent time so far (`Reassembler::quiet_now`) at the first ask.
+    quiet_at_ask: u64,
+    /// Its giving up was put off for a pause (counted once).
+    paused: bool,
     /// A resent packet helped complete it.
     resent_used: bool,
     /// From FrameInfo, once accepted.
@@ -420,6 +436,8 @@ impl Slot {
             last_us: 0,
             nack_first: 0,
             nack_last: 0,
+            quiet_at_ask: 0,
+            paused: false,
             resent_used: false,
             encode_us: 0,
             input_seq: 0,
@@ -513,6 +531,11 @@ pub struct Reassembler {
     rfi_since: u64,
     /// Losses ended by a recovery frame instead of a keyframe.
     pub rfi_recoveries: u64,
+    /// Waiting out pauses (trial `nackwait`): when the last datagram came,
+    /// and the link's silent time in all (gaps over [`PAUSE_GAP_US`]).
+    wait_out_pauses: bool,
+    last_rx_us: u64,
+    quiet_us: u64,
     pub stats: ReassemblyStats,
 }
 
@@ -539,6 +562,9 @@ impl Reassembler {
             rfi_asked: false,
             rfi_since: 0,
             rfi_recoveries: 0,
+            wait_out_pauses: false,
+            last_rx_us: 0,
+            quiet_us: 0,
             stats: ReassemblyStats::default(),
         }
     }
@@ -555,6 +581,30 @@ impl Reassembler {
     /// The latest round trip to the host (µs), for NACK timing.
     pub fn set_rtt(&mut self, rtt_us: u32) {
         self.rtt_us = rtt_us;
+    }
+
+    /// Trial `nackwait` (m5-test106): Wi-Fi sometimes delivers nothing for
+    /// 30-100 ms, then everything at once. Without this, a frame cut off by
+    /// such a pause is asked for again and again into the silence and
+    /// given up 30-40 ms later; its packets then come as duplicates and the
+    /// picture waits for a keyframe (m5-test104, the Mac viewing QUIETPC22:
+    /// 11 frames lost with 0.00% of packets lost, 3,239 duplicates). With
+    /// it, time in which nothing arrived doesn't count towards giving up
+    /// (up to [`PAUSE_GIVE_UP_MAX_US`]), and a frame isn't asked for again
+    /// until something has arrived since the last ask.
+    pub fn set_wait_out_pauses(&mut self, on: bool) {
+        self.wait_out_pauses = on;
+    }
+
+    /// The link's silent time in all (µs), including the pause now going on.
+    fn quiet_now(&self, now_us: u64) -> u64 {
+        let gap = now_us.saturating_sub(self.last_rx_us);
+        self.quiet_us
+            + if self.last_rx_us != 0 && gap > PAUSE_GAP_US {
+                gap
+            } else {
+                0
+            }
     }
 
     /// True while frames are being withheld until an IDR arrives.
@@ -618,6 +668,11 @@ impl Reassembler {
             return;
         };
         let payload = &pkt[VideoPacketHeader::SIZE..];
+        let gap = now_us.saturating_sub(self.last_rx_us);
+        if self.last_rx_us != 0 && gap > PAUSE_GAP_US {
+            self.quiet_us += gap;
+        }
+        self.last_rx_us = now_us;
         self.stats.packets += 1;
         self.stats.bytes += pkt.len() as u64;
         let resent = h.flags & FLAG_RESENT != 0;
@@ -676,6 +731,7 @@ impl Reassembler {
                 let s = &mut self.slots[i];
                 s.nack_first = 0;
                 s.nack_last = 0;
+                s.paused = false;
                 s.init(&h, now_us);
                 i
             }
@@ -768,10 +824,16 @@ impl Reassembler {
                 s.last_us = now_us;
                 s.nack_first = 0;
                 s.nack_last = 0;
+                s.paused = false;
             }
             id = id.wrapping_add(1);
         }
         let retry = self.retry_us();
+        let (quiet, wait, last_rx) = (
+            self.quiet_now(now_us),
+            self.wait_out_pauses,
+            self.last_rx_us,
+        );
         for s in &mut self.slots {
             if !s.used || s.done || before(s.frame_id, exp) {
                 continue;
@@ -779,6 +841,11 @@ impl Reassembler {
             let stalled =
                 before(s.frame_id, newest) || now_us.saturating_sub(s.last_us) >= NACK_IDLE_US;
             if !stalled || (s.nack_last != 0 && now_us.saturating_sub(s.nack_last) < retry) {
+                continue;
+            }
+            // Nothing came since the last ask: asking again into the
+            // silence only brings duplicates once it ends.
+            if wait && s.nack_last != 0 && last_rx <= s.nack_last {
                 continue;
             }
             self.nack_buf.clear();
@@ -816,6 +883,7 @@ impl Reassembler {
             s.nack_last = now_us;
             if s.nack_first == 0 {
                 s.nack_first = now_us;
+                s.quiet_at_ask = quiet;
             }
         }
     }
@@ -865,12 +933,29 @@ impl Reassembler {
                 newer_done
             } else {
                 let deadline = self.give_up_us();
-                self.slots.iter().any(|s| {
-                    s.used
-                        && s.frame_id == exp
-                        && s.nack_first != 0
-                        && now_us.saturating_sub(s.nack_first) >= deadline
-                })
+                let (wait, quiet) = (self.wait_out_pauses, self.quiet_now(now_us));
+                let mut paused = None;
+                let g = self.slots.iter().enumerate().any(|(i, s)| {
+                    if !s.used || s.frame_id != exp || s.nack_first == 0 {
+                        return false;
+                    }
+                    let asked = now_us.saturating_sub(s.nack_first);
+                    if !wait || asked < deadline {
+                        return asked >= deadline;
+                    }
+                    // Waiting out pauses: silent time doesn't count.
+                    let heard = asked.saturating_sub(quiet.saturating_sub(s.quiet_at_ask));
+                    let over = asked >= PAUSE_GIVE_UP_MAX_US || heard >= deadline;
+                    if !over && !s.paused {
+                        paused = Some(i);
+                    }
+                    over
+                });
+                if let Some(i) = paused {
+                    self.slots[i].paused = true;
+                    self.stats.pause_waits += 1;
+                }
+                g
             };
             if give_up {
                 self.give_up_through(exp, now_us);
@@ -973,6 +1058,9 @@ impl Reassembler {
         // were all answered by the originals arriving late, and the
         // results still said "5 frames saved").
         let nacked = self.slots[si].resent_used;
+        if self.slots[si].nack_first != 0 {
+            self.stats.asked_completed += 1;
+        }
         self.release(si);
         let s = &mut self.slots[si];
         if s.count > s.arrived {
@@ -1521,6 +1609,72 @@ mod tests {
         // The loss report still sees the original loss.
         assert_eq!(s.data_missing, 1);
         assert!(!r.needs_keyframe());
+    }
+
+    /// Trial `nackwait`: a pause in which nothing arrives doesn't count
+    /// towards giving up, and the frame isn't asked for again into it.
+    #[test]
+    fn a_pause_is_waited_out() {
+        for wait in [false, true] {
+            let mut h = Host::new(-1.0);
+            let mut r = Reassembler::new();
+            r.set_wait_out_pauses(wait);
+            r.set_rtt(5_000);
+            let mut t = 10_000u64;
+            let mut got = Vec::new();
+            fn take(r: &mut Reassembler, pkts: &[Vec<u8>], t: &mut u64, got: &mut Vec<u32>) {
+                for p in pkts {
+                    *t += 100;
+                    r.push(p, *t);
+                    while let Some(f) = r.pop(*t) {
+                        got.push(f.frame_id);
+                    }
+                }
+            }
+            take(
+                &mut r,
+                &h.send(0, true, &frame_data(0, 100)),
+                &mut t,
+                &mut got,
+            );
+            let mut p1 = h.send(1, false, &frame_data(1, 5_000));
+            let rest = p1.split_off(2);
+            take(&mut r, &p1, &mut t, &mut got);
+            // 80 ms of nothing: asked for once, after the idle wait.
+            let mut asks = 0;
+            for _ in 0..80 {
+                t += 1_000;
+                r.poll(t, |_, _| asks += 1);
+                while let Some(f) = r.pop(t) {
+                    got.push(f.frame_id);
+                }
+            }
+            // Then all of it at once, and the next frame.
+            take(&mut r, &rest, &mut t, &mut got);
+            take(
+                &mut r,
+                &h.send(2, false, &frame_data(2, 100)),
+                &mut t,
+                &mut got,
+            );
+            if wait {
+                assert_eq!(asks, 1);
+                assert_eq!(got, vec![0, 1, 2]);
+                assert_eq!(
+                    (
+                        r.stats.frames_lost,
+                        r.stats.pause_waits,
+                        r.stats.asked_completed
+                    ),
+                    (0, 1, 1)
+                );
+                assert!(!r.needs_keyframe());
+            } else {
+                assert!(asks > 1);
+                assert_eq!(got, vec![0]);
+                assert!(r.needs_keyframe());
+            }
+        }
     }
 
     #[test]

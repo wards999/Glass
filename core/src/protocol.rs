@@ -99,8 +99,12 @@ pub const TUNE_SCALE: u8 = 12;
 /// sound behind the picture 110 / 29 ms, Windows' late packets 2 / 0.
 /// Hosts that don't know a key ignore it.
 pub const TUNE_SOUND_PRIO: u8 = 13;
+/// The viewer waits out Wi-Fi pauses before giving up on a frame (1; 0 as
+/// before, the default): `Reassembler::set_wait_out_pauses`. Viewer-side
+/// only (also a Settings switch); hosts ignore it.
+pub const TUNE_NACK_WAIT: u8 = 14;
 /// Keys are below this.
-pub const TUNE_KEYS: u8 = 14;
+pub const TUNE_KEYS: u8 = 15;
 
 /// Default TCP control port; the host's UDP media socket uses the same number.
 pub const DEFAULT_PORT: u16 = 47800;

@@ -382,6 +382,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let bufferNote = NSTextField(wrappingLabelWithString: "How much of the other computer's sound this Mac holds in hand. Lowest delay: as little as works, so the sound stays closest to the picture. Steadiest: more after any gap, kept for longer, for Wi-Fi that pauses now and then (a Mac's AirDrop and Handoff can do that): fewer gaps, a little more delay. A trial: compare both. Applies from the next session.")
         bufferNote.font = .systemFont(ofSize: 11)
         bufferNote.textColor = .secondaryLabelColor
+        let pauses = NSSegmentedControl(labels: ["Give up quickly", "Wait them out"], trackingMode: .selectOne,
+                                        target: self, action: #selector(pickPauses(_:)))
+        pauses.selectedSegment = UserDefaults.standard.bool(forKey: "waitOutPauses") ? 1 : 0
+        pauses.segmentDistribution = .fillEqually
+        let pausesNote = NSTextField(wrappingLabelWithString: "Wi-Fi sometimes delivers nothing for a moment, then everything at once. Give up quickly: a picture cut off by such a pause is given up after about 40 ms, and the view waits for a whole new picture (a hitch). Wait them out: the pause doesn't count, so the picture carries on once it ends. A trial: compare both. Applies from the next session.")
+        pausesNote.font = .systemFont(ofSize: 11)
+        pausesNote.textColor = .secondaryLabelColor
         let gameMouse = NSSegmentedControl(labels: ["Off", "When a game holds the pointer"], trackingMode: .selectOne,
                                            target: self, action: #selector(pickGameMouse(_:)))
         gameMouse.selectedSegment = UserDefaults.standard.bool(forKey: "gameMouse") ? 1 : 0
@@ -424,6 +431,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                                heading("Resolution"), resolution, resNote,
                                heading("Sound off in the viewer"), soundOff, soundNote,
                                heading("Sound buffer"), soundBuffer, bufferNote,
+                               heading("Wi-Fi pauses"), pauses, pausesNote,
                                heading("Game mouse"), gameMouse, gameSpeed, gameNote,
                                heading("Colour matching"), colourMatch, colourNote,
                                heading("Network"), network, netNote,
@@ -507,6 +515,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     @objc private func pickColourMatch(_ sender: NSSegmentedControl) {
         UserDefaults.standard.set(sender.selectedSegment == 1, forKey: "colourMatch")
+    }
+
+    @objc private func pickPauses(_ sender: NSSegmentedControl) {
+        UserDefaults.standard.set(sender.selectedSegment == 1, forKey: "waitOutPauses")
     }
 
     @objc private func pickGameMouseSpeed(_ sender: NSSegmentedControl) {

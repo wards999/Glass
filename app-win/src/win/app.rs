@@ -103,6 +103,9 @@ struct Settings {
     /// The steadier sound buffer (more in hand after a gap; as the Mac's
     /// "Sound buffer: Steadiest"). Off: the lowest delay.
     sound_steady: bool,
+    /// Wait out Wi-Fi pauses before giving up on a frame (a trial, as the
+    /// Mac's "Wi-Fi pauses: Wait them out").
+    wait_out_pauses: bool,
 }
 
 impl Settings {
@@ -127,6 +130,7 @@ impl Settings {
             vd_double: true,
             game_mouse: false,
             sound_steady: false,
+            wait_out_pauses: false,
         };
         for line in std::fs::read_to_string(Self::path())
             .unwrap_or_default()
@@ -150,6 +154,7 @@ impl Settings {
                 Some(("vdrefresh", v)) => s.vd_double = v != "viewer",
                 Some(("gamemouse", v)) => s.game_mouse = v == "1",
                 Some(("soundbuffer", v)) => s.sound_steady = v == "steady",
+                Some(("wifipauses", v)) => s.wait_out_pauses = v == "wait",
                 _ => {}
             }
         }
@@ -166,7 +171,7 @@ impl Settings {
         let _ = std::fs::write(
             Self::path(),
             format!(
-                "theme={theme}\nview={}\ncolour={colour}\nclipboard={}\nhookkeys={}\nvrr={}\nanywhere={}\nautores={}\nsoundoff={}\nvdisplay={}\nvdrefresh={}\ngamemouse={}\nsoundbuffer={}\n",
+                "theme={theme}\nview={}\ncolour={colour}\nclipboard={}\nhookkeys={}\nvrr={}\nanywhere={}\nautores={}\nsoundoff={}\nvdisplay={}\nvdrefresh={}\ngamemouse={}\nsoundbuffer={}\nwifipauses={}\n",
                 self.view,
                 self.clipboard as u8,
                 self.hook_shortcuts as u8,
@@ -177,7 +182,8 @@ impl Settings {
                 self.virtual_display as u8,
                 if self.vd_double { "double" } else { "viewer" },
                 self.game_mouse as u8,
-                if self.sound_steady { "steady" } else { "lowest" }
+                if self.sound_steady { "steady" } else { "lowest" },
+                if self.wait_out_pauses { "wait" } else { "quick" }
             ),
         );
     }
@@ -1070,6 +1076,7 @@ fn connect_worker(
                     sound_on_host: s.sound_on_host,
                     game_mouse: s.game_mouse,
                     sound_steady: s.sound_steady,
+                    wait_out_pauses: s.wait_out_pauses,
                 };
                 let (report, m) = match viewer::run(c, prep, opts, &crate::banner()) {
                     Ok(r) => r,
@@ -2321,6 +2328,20 @@ impl GlassApp {
                     );
                     ui.label(
                         RichText::new("How much of the other computer's sound this PC holds in hand. Lowest delay: as little as works, so the sound stays closest to the picture. Steadiest: more after any gap, kept for longer, for a network or a computer that pauses now and then: fewer gaps, a little more delay. Applies from the next session.")
+                            .size(12.5)
+                            .color(p.weak),
+                    );
+                    ui.add_space(10.0);
+
+                    section(ui, "Wi-Fi pauses", p);
+                    segmented(
+                        ui,
+                        &mut s.wait_out_pauses,
+                        &[(false, "Give up quickly"), (true, "Wait them out")],
+                        p,
+                    );
+                    ui.label(
+                        RichText::new("Wi-Fi sometimes delivers nothing for a moment, then everything at once. Give up quickly: a picture cut off by such a pause is given up after about 40 ms, and the view waits for a whole new picture (a hitch). Wait them out: the pause doesn't count, so the picture carries on once it ends. A trial: compare both. Applies from the next session.")
                             .size(12.5)
                             .color(p.weak),
                     );

@@ -1867,6 +1867,15 @@ pub unsafe extern "C" fn glass_client_set_audio_steady(c: *const Client, on: boo
     (*c).set_audio_steady(on);
 }
 
+/// Wait out Wi-Fi pauses before giving up on a frame (a trial).
+///
+/// # Safety
+/// `c` from `glass_client_connect`.
+#[no_mangle]
+pub unsafe extern "C" fn glass_client_set_wait_out_pauses(c: *const Client, on: bool) {
+    (*c).set_wait_out_pauses(on);
+}
+
 /// What the sound did so far (M4b).
 ///
 /// # Safety

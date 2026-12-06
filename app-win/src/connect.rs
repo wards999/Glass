@@ -70,6 +70,7 @@ pub fn connect(args: &[String]) -> Res<()> {
         sound_on_host: false,
         game_mouse: false,
         sound_steady: false,
+        wait_out_pauses: false,
     };
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -330,9 +331,9 @@ pub fn debug_keys(args: &[String]) -> Res<()> {
 /// (`TUNE_*` key, value) lists; at most 6.
 fn parse_trials(spec: &str) -> Res<Vec<Vec<(u8, u32)>>> {
     use glass_core::protocol::{
-        TUNE_FILE_CUT, TUNE_LOAD_PCT, TUNE_PACE, TUNE_REFINE_AFTER_INPUT_MS, TUNE_REFINE_AFTER_MS,
-        TUNE_REFINE_PASSES, TUNE_SCALE, TUNE_SOUND_LOW, TUNE_SOUND_PRIO, TUNE_SOUND_TAP,
-        TUNE_STILL_QP, TUNE_YIELD,
+        TUNE_FILE_CUT, TUNE_LOAD_PCT, TUNE_NACK_WAIT, TUNE_PACE, TUNE_REFINE_AFTER_INPUT_MS,
+        TUNE_REFINE_AFTER_MS, TUNE_REFINE_PASSES, TUNE_SCALE, TUNE_SOUND_LOW, TUNE_SOUND_PRIO,
+        TUNE_SOUND_TAP, TUNE_STILL_QP, TUNE_YIELD,
     };
     let mut combos: Vec<Vec<(u8, u32)>> = vec![Vec::new()];
     for part in spec.split_whitespace() {
@@ -352,9 +353,10 @@ fn parse_trials(spec: &str) -> Res<Vec<Vec<(u8, u32)>>> {
             "soundtap" => TUNE_SOUND_TAP,
             "soundprio" => TUNE_SOUND_PRIO,
             "scale" => TUNE_SCALE,
+            "nackwait" => TUNE_NACK_WAIT,
             _ => {
                 return Err(format!(
-                "--try: {k}: use qp, wait, input, load, pace, passes, yield, filecut, soundlow, soundtap, soundprio or scale"
+                "--try: {k}: use qp, wait, input, load, pace, passes, yield, filecut, soundlow, soundtap, soundprio, scale or nackwait"
             )
                 .into())
             }
@@ -386,9 +388,9 @@ fn parse_trials(spec: &str) -> Res<Vec<Vec<(u8, u32)>>> {
 
 fn trial_name(c: &[(u8, u32)]) -> String {
     use glass_core::protocol::{
-        TUNE_FILE_CUT, TUNE_LOAD_PCT, TUNE_PACE, TUNE_REFINE_AFTER_INPUT_MS, TUNE_REFINE_AFTER_MS,
-        TUNE_REFINE_PASSES, TUNE_SCALE, TUNE_SOUND_LOW, TUNE_SOUND_PRIO, TUNE_SOUND_TAP,
-        TUNE_STILL_QP, TUNE_YIELD,
+        TUNE_FILE_CUT, TUNE_LOAD_PCT, TUNE_NACK_WAIT, TUNE_PACE, TUNE_REFINE_AFTER_INPUT_MS,
+        TUNE_REFINE_AFTER_MS, TUNE_REFINE_PASSES, TUNE_SCALE, TUNE_SOUND_LOW, TUNE_SOUND_PRIO,
+        TUNE_SOUND_TAP, TUNE_STILL_QP, TUNE_YIELD,
     };
     c.iter()
         .map(|&(k, v)| {
@@ -405,6 +407,7 @@ fn trial_name(c: &[(u8, u32)]) -> String {
                 TUNE_SOUND_TAP => "soundtap",
                 TUNE_SOUND_PRIO => "soundprio",
                 TUNE_SCALE => "scale",
+                TUNE_NACK_WAIT => "nackwait",
                 _ => "?",
             };
             format!("{n}={v}")

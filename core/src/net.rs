@@ -2126,6 +2126,8 @@ struct ClientShared {
     /// and what the receiver did.
     audio_ring: Mutex<Option<Arc<crate::audio::PcmRing>>>,
     audio_stats: Mutex<crate::audio::AudioStats>,
+    /// "Compare both" Wi-Fi pauses: each way so far (about once a second).
+    pause_ab: Mutex<Option<[crate::pause_ab::Arm; 2]>>,
     /// The least sound to hold (µs), so it isn't ahead of the picture.
     audio_floor: AtomicU64,
     /// The steadier sound buffer (the viewer's setting).
@@ -2446,6 +2448,7 @@ impl Client {
             video_lowest: AtomicU32::new(0),
             audio_ring: Mutex::new(None),
             audio_stats: Mutex::new(Default::default()),
+            pause_ab: Mutex::new(None),
             audio_floor: AtomicU64::new(0),
             audio_steady: AtomicBool::new(false),
             clock_rtt: AtomicU32::new(0),
@@ -2757,6 +2760,19 @@ impl Client {
             .store(if on { 2 } else { 1 }, Ordering::Relaxed);
     }
 
+    /// Compare both ways of handling Wi-Fi pauses in this session: off and
+    /// on every 30 s, each counted apart (`pause_ab`; `trial` then says 2).
+    pub fn set_compare_pauses(&self) {
+        self.shared.trials[crate::protocol::TUNE_NACK_WAIT as usize].store(3, Ordering::Relaxed);
+    }
+
+    /// The comparison's results line, if comparing.
+    pub fn pause_ab_line(&self) -> Option<String> {
+        lock(&self.shared.pause_ab)
+            .as_ref()
+            .map(crate::pause_ab::line)
+    }
+
     /// What the sound did so far (M4b).
     pub fn audio_stats(&self) -> crate::audio::AudioStats {
         *lock(&self.shared.audio_stats)
@@ -2817,6 +2833,8 @@ fn spawn_receiver(
         let mut audio: Option<crate::audio::AudioReceiver> = None;
         let mut spikes_published = 0u64;
         let host_ip = std::net::IpAddr::V4(*host_udp.ip());
+        let mut ab: Option<crate::pause_ab::PauseAb> = None;
+        let mut ab_published = 0u64;
         while !sh.stop.load(Ordering::Relaxed) && sh.connected.load(Ordering::Relaxed) {
             let now = clock::now_us();
             let every = if r.stats.packets == 0 {
@@ -2838,9 +2856,23 @@ fn spawn_receiver(
                 short_wait = short;
             }
             r.set_rtt(sh.last_rtt.load(Ordering::Relaxed));
-            r.set_wait_out_pauses(
-                sh.trials[crate::protocol::TUNE_NACK_WAIT as usize].load(Ordering::Relaxed) == 2,
-            );
+            let wait = match sh.trials[crate::protocol::TUNE_NACK_WAIT as usize]
+                .load(Ordering::Relaxed)
+            {
+                3 => {
+                    let ab = ab.get_or_insert_with(|| crate::pause_ab::PauseAb::new(now, &r.stats));
+                    let w = ab.tick(now, &r.stats);
+                    if now.saturating_sub(ab_published) >= 1_000_000 {
+                        if let Ok(mut p) = sh.pause_ab.try_lock() {
+                            *p = Some(ab.totals(now, &r.stats));
+                        }
+                        ab_published = now;
+                    }
+                    w
+                }
+                v => v == 2,
+            };
+            r.set_wait_out_pauses(wait);
             match udp.recv_from(&mut buf) {
                 Ok((n, from)) if from.ip() == host_ip => match opener.open(&mut buf[..n]) {
                     Ok(plain) if crate::protocol::is_keepalive(plain) => {}

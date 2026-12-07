@@ -19,6 +19,7 @@ pub mod net;
 pub mod pacer;
 pub mod packet;
 pub mod pairing;
+pub mod pause_ab;
 pub mod phaselock;
 pub mod protocol;
 pub mod qos;

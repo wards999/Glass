@@ -196,6 +196,22 @@ public final class GlassClient {
         with(()) { glass_client_set_wait_out_pauses($0, on) }
     }
 
+    /// Compare both ways in this session: off and on every 30 s, each
+    /// counted apart (`pauseAbLine`).
+    public func setComparePauses() {
+        with(()) { glass_client_set_compare_pauses($0) }
+    }
+
+    /// "Wi-Fi pauses compared (switching every 30 s): …" (empty if not
+    /// comparing).
+    public var pauseAbLine: String {
+        with("") { p in
+            var buf = [CChar](repeating: 0, count: 768)
+            _ = glass_client_pause_ab_text(p, &buf, buf.count)
+            return String(cString: buf)
+        }
+    }
+
     public func setAudioMinTarget(_ us: UInt64) {
         with(()) { glass_client_set_audio_min_target($0, us) }
     }

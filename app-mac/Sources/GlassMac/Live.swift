@@ -196,6 +196,8 @@ final class LiveViewer: NSObject, NSWindowDelegate {
     private var latest: (CVPixelBuffer, FrameTiming)?
     /// The longest gaps on screen, longest first (under `lock`).
     private var worst: [Moment] = []
+    /// Settings -> Wi-Fi pauses for this session, for the results.
+    private var pausesWord = "off"
     private var stopReason: String?
     private var superseded = 0
     /// Send timing locked to this screen (v20): the lock, `Pace` messages
@@ -292,8 +294,14 @@ final class LiveViewer: NSObject, NSWindowDelegate {
         bar.setSound(on: soundOn, volume: soundVolume, offOnHost: soundOffOnHost)
         // Settings -> Sound buffer: Steadiest (a trial).
         client.setAudioSteady(UserDefaults.standard.bool(forKey: "soundSteady"))
-        // Settings -> Wi-Fi pauses: Wait them out (a trial).
-        if UserDefaults.standard.bool(forKey: "waitOutPauses") { client.setWaitOutPauses(true) }
+        // Settings -> Wi-Fi pauses: Wait them out, or Compare both (a trial).
+        if UserDefaults.standard.bool(forKey: "comparePauses") {
+            client.setComparePauses()
+            pausesWord = "comparing both"
+        } else if UserDefaults.standard.bool(forKey: "waitOutPauses") {
+            client.setWaitOutPauses(true)
+            pausesWord = "trial on"
+        }
         // Off from the last session: tell the host at once (v21).
         if !soundOn { client.setSoundMode(soundMode) }
         bar.isHidden = true
@@ -1175,11 +1183,13 @@ final class LiveViewer: NSObject, NSWindowDelegate {
                               st.rx.recovered, st.rx.frames_recovered,
                               st.rx.nacks, st.rx.resent, st.rx.frames_nacked,
                               st.rx.asked_completed, st.rx.pause_waits,
-                              UserDefaults.standard.bool(forKey: "waitOutPauses") ? "trial on" : "off",
+                              pausesWord,
                               Double(st.rx.data_missing) * 100 / Double(max(st.rx.data_expected, 1)),
                               st.rx.recoveries,
                               Double(st.rx.recovery_us_total) / Double(max(st.rx.recoveries, 1)) / 1e3,
                               Double(st.rx.recovery_us_max) / 1e3))
+            let ab = client.pauseAbLine
+            if !ab.isEmpty { out.append("  " + ab) }
             out.append("  network (M4): input marked for Wi-Fi priority: \(st.qos == 1 ? "yes" : st.qos == 2 ? "no" : "not yet") | keep-awakes sent \(st.keepalives)")
             out.append("  " + client.spikesLine)
             if !audioLine.isEmpty {

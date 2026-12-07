@@ -2,7 +2,10 @@
 //!
 //! `glass connect [HOST[:PORT]] [--pin PIN] [--seconds S] [--windowed]
 //!                [--keys pc|labelled] [--view mac|fit|space|larger] [--colour 444|420]
-//!                [--log FILE] [--scorecard]`
+//!                [--log FILE] [--scorecard] [--wait-out-pauses | --compare-pauses]`
+//!
+//! `--wait-out-pauses` / `--compare-pauses`: Settings' "Wi-Fi pauses: Wait
+//! them out" / "Compare both" (off and on every 30 s, each counted apart).
 //!
 //! `--scorecard` (ADR 0033): the host streams its test scene instead of its
 //! screen; this viewer scores it against SPEC §0's targets (about 35 s) and
@@ -70,7 +73,7 @@ pub fn connect(args: &[String]) -> Res<()> {
         sound_on_host: false,
         game_mouse: false,
         sound_steady: false,
-        wait_out_pauses: false,
+        wifi_pauses: 0,
     };
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -82,6 +85,8 @@ pub fn connect(args: &[String]) -> Res<()> {
             "--windowed" => opts.windowed = true,
             "--game-mouse" => opts.game_mouse = true,
             "--sound-steady" => opts.sound_steady = true,
+            "--wait-out-pauses" => opts.wifi_pauses = 1,
+            "--compare-pauses" => opts.wifi_pauses = 2,
             "--scorecard" => opts.scorecard = true,
             "--try" => trials = parse_trials(val()?)?,
             "--no-clipboard" => opts.clipboard = false,

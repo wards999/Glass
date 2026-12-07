@@ -351,6 +351,11 @@
  */
 #define GLASS_PAUSE_GIVE_UP_MAX_US 120000
 
+/**
+ * How long each way runs before switching.
+ */
+#define GLASS_HALF_US 30000000
+
 #define GLASS_PIN_LIFETIME_US 120000000
 
 #define GLASS_WRONG_PER_PIN 3
@@ -2656,6 +2661,24 @@ void glass_client_set_audio_steady(const GLASS_Client *c, bool on);
  * `c` from `glass_client_connect`.
  */
 void glass_client_set_wait_out_pauses(const GLASS_Client *c, bool on);
+
+/**
+ * Compare both ways of handling Wi-Fi pauses in this session (off and on
+ * every 30 s, each counted apart).
+ *
+ * # Safety
+ * `c` from `glass_client_connect`.
+ */
+void glass_client_set_compare_pauses(const GLASS_Client *c);
+
+/**
+ * The comparison's results line into `buf` (empty if not comparing).
+ * Returns its full length.
+ *
+ * # Safety
+ * `c` from `glass_client_connect`; `buf` valid for `len` bytes.
+ */
+size_t glass_client_pause_ab_text(const GLASS_Client *c, char *buf, size_t len);
 
 /**
  * What the sound did so far (M4b).

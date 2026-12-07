@@ -1876,6 +1876,30 @@ pub unsafe extern "C" fn glass_client_set_wait_out_pauses(c: *const Client, on: 
     (*c).set_wait_out_pauses(on);
 }
 
+/// Compare both ways of handling Wi-Fi pauses in this session (off and on
+/// every 30 s, each counted apart).
+///
+/// # Safety
+/// `c` from `glass_client_connect`.
+#[no_mangle]
+pub unsafe extern "C" fn glass_client_set_compare_pauses(c: *const Client) {
+    (*c).set_compare_pauses();
+}
+
+/// The comparison's results line into `buf` (empty if not comparing).
+/// Returns its full length.
+///
+/// # Safety
+/// `c` from `glass_client_connect`; `buf` valid for `len` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn glass_client_pause_ab_text(
+    c: *const Client,
+    buf: *mut c_char,
+    len: usize,
+) -> usize {
+    copy_str(&(*c).pause_ab_line().unwrap_or_default(), buf, len)
+}
+
 /// What the sound did so far (M4b).
 ///
 /// # Safety

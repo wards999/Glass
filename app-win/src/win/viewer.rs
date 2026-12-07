@@ -98,8 +98,9 @@ pub struct Options {
     pub game_mouse: bool,
     /// The steadier sound buffer (Settings; `--sound-steady`).
     pub sound_steady: bool,
-    /// Wait out Wi-Fi pauses (Settings, a trial; `--try nackwait=1`).
-    pub wait_out_pauses: bool,
+    /// Wi-Fi pauses (Settings, a trial): 0 give up quickly, 1 wait them
+    /// out (`--try nackwait=1`), 2 compare both (switching every 30 s).
+    pub wifi_pauses: u8,
 }
 
 /// The display scaling of the monitor at `r` (percent; 0 if unknown).
@@ -572,8 +573,10 @@ pub fn run(client: Client, prep: Prepared, opts: Options, banner: &str) -> Res<(
     let client_os = client.host_os();
     client.set_audio_steady(opts.sound_steady);
     // Only when chosen: off leaves a `--try nackwait` trial as it is.
-    if opts.wait_out_pauses {
-        client.set_wait_out_pauses(true);
+    match opts.wifi_pauses {
+        1 => client.set_wait_out_pauses(true),
+        2 => client.set_compare_pauses(),
+        _ => {}
     }
     let sh = Arc::new(Shared {
         wifi: super::wlan::WifiWatch::start(),
@@ -800,16 +803,19 @@ fn session_report(sh: &Shared, r: &Report, head: &ReportHead, reason: &str) -> S
         st.rx.frames_nacked,
         st.rx.asked_completed,
         st.rx.pause_waits,
-        if sh.client.trial(glass_core::protocol::TUNE_NACK_WAIT) == Some(1) {
-            "trial nackwait on"
-        } else {
-            "off"
+        match sh.client.trial(glass_core::protocol::TUNE_NACK_WAIT) {
+            Some(1) => "trial nackwait on",
+            Some(2) => "comparing both",
+            _ => "off",
         },
         st.rx.data_missing as f64 * 100.0 / st.rx.data_expected.max(1) as f64,
         st.rx.recoveries,
         st.rx.recovery_us_total as f64 / st.rx.recoveries.max(1) as f64 / 1e3,
         st.rx.recovery_us_max as f64 / 1e3
     );
+    if let Some(l) = sh.client.pause_ab_line() {
+        let _ = writeln!(out, "  {l}");
+    }
     let _ = writeln!(
         out,
         "  network (M4): input marked for Wi-Fi priority: {} | keep-awakes sent {}",

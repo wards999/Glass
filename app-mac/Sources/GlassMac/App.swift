@@ -382,11 +382,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let bufferNote = NSTextField(wrappingLabelWithString: "How much of the other computer's sound this Mac holds in hand. Lowest delay: as little as works, so the sound stays closest to the picture. Steadiest: more after any gap, kept for longer, for Wi-Fi that pauses now and then (a Mac's AirDrop and Handoff can do that): fewer gaps, a little more delay. A trial: compare both. Applies from the next session.")
         bufferNote.font = .systemFont(ofSize: 11)
         bufferNote.textColor = .secondaryLabelColor
-        let pauses = NSSegmentedControl(labels: ["Give up quickly", "Wait them out"], trackingMode: .selectOne,
+        let pauses = NSSegmentedControl(labels: ["Give up quickly", "Wait them out", "Compare both"], trackingMode: .selectOne,
                                         target: self, action: #selector(pickPauses(_:)))
-        pauses.selectedSegment = UserDefaults.standard.bool(forKey: "waitOutPauses") ? 1 : 0
+        pauses.selectedSegment = UserDefaults.standard.bool(forKey: "comparePauses") ? 2
+            : UserDefaults.standard.bool(forKey: "waitOutPauses") ? 1 : 0
         pauses.segmentDistribution = .fillEqually
-        let pausesNote = NSTextField(wrappingLabelWithString: "Wi-Fi sometimes delivers nothing for a moment, then everything at once. Give up quickly: a picture cut off by such a pause is given up after about 40 ms, and the view waits for a whole new picture (a hitch). Wait them out: the pause doesn't count, so the picture carries on once it ends. A trial: compare both. Applies from the next session.")
+        let pausesNote = NSTextField(wrappingLabelWithString: "Wi-Fi sometimes delivers nothing for a moment, then everything at once. Give up quickly: a picture cut off by such a pause is given up after about 40 ms, and the view waits for a whole new picture (a hitch). Wait them out: the pause doesn't count, so the picture carries on once it ends. Compare both: each session switches between the two every 30 s and the results count each apart, so both get the same Wi-Fi. A trial. Applies from the next session.")
         pausesNote.font = .systemFont(ofSize: 11)
         pausesNote.textColor = .secondaryLabelColor
         let gameMouse = NSSegmentedControl(labels: ["Off", "When a game holds the pointer"], trackingMode: .selectOne,
@@ -519,6 +520,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     @objc private func pickPauses(_ sender: NSSegmentedControl) {
         UserDefaults.standard.set(sender.selectedSegment == 1, forKey: "waitOutPauses")
+        UserDefaults.standard.set(sender.selectedSegment == 2, forKey: "comparePauses")
     }
 
     /// Game mouse speeds (Settings). ¼× by default: at 1× a game on the

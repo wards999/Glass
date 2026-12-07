@@ -105,7 +105,8 @@ struct Settings {
     sound_steady: bool,
     /// Wait out Wi-Fi pauses before giving up on a frame (a trial, as the
     /// Mac's "Wi-Fi pauses: Wait them out").
-    wait_out_pauses: bool,
+    /// 0 give up quickly, 1 wait them out, 2 compare both in each session.
+    wifi_pauses: u8,
 }
 
 impl Settings {
@@ -130,7 +131,7 @@ impl Settings {
             vd_double: true,
             game_mouse: false,
             sound_steady: false,
-            wait_out_pauses: false,
+            wifi_pauses: 0,
         };
         for line in std::fs::read_to_string(Self::path())
             .unwrap_or_default()
@@ -154,7 +155,13 @@ impl Settings {
                 Some(("vdrefresh", v)) => s.vd_double = v != "viewer",
                 Some(("gamemouse", v)) => s.game_mouse = v == "1",
                 Some(("soundbuffer", v)) => s.sound_steady = v == "steady",
-                Some(("wifipauses", v)) => s.wait_out_pauses = v == "wait",
+                Some(("wifipauses", v)) => {
+                    s.wifi_pauses = match v {
+                        "wait" => 1,
+                        "compare" => 2,
+                        _ => 0,
+                    }
+                }
                 _ => {}
             }
         }
@@ -183,7 +190,7 @@ impl Settings {
                 if self.vd_double { "double" } else { "viewer" },
                 self.game_mouse as u8,
                 if self.sound_steady { "steady" } else { "lowest" },
-                if self.wait_out_pauses { "wait" } else { "quick" }
+                ["quick", "wait", "compare"][self.wifi_pauses.min(2) as usize]
             ),
         );
     }
@@ -1076,7 +1083,7 @@ fn connect_worker(
                     sound_on_host: s.sound_on_host,
                     game_mouse: s.game_mouse,
                     sound_steady: s.sound_steady,
-                    wait_out_pauses: s.wait_out_pauses,
+                    wifi_pauses: s.wifi_pauses,
                 };
                 let (report, m) = match viewer::run(c, prep, opts, &crate::banner()) {
                     Ok(r) => r,
@@ -2336,12 +2343,12 @@ impl GlassApp {
                     section(ui, "Wi-Fi pauses", p);
                     segmented(
                         ui,
-                        &mut s.wait_out_pauses,
-                        &[(false, "Give up quickly"), (true, "Wait them out")],
+                        &mut s.wifi_pauses,
+                        &[(0, "Give up quickly"), (1, "Wait them out"), (2, "Compare both")],
                         p,
                     );
                     ui.label(
-                        RichText::new("Wi-Fi sometimes delivers nothing for a moment, then everything at once. Give up quickly: a picture cut off by such a pause is given up after about 40 ms, and the view waits for a whole new picture (a hitch). Wait them out: the pause doesn't count, so the picture carries on once it ends. A trial: compare both. Applies from the next session.")
+                        RichText::new("Wi-Fi sometimes delivers nothing for a moment, then everything at once. Give up quickly: a picture cut off by such a pause is given up after about 40 ms, and the view waits for a whole new picture (a hitch). Wait them out: the pause doesn't count, so the picture carries on once it ends. Compare both: each session switches between the two every 30 s and the results count each apart, so both get the same Wi-Fi. A trial. Applies from the next session.")
                             .size(12.5)
                             .color(p.weak),
                     );

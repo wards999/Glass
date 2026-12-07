@@ -351,16 +351,16 @@
  */
 #define GLASS_PAUSE_GIVE_UP_MAX_US 120000
 
-/**
- * How long each way runs before switching.
- */
-#define GLASS_HALF_US 30000000
-
 #define GLASS_PIN_LIFETIME_US 120000000
 
 #define GLASS_WRONG_PER_PIN 3
 
 #define GLASS_WRONG_TOTAL 10
+
+/**
+ * How long each way runs before switching.
+ */
+#define GLASS_HALF_US 30000000
 
 /**
  * The least margin asked for (µs): the present call and composition.

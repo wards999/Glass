@@ -178,7 +178,7 @@ final class LiveViewer: NSObject, NSWindowDelegate {
     /// Game mouse speed (Settings), × what the mouse reports.
     private let moveScale: Double = {
         let v = UserDefaults.standard.double(forKey: "gameMouseSpeed")
-        return v > 0 ? v : 1
+        return v > 0 ? v : 0.25 // the Settings default
     }()
     /// For the results: movement as the mouse reported it (raw), as macOS
     /// moved the pointer (NSEvent), and what was sent; mice seen, mice

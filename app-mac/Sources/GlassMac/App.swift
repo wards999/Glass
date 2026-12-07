@@ -393,11 +393,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                                            target: self, action: #selector(pickGameMouse(_:)))
         gameMouse.selectedSegment = UserDefaults.standard.bool(forKey: "gameMouse") ? 1 : 0
         gameMouse.segmentDistribution = .fillEqually
-        let speeds: [Double] = [0.25, 0.5, 0.75, 1, 1.5, 2]
-        let gameSpeed = NSSegmentedControl(labels: ["¼×", "½×", "¾×", "1×", "1½×", "2×"], trackingMode: .selectOne,
+        let speeds = Self.gameSpeeds
+        let gameSpeed = NSSegmentedControl(labels: ["⅛×", "¼×", "½×", "¾×", "1×", "2×"], trackingMode: .selectOne,
                                            target: self, action: #selector(pickGameMouseSpeed(_:)))
         let speedNow = UserDefaults.standard.double(forKey: "gameMouseSpeed")
-        gameSpeed.selectedSegment = speeds.firstIndex(of: speedNow > 0 ? speedNow : 1) ?? 3
+        gameSpeed.selectedSegment = speeds.firstIndex(of: speedNow > 0 ? speedNow : 0.25) ?? 1
         gameSpeed.segmentDistribution = .fillEqually
         let gameNote = NSTextField(wrappingLabelWithString: "For games that turn the view as the mouse moves. When a game on the other computer hides and holds its pointer, this Mac's mouse movement goes to it as a mouse's would, instead of as a position; the pointer here stays still and hidden until the game lets go (its menus, or ⌃⌥⌘M). A trial. Applies from the next session. Speed: × the mouse's own movement, if a game turns too fast or slow compared with the mouse on the other computer itself.")
         gameNote.font = .systemFont(ofSize: 11)
@@ -521,8 +521,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         UserDefaults.standard.set(sender.selectedSegment == 1, forKey: "waitOutPauses")
     }
 
+    /// Game mouse speeds (Settings). ¼× by default: at 1× a game on the
+    /// PC turned far faster than with the PC's own mouse (the user chose
+    /// ¼×, then the lowest, on 7 Dec).
+    static let gameSpeeds: [Double] = [0.125, 0.25, 0.5, 0.75, 1, 2]
+
     @objc private func pickGameMouseSpeed(_ sender: NSSegmentedControl) {
-        let speeds: [Double] = [0.25, 0.5, 0.75, 1, 1.5, 2]
+        let speeds = Self.gameSpeeds
         UserDefaults.standard.set(speeds[max(0, min(speeds.count - 1, sender.selectedSegment))], forKey: "gameMouseSpeed")
     }
 

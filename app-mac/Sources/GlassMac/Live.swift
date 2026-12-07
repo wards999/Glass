@@ -21,18 +21,20 @@ struct FrameTiming {
     var lastPacket: UInt64
     var decodeEnd: UInt64
     var inputSeq: UInt32
-    /// For "worst moments": the frame's size, whether it's a keyframe, and
+    /// For "worst stalls here": the frame's size, whether it's a keyframe, and
     /// its network time (µs, 0 if unknown).
     var bytes = 0
     var idr = false
     var network: UInt64 = 0
 }
 
-/// One of the longest gaps on screen (M5): when (µs into the session), how
-/// long since the frame before, and what that frame was.
+/// One of the longest stalls on screen (M5): when (µs into the session),
+/// how much longer it was held than the host's own gap between the two
+/// frames (`hostGap`, 0 if unknown), and what that frame was.
 struct Moment {
     var at: UInt64
     var gap: UInt64
+    var hostGap: UInt64
     var total: UInt64
     var bytes: Int
     var idr: Bool
@@ -1021,19 +1023,21 @@ final class LiveViewer: NSObject, NSWindowDelegate {
                     if self.lastPresentedUs > 0 { s.interval.push(span(shown, self.lastPresentedUs)) }
                     if newInput, let sentAt { s.input.push(span(shown, sentAt)) }
                 }
-                // The longest gaps on screen, after the first 2 s (start-up),
-                // but not when the host's own screen stood still: frames
-                // captured that far apart are a still picture, not a stall
-                // (m5-test16: 1 s gaps from Show desktop, the clock ticking).
+                // The longest stalls on screen, after the first 2 s (start-up):
+                // how much longer than the host's own gap between the two
+                // frames. A screen that changed only every 100 ms (or stood
+                // still) is shown 100 ms apart by design, not a stall
+                // (7 Dec: every "worst moment" was a 100 ms gap with the
+                // PC's frames as far apart).
                 let captureGap = t.captureLocal > 0 && self.lastShownCaptureUs > 0
                     ? t.captureLocal &- self.lastShownCaptureUs : 0
                 if t.captureLocal > 0 { self.lastShownCaptureUs = t.captureLocal }
                 let gapUs = self.lastPresentedUs > 0 ? shown &- self.lastPresentedUs : 0
-                if self.lastPresentedUs > 0, shown > self.started + 2_000_000,
-                   captureGap == 0 || gapUs > captureGap + 50_000 || captureGap < 100_000 {
-                    let gap = gapUs
+                let added = captureGap > 0 ? (gapUs > captureGap ? gapUs - captureGap : 0) : gapUs
+                if self.lastPresentedUs > 0, shown > self.started + 2_000_000, added > 20_000 {
+                    let gap = added
                     if self.worst.count < 6 || gap > (self.worst.last?.gap ?? 0) {
-                        self.worst.append(Moment(at: shown - self.started, gap: gap,
+                        self.worst.append(Moment(at: shown - self.started, gap: gap, hostGap: captureGap,
                                                  total: t.captureLocal > 0 ? shown &- t.captureLocal : 0,
                                                  bytes: t.bytes, idr: t.idr, network: t.network))
                         self.worst.sort { $0.gap > $1.gap }
@@ -1210,9 +1214,10 @@ final class LiveViewer: NSObject, NSWindowDelegate {
                     var why = String(format: "%.0f KB%@", Double(m.bytes) / 1e3, m.idr ? " keyframe" : "")
                     if m.network > 0 { why += String(format: ", network %.0f ms", Double(m.network) / 1e3) }
                     if m.total > 0 { why += String(format: ", capture → screen %.0f ms", Double(m.total) / 1e3) }
-                    return String(format: "%@ a %.0f ms gap (%@)", when, Double(m.gap) / 1e3, why)
+                    let host = m.hostGap > 0 ? String(format: " (the host's frames %.0f ms apart)", Double(m.hostGap) / 1e3) : ""
+                    return String(format: "%@ held %.0f ms longer than the host%@ (%@)", when, Double(m.gap) / 1e3, host, why)
                 }
-                out.append("  worst moments (M5): " + items.joined(separator: " | "))
+                out.append("  worst stalls here (M5): " + items.joined(separator: " | "))
             }
             out.append("  packets \(st.rx.packets) | lost frames \(st.rx.frames_lost) | skipped \(st.rx.frames_skipped) | late \(st.rx.late) | dup \(st.rx.duplicates) | bad \(st.rx.bad) | rejected \(st.crypto_bad + st.crypto_replayed) | queue full \(st.queue_full) | keyframe requests \(st.keyframe_requests)")
             out.append(String(format: "  bitrate %.1f Mbps avg | clock sync %@ (best RTT %.2f ms, last %.2f ms)",

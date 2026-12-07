@@ -74,7 +74,7 @@ public final class ClipboardSync: NSObject, NSPasteboardItemDataProvider {
 
     /// For the results: files offered as promises, asked for by an app,
     /// and of those, how many came with a folder to paste into.
-    public private(set) static var promises = (offered: 0, asked: 0, toFolder: 0)
+    public private(set) static var promises = (offered: 0, asked: 0, early: 0, toFolder: 0)
 
     private let pb = NSPasteboard.general
     private let ep: Endpoint
@@ -260,13 +260,22 @@ public final class ClipboardSync: NSObject, NSPasteboardItemDataProvider {
     // MARK: NSPasteboardItemDataProvider
 
     public func pasteboard(_ pasteboard: NSPasteboard?, item: NSPasteboardItem, provideDataForType type: NSPasteboard.PasteboardType) {
-        if type == Self.promisedURL { Self.promises.asked += 1 }
+        var folder: URL?
+        if type == Self.promisedURL {
+            Self.promises.asked += 1
+            // Finder asks as soon as its right-click menu opens too, but
+            // gives the folder it's pasting into only on a real paste: until
+            // then, nothing is fetched. (That it asks again on Paste is
+            // untested: the "before a paste" count in the results shows it.)
+            folder = Self.pasteLocation()
+            if folder == nil { Self.promises.early += 1; return }
+        }
         guard let o = offer, fetched() != nil else { return }
         if o.kind == UInt8(GLASS_CLIP_FILES), type == Self.promisedURL, let url = itemFile[ObjectIdentifier(item)] {
             // Into the folder Finder is pasting into, if it said; otherwise
             // where it arrived.
             var placed = url
-            if let folder = Self.pasteLocation(), let copy = Self.copy(url, into: folder) {
+            if let folder, let copy = Self.copy(url, into: folder) {
                 placed = copy
                 Self.promises.toFolder += 1
             }
@@ -308,7 +317,7 @@ public final class ClipboardSync: NSObject, NSPasteboardItemDataProvider {
     public static var promiseLine: String? {
         let p = promises
         guard promiseFiles || p.offered > 0 else { return nil }
-        return "files as promises (trial): on | \(p.offered) offered, \(p.asked) asked for by an app, \(p.toFolder) pasted into its folder"
+        return "files as promises (trial): on | \(p.offered) offered, \(p.asked) asked for by an app, \(p.early) of those before a paste (not fetched), \(p.toFolder) pasted into its folder"
     }
 
     /// "Sending files to “QUIETPC” … 45%" while files are on their way.

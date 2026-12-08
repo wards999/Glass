@@ -83,30 +83,12 @@ struct Settings {
     /// Windows' shortcuts straight to the host with a keyboard hook (off:
     /// the viewer bar's Keys menu).
     hook_shortcuts: bool,
-    /// Variable refresh (G-Sync/FreeSync) in the viewer.
-    variable_refresh: bool,
     /// Accept viewers from any address when sharing (off: the local
     /// network and VPNs only, M6b).
     anywhere: bool,
-    /// Auto resolution when viewing (§5e; off: always the full size).
-    auto_res: bool,
-    /// When viewed, use the virtual display (off: this PC's own screen).
-    virtual_display: bool,
-    /// The virtual display at twice the viewer's refresh (off: the same).
-    vd_double: bool,
-    /// With the viewer's sound off, the host plays it on its own speakers
-    /// (off: silent on both machines; v21).
-    sound_on_host: bool,
-    /// Relative mouse movement while a game on the host holds its pointer
-    /// (v22; a trial, off by default).
-    game_mouse: bool,
     /// The steadier sound buffer (more in hand after a gap; as the Mac's
     /// "Sound buffer: Steadiest"). Off: the lowest delay.
     sound_steady: bool,
-    /// Wait out Wi-Fi pauses before giving up on a frame (a trial, as the
-    /// Mac's "Wi-Fi pauses: Wait them out").
-    /// 0 give up quickly, 1 wait them out, 2 compare both in each session.
-    wifi_pauses: u8,
     /// Test sessions started from paired devices (ADR 0038). Off unless
     /// chosen.
     allow_tests: bool,
@@ -132,16 +114,8 @@ impl Settings {
             full_colour: false,
             clipboard: true,
             hook_shortcuts: false,
-            variable_refresh: false,
             anywhere: false,
-            auto_res: false,
-            sound_on_host: false,
-            virtual_display: true,
-            vd_double: true,
-            game_mouse: false,
             sound_steady: false,
-            // Wait them out: the default since m5-test113.
-            wifi_pauses: 1,
             allow_tests: false,
         };
         for line in std::fs::read_to_string(Self::path())
@@ -155,28 +129,9 @@ impl Settings {
                 Some(("colour", v)) => s.full_colour = v == "444",
                 Some(("clipboard", v)) => s.clipboard = v != "0",
                 Some(("hookkeys", v)) => s.hook_shortcuts = v == "1",
-                Some(("vrr", v)) => s.variable_refresh = v == "1",
                 Some(("anywhere", v)) => s.anywhere = v == "1",
                 Some(("tests", v)) => s.allow_tests = v == "1",
-                Some(("autores", v)) => s.auto_res = v == "1",
-                Some(("soundoff", v)) => s.sound_on_host = v == "host",
-                Some(("vdisplay", v)) => s.virtual_display = v != "0",
-                // m5-test84..86 wrote "vdhz=1" for anyone who left the trial
-                // off; the new key holds a choice made since it's the default.
-                Some(("vdhz", "2")) => s.vd_double = true,
-                Some(("vdrefresh", v)) => s.vd_double = v != "viewer",
-                Some(("gamemouse", v)) => s.game_mouse = v == "1",
                 Some(("soundbuffer", v)) => s.sound_steady = v == "steady",
-                // A new key with the new default (m5-test113): every save
-                // wrote the old "wifipauses", so a saved "quick" there
-                // can't tell a choice from the old default.
-                Some(("pauses", v)) => {
-                    s.wifi_pauses = match v {
-                        "quick" => 0,
-                        "compare" => 2,
-                        _ => 1,
-                    }
-                }
                 _ => {}
             }
         }
@@ -193,19 +148,12 @@ impl Settings {
         let _ = std::fs::write(
             Self::path(),
             format!(
-                "theme={theme}\nview={}\ncolour={colour}\nclipboard={}\nhookkeys={}\nvrr={}\nanywhere={}\nautores={}\nsoundoff={}\nvdisplay={}\nvdrefresh={}\ngamemouse={}\nsoundbuffer={}\npauses={}\ntests={}\n",
+                "theme={theme}\nview={}\ncolour={colour}\nclipboard={}\nhookkeys={}\nanywhere={}\nsoundbuffer={}\ntests={}\n",
                 self.view,
                 self.clipboard as u8,
                 self.hook_shortcuts as u8,
-                self.variable_refresh as u8,
                 self.anywhere as u8,
-                self.auto_res as u8,
-                if self.sound_on_host { "host" } else { "silent" },
-                self.virtual_display as u8,
-                if self.vd_double { "double" } else { "viewer" },
-                self.game_mouse as u8,
                 if self.sound_steady { "steady" } else { "lowest" },
-                ["quick", "wait", "compare"][self.wifi_pauses.min(2) as usize],
                 self.allow_tests as u8,
             ),
         );
@@ -897,12 +845,6 @@ impl GlassApp {
         if self.settings.anywhere {
             args.push("--anywhere".into());
         }
-        if !self.settings.virtual_display {
-            args.push("--no-virtual-display".into());
-        }
-        if !self.settings.vd_double {
-            args.push("--vd-viewer-refresh".into());
-        }
         super::firewall::check_in_background();
         let ui = super::HostUi {
             event: Box::new(move |e| w1.send(Msg::Host(e))),
@@ -1067,15 +1009,7 @@ fn connect_worker(
             }));
         }
     }
-    let auto = |mut p: viewer::Prepared| {
-        // Auto resolution (§5e): the host may send a smaller size when the
-        // link can't carry the full one.
-        if s.auto_res {
-            p.hello.caps |= glass_core::protocol::CAP_AUTO_RES;
-        }
-        p
-    };
-    let prep = match viewer::prepare(s.view, s.full_colour).map(auto) {
+    let prep = match viewer::prepare(s.view, s.full_colour) {
         Ok(p) => p,
         Err(e) => return wake.send(Msg::Failed(format!("Can\u{2019}t start the viewer: {e}"))),
     };
@@ -1097,13 +1031,14 @@ fn connect_worker(
                     full_colour: s.full_colour,
                     clipboard: s.clipboard,
                     hook_shortcuts: s.hook_shortcuts,
-                    variable_refresh: s.variable_refresh,
+                    variable_refresh: false,
                     pace: false,
                     scorecard: false,
-                    sound_on_host: s.sound_on_host,
-                    game_mouse: s.game_mouse,
+                    sound_on_host: false,
+                    // On: it only acts while a game holds the pointer (8 Dec).
+                    game_mouse: true,
                     sound_steady: s.sound_steady,
-                    wifi_pauses: s.wifi_pauses,
+                    wifi_pauses: 1, // wait them out
                     test_id: None,
                 };
                 let (report, m) = match viewer::run(c, prep, opts, &crate::banner()) {
@@ -1120,7 +1055,7 @@ fn connect_worker(
                 let until = Instant::now() + Duration::from_secs(15);
                 while next.is_none() && Instant::now() < until {
                     std::thread::sleep(Duration::from_secs(1));
-                    let Ok(prep) = viewer::prepare(mode, s.full_colour).map(auto) else {
+                    let Ok(prep) = viewer::prepare(mode, s.full_colour) else {
                         continue;
                     };
                     if let Ok(c) = Client::connect_with(&device, &host, port, prep.hello) {
@@ -2356,104 +2291,6 @@ impl GlassApp {
                     );
                     ui.label(
                         RichText::new("How much of the other computer's sound this PC holds in hand. Lowest delay: as little as works, so the sound stays closest to the picture. Steadiest: more after any gap, kept for longer, for a network or a computer that pauses now and then: fewer gaps, a little more delay. Applies from the next session.")
-                            .size(12.5)
-                            .color(p.weak),
-                    );
-                    ui.add_space(10.0);
-
-                    section(ui, "Wi-Fi pauses", p);
-                    segmented(
-                        ui,
-                        &mut s.wifi_pauses,
-                        &[(1, "Wait them out"), (0, "Give up quickly"), (2, "Compare both")],
-                        p,
-                    );
-                    ui.label(
-                        RichText::new("Wi-Fi sometimes delivers nothing for a moment, then everything at once. Wait them out (the default): the pause doesn't count, so the picture carries on once it ends. Give up quickly: a picture cut off by such a pause is given up after about 40 ms, and the view waits for a whole new picture (a hitch). Compare both: each session switches between the two every 30 s and the results count each apart, so both get the same Wi-Fi. Applies from the next session.")
-                            .size(12.5)
-                            .color(p.weak),
-                    );
-                    ui.add_space(10.0);
-
-                    section(ui, "Game mouse", p);
-                    segmented(
-                        ui,
-                        &mut s.game_mouse,
-                        &[(false, "Off"), (true, "When a game holds the pointer")],
-                        p,
-                    );
-                    ui.label(
-                        RichText::new("For games that turn the view as the mouse moves. When a game on the other computer hides and holds its pointer, this PC's mouse movement goes to it as a mouse's would, instead of as a position; the pointer here stays inside the viewer until the game lets go (its menus, or Ctrl+Alt+Shift+M). A trial. Applies from the next session.")
-                            .size(12.5)
-                            .color(p.weak),
-                    );
-                    ui.add_space(10.0);
-
-                    section(ui, "When this PC is viewed", p);
-                    segmented(
-                        ui,
-                        &mut s.virtual_display,
-                        &[(true, "Virtual display"), (false, "This PC's own screen")],
-                        p,
-                    );
-                    ui.label(
-                        RichText::new("Virtual display: the viewer gets a screen made to its size, with the views in its bar, and this PC's monitor is off meanwhile (if the virtual display is installed). This PC's own screen: the viewer sees this monitor as it is, at its own refresh, and can't switch views. Applies the next time connections are allowed.")
-                            .size(12.5)
-                            .color(p.weak),
-                    );
-                    ui.add_space(10.0);
-
-                    section(ui, "Virtual display refresh", p);
-                    segmented(
-                        ui,
-                        &mut s.vd_double,
-                        &[(false, "The viewer's"), (true, "Twice the viewer's")],
-                        p,
-                    );
-                    ui.label(
-                        RichText::new("Twice the viewer's: 120 Hz for a 60 Hz viewer, so it always has a fresh picture for each of its refreshes (smoother motion in games), at the cost of more work for this PC. The virtual display offers the new rate after its driver next starts (once: a PC restart, or Device Manager > Display adapters > the virtual display > Disable, then Enable); until then it stays at the viewer's. Applies the next time connections are allowed.")
-                            .size(12.5)
-                            .color(p.weak),
-                    );
-                    ui.add_space(10.0);
-
-                    section(ui, "Resolution", p);
-                    segmented(
-                        ui,
-                        &mut s.auto_res,
-                        &[(false, "Always full size"), (true, "Auto")],
-                        p,
-                    );
-                    ui.label(
-                        RichText::new("Auto: when the network can't carry the full size (after the frame rate and the bitrate have come down), a PC host with the virtual display draws its screen smaller, at \u{00BE} or half size in the same shape, and goes back up when there's room. Text is drawn at that size, not shrunk. Always full size: the sharpest picture, whatever the network. Changes apply from the next session.")
-                            .size(12.5)
-                            .color(p.weak),
-                    );
-                    ui.add_space(10.0);
-
-                    section(ui, "Sound off in the viewer", p);
-                    segmented(
-                        ui,
-                        &mut s.sound_on_host,
-                        &[(false, "Silent on both"), (true, "Play on the host")],
-                        p,
-                    );
-                    ui.label(
-                        RichText::new("While viewing, the other computer's sound plays here and its own speakers are silent. Turn it off from Sound in the viewer's bar (which also sets the volume). Silent on both: then nothing plays anywhere. Play on the host: it plays on the other computer's own speakers instead. Changes apply from the next session.")
-                            .size(12.5)
-                            .color(p.weak),
-                    );
-                    ui.add_space(10.0);
-
-                    section(ui, "Variable refresh", p);
-                    segmented(
-                        ui,
-                        &mut s.variable_refresh,
-                        &[(false, "Off"), (true, "On \u{00B7} G-Sync / FreeSync")],
-                        p,
-                    );
-                    ui.label(
-                        RichText::new("On: in full screen, each frame is shown the moment it arrives instead of at the screen's next refresh, for smoother motion and a little less lag. Only for screens with G-Sync or FreeSync, turned on in the graphics driver's control panel (NVIDIA Control Panel \u{2192} Set up G-SYNC, or AMD Software \u{2192} Display); on other screens the picture can tear. Changes apply from the next session.")
                             .size(12.5)
                             .color(p.weak),
                     );

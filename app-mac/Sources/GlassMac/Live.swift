@@ -146,7 +146,8 @@ final class LiveViewer: NSObject, NSWindowDelegate {
     /// volume (%), and where it goes while off (Settings).
     private var soundOn = UserDefaults.standard.object(forKey: "soundOn") as? Bool ?? true
     private var soundVolume = UserDefaults.standard.object(forKey: "soundVolume") as? Int ?? 100
-    private let soundOffOnHost = UserDefaults.standard.bool(forKey: "soundOffOnHost")
+    /// Silent on both when the sound is off here (no setting since 8 Dec).
+    private let soundOffOnHost = false
     /// Sound against picture, once a second while both come (ms; under
     /// `lock`): the sum of sound minus picture, samples, lowest, highest,
     /// and the sum of the sound queued here.
@@ -170,7 +171,8 @@ final class LiveViewer: NSObject, NSWindowDelegate {
     private var lastPoint: (x: UInt16, y: UInt16) = (32768, 32768)
     /// Game mouse (v22): wanted (Settings; ⌃⌥⌘M), the host's pointer is held
     /// by a game, and on now (pointer detached from the mouse, hidden).
-    private var gameMouse = UserDefaults.standard.bool(forKey: "gameMouse")
+    /// On: it only acts while a game holds the pointer (8 Dec).
+    private var gameMouse = true
     private var cursorCaptured = false
     private var relative = false
     private var moveAccum = (dx: 0.0, dy: 0.0)
@@ -312,7 +314,7 @@ final class LiveViewer: NSObject, NSWindowDelegate {
         client.setAudioSteady(test?.steady ?? UserDefaults.standard.bool(forKey: "soundSteady"))
         // Settings -> Wi-Fi pauses: wait them out (the default since
         // m5-test113), give up quickly, or compare both.
-        switch test?.pauses ?? AppDelegate.wifiPauses {
+        switch test?.pauses ?? "wait" {
         case "compare":
             client.setComparePauses()
             pausesWord = "comparing both"

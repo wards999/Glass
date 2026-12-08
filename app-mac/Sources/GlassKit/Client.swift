@@ -104,9 +104,8 @@ public final class GlassClient {
             hello.scale_pct = UInt16(clamping: Int((s.backingScaleFactor * 100).rounded()))
         }
         hello.caps = UInt8(GLASS_CAP_HEVC_444) | (fullColour ? 0 : UInt8(GLASS_CAP_PREFER_420))
-        // Auto resolution (§5e, Settings): the host may send a smaller size
-        // in the same shape when the link can't carry the full one.
-        if UserDefaults.standard.bool(forKey: "autoResolution") { hello.caps |= UInt8(GLASS_CAP_AUTO_RES) }
+        // Always the full size (8 Dec: no Auto resolution setting; the
+        // sharpest text). A scorecard asks for the moving test scene.
         if testScene { hello.caps |= UInt8(GLASS_CAP_SCORECARD) }
         hello.mode = mode
         guard let p = glass_client_connect(device.ptr, host, port, hello, &err) else {

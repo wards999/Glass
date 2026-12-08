@@ -364,20 +364,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let pasteNote = NSTextField(wrappingLabelWithString: "Files copied on the other computer, pasted in Finder. As before: they start coming over as soon as Finder looks at the clipboard, which includes opening its right-click menu. Only when pasted: Finder is told what's coming and asks for the files only when you choose Paste; other apps may not take them this way. A trial. Applies from the next session.")
         pasteNote.font = .systemFont(ofSize: 11)
         pasteNote.textColor = .secondaryLabelColor
-        let resolution = NSSegmentedControl(labels: ["Always full size", "Auto"], trackingMode: .selectOne,
-                                            target: self, action: #selector(pickResolution(_:)))
-        resolution.selectedSegment = UserDefaults.standard.bool(forKey: "autoResolution") ? 1 : 0
-        resolution.segmentDistribution = .fillEqually
-        let resNote = NSTextField(wrappingLabelWithString: "Auto: when the network can't carry the full size (after the frame rate and the bitrate have come down), the other computer draws its screen smaller, at \u{00BE} or half size in the same shape, and goes back up when there's room. Always full size: the sharpest picture, whatever the network. Changes apply from the next session.")
-        resNote.font = .systemFont(ofSize: 11)
-        resNote.textColor = .secondaryLabelColor
-        let soundOff = NSSegmentedControl(labels: ["Silent on both", "Play on the host"], trackingMode: .selectOne,
-                                          target: self, action: #selector(pickSoundOff(_:)))
-        soundOff.selectedSegment = UserDefaults.standard.bool(forKey: "soundOffOnHost") ? 1 : 0
-        soundOff.segmentDistribution = .fillEqually
-        let soundNote = NSTextField(wrappingLabelWithString: "While viewing, the other computer's sound plays here and its own speakers are silent. Turn it off from Sound in the viewer's bar (which also sets the volume). Silent on both: then nothing plays anywhere. Play on the host: it plays on the other computer's own speakers instead. Changes apply from the next session.")
-        soundNote.font = .systemFont(ofSize: 11)
-        soundNote.textColor = .secondaryLabelColor
         let soundBuffer = NSSegmentedControl(labels: ["Lowest delay", "Steadiest"], trackingMode: .selectOne,
                                              target: self, action: #selector(pickSoundBuffer(_:)))
         soundBuffer.selectedSegment = UserDefaults.standard.bool(forKey: "soundSteady") ? 1 : 0
@@ -385,13 +371,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let bufferNote = NSTextField(wrappingLabelWithString: "How much of the other computer's sound this Mac holds in hand. Lowest delay: as little as works, so the sound stays closest to the picture. Steadiest: more after any gap, kept for longer, for Wi-Fi that pauses now and then (a Mac's AirDrop and Handoff can do that): fewer gaps, a little more delay. A trial: compare both. Applies from the next session.")
         bufferNote.font = .systemFont(ofSize: 11)
         bufferNote.textColor = .secondaryLabelColor
-        let pauses = NSSegmentedControl(labels: Self.pauseWays.map { $0.label }, trackingMode: .selectOne,
-                                        target: self, action: #selector(pickPauses(_:)))
-        pauses.selectedSegment = Self.pauseWays.firstIndex { $0.key == Self.wifiPauses } ?? 0
-        pauses.segmentDistribution = .fillEqually
-        let pausesNote = NSTextField(wrappingLabelWithString: "Wi-Fi sometimes delivers nothing for a moment, then everything at once. Wait them out (the default): the pause doesn't count, so the picture carries on once it ends. Give up quickly: a picture cut off by such a pause is given up after about 40 ms, and the view waits for a whole new picture (a hitch). Compare both: each session switches between the two every 30 s and the results count each apart, so both get the same Wi-Fi. Applies from the next session.")
-        pausesNote.font = .systemFont(ofSize: 11)
-        pausesNote.textColor = .secondaryLabelColor
         let tests = NSSegmentedControl(labels: ["Off", "Allow from paired devices"], trackingMode: .selectOne,
                                        target: self, action: #selector(pickTests(_:)))
         tests.selectedSegment = UserDefaults.standard.bool(forKey: "allowTests") ? 1 : 0
@@ -399,17 +378,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let testsNote = NSTextField(wrappingLabelWithString: "For testing Glass between your own computers: a paired device that may view and control this Mac can ask it to start a viewer session to another of your computers (or back to itself), with Glass's own settings, and read its results. It can't do anything else. A viewer window opens here while it runs. Off unless chosen.")
         testsNote.font = .systemFont(ofSize: 11)
         testsNote.textColor = .secondaryLabelColor
-        let gameMouse = NSSegmentedControl(labels: ["Off", "When a game holds the pointer"], trackingMode: .selectOne,
-                                           target: self, action: #selector(pickGameMouse(_:)))
-        gameMouse.selectedSegment = UserDefaults.standard.bool(forKey: "gameMouse") ? 1 : 0
-        gameMouse.segmentDistribution = .fillEqually
         let speeds = Self.gameSpeeds
         let gameSpeed = NSSegmentedControl(labels: ["⅛×", "¼×", "½×", "¾×", "1×", "2×"], trackingMode: .selectOne,
                                            target: self, action: #selector(pickGameMouseSpeed(_:)))
         let speedNow = UserDefaults.standard.double(forKey: "gameMouseSpeed")
         gameSpeed.selectedSegment = speeds.firstIndex(of: speedNow > 0 ? speedNow : 0.25) ?? 1
         gameSpeed.segmentDistribution = .fillEqually
-        let gameNote = NSTextField(wrappingLabelWithString: "For games that turn the view as the mouse moves. When a game on the other computer hides and holds its pointer, this Mac's mouse movement goes to it as a mouse's would, instead of as a position; the pointer here stays still and hidden until the game lets go (its menus, or ⌃⌥⌘M). A trial. Applies from the next session. Speed: × the mouse's own movement, if a game turns too fast or slow compared with the mouse on the other computer itself.")
+        let gameNote = NSTextField(wrappingLabelWithString: "When a game on the other computer hides and holds its pointer, this Mac's mouse movement goes to it as a mouse's would (the pointer here stays still and hidden until the game lets go: its menus, or ⌃⌥⌘M). Speed: × the mouse's own movement, if a game turns too fast or slow compared with the mouse on the other computer itself. Applies from the next session.")
         gameNote.font = .systemFont(ofSize: 11)
         gameNote.textColor = .secondaryLabelColor
         let colourMatch = NSSegmentedControl(labels: ["Off", "Exact colours (sRGB)"], trackingMode: .selectOne,
@@ -438,12 +413,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                                heading("Colour"), colour, note,
                                heading("Clipboard"), clipboard, clipNote,
                                heading("Paste files"), pasteFiles, pasteNote,
-                               heading("Resolution"), resolution, resNote,
-                               heading("Sound off in the viewer"), soundOff, soundNote,
                                heading("Sound buffer"), soundBuffer, bufferNote,
-                               heading("Wi-Fi pauses"), pauses, pausesNote,
                                heading("Test sessions"), tests, testsNote,
-                               heading("Game mouse"), gameMouse, gameSpeed, gameNote,
+                               heading("Game mouse speed"), gameSpeed, gameNote,
                                heading("Colour matching"), colourMatch, colourNote,
                                heading("Network"), network, netNote,
                                heading("Session results"), resultsButton,
@@ -520,23 +492,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         showResults(lastSessionResults ?? SessionLog.latest() ?? "No session yet.")
     }
 
-    @objc private func pickResolution(_ sender: NSSegmentedControl) {
-        UserDefaults.standard.set(sender.selectedSegment == 1, forKey: "autoResolution")
-    }
-
     @objc private func pickColourMatch(_ sender: NSSegmentedControl) {
         UserDefaults.standard.set(sender.selectedSegment == 1, forKey: "colourMatch")
-    }
-
-    /// Settings -> Wi-Fi pauses, in the order shown (as on Windows).
-    static let pauseWays: [(key: String, label: String)] = [
-        ("wait", "Wait them out"), ("quick", "Give up quickly"), ("compare", "Compare both"),
-    ]
-
-    /// "wait" (the default since m5-test113), "quick" or "compare". A new
-    /// key: the old "waitOutPauses" / "comparePauses" are left unread.
-    static var wifiPauses: String {
-        UserDefaults.standard.string(forKey: "wifiPauses") ?? "wait"
     }
 
     @objc private func pickTests(_ sender: NSSegmentedControl) {
@@ -586,12 +543,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
     }
 
-    @objc private func pickPauses(_ sender: NSSegmentedControl) {
-        let i = sender.selectedSegment
-        guard Self.pauseWays.indices.contains(i) else { return }
-        UserDefaults.standard.set(Self.pauseWays[i].key, forKey: "wifiPauses")
-    }
-
     /// Game mouse speeds (Settings). ¼× by default: at 1× a game on the
     /// PC turned far faster than with the PC's own mouse (the user chose
     /// ¼×, then the lowest, on 7 Dec).
@@ -602,16 +553,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         UserDefaults.standard.set(speeds[max(0, min(speeds.count - 1, sender.selectedSegment))], forKey: "gameMouseSpeed")
     }
 
-    @objc private func pickGameMouse(_ sender: NSSegmentedControl) {
-        UserDefaults.standard.set(sender.selectedSegment == 1, forKey: "gameMouse")
-    }
-
     @objc private func pickSoundBuffer(_ sender: NSSegmentedControl) {
         UserDefaults.standard.set(sender.selectedSegment == 1, forKey: "soundSteady")
-    }
-
-    @objc private func pickSoundOff(_ sender: NSSegmentedControl) {
-        UserDefaults.standard.set(sender.selectedSegment == 1, forKey: "soundOffOnHost")
     }
 
     @objc private func pickNetwork(_ sender: NSSegmentedControl) {

@@ -2398,7 +2398,11 @@ mod tests {
             assert_eq!(glass_device_peer_count(d), 1);
             let mut fp = [0u8; 32];
             let roles = glass_device_peer(d, 0, fp.as_mut_ptr(), name.as_mut_ptr(), name.len());
-            assert_eq!(roles, crate::identity::ROLE_HOST);
+            // Both ways (ADR 0039).
+            assert_eq!(
+                roles,
+                crate::identity::ROLE_HOST | crate::identity::ROLE_VIEWER
+            );
             assert_eq!(
                 glass_device_peer(d, 1, fp.as_mut_ptr(), name.as_mut_ptr(), 64),
                 0

@@ -1455,7 +1455,11 @@ impl HostListener {
             return Ok(());
         };
         self.pins.succeeded();
-        self.device.add_peer(ch.peer, &device, ROLE_VIEWER)?;
+        // Both ways (ADR 0039): the PIN shown here, typed there, shows both
+        // machines are the user's; the viewer may view this one, and this
+        // one may view it.
+        self.device
+            .add_peer(ch.peer, &device, ROLE_VIEWER | ROLE_HOST)?;
         send_pair(&ch.writer, PAIR_CONFIRM, &c.mac(true))?;
         self.event(HostEvent::Paired { device });
         // Let the viewer read our confirmation before we close.
@@ -2293,7 +2297,7 @@ impl Pairing {
             _ => return Err(ConnectError::Handshake),
         }
         self.device
-            .add_peer(ch.peer, &self.host_name, ROLE_HOST)
+            .add_peer(ch.peer, &self.host_name, ROLE_HOST | ROLE_VIEWER)
             .map_err(|_| ConnectError::Identity)?;
         // (Drop says Bye.)
         self.device

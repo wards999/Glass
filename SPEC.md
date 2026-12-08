@@ -533,7 +533,7 @@ cheap**, so Glass uses both FEC and NACK, as WebRTC does:
 
 - **No cloud account.** Discovery via mDNS/Bonjour on the LAN.
 - **Pairing:** one device shows a 6-digit PIN → the other enters it → a PAKE-style exchange (e.g. SPAKE2 or similar) → the devices swap long-term certificates and pin them. Pairing is done once per pair of devices and covers both directions.
-- **Per-direction permissions:** each device decides separately whether a paired device may *connect to it* (be its client). "A may control B" doesn't imply "B may control A".
+- **Permissions:** one pairing lets each device view and control the other (ADR 0039); Forget removes a device both ways.
 - Every later connection uses mutual TLS against the pinned certificates; anything unpaired is rejected.
 - Per-session ephemeral keys (forward secrecy); periodic rekeying for long sessions.
 - Host-side setting: "require confirmation for each connection" vs unattended access.

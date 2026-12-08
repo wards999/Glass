@@ -41,7 +41,8 @@ two devices themselves.
     from the TLS session we already have, and they make it harder to keep
     control of pacing and FEC (M4, M5).
 - **Permissions:** two roles per paired device, *host* (I view it) and
-  *viewer* (it may view and control me). Pairing grants one direction only.
+  *viewer* (it may view and control me). Pairing grants one direction only
+  (since ADR 0039: both).
   The host can optionally ask before each connection (`--ask`). `glass forget`
   (PC) and "Paired Devices ▸ Forget" (Mac) unpair.
 - **Storage:**

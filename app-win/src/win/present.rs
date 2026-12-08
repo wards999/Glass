@@ -33,11 +33,12 @@ use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_UNKNOWN, DXGI_RATIONAL, DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Dxgi::{
-    IDXGIDevice, IDXGIFactory2, IDXGIFactory5, IDXGISwapChain2, DXGI_FEATURE_PRESENT_ALLOW_TEARING,
-    DXGI_FRAME_STATISTICS, DXGI_MWA_NO_ALT_ENTER, DXGI_PRESENT, DXGI_PRESENT_ALLOW_TEARING,
-    DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG,
-    DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING, DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT,
-    DXGI_SWAP_EFFECT_FLIP_DISCARD, DXGI_USAGE_RENDER_TARGET_OUTPUT,
+    IDXGIDevice, IDXGIFactory2, IDXGIFactory5, IDXGISwapChain2, IDXGISwapChainMedia,
+    DXGI_FEATURE_PRESENT_ALLOW_TEARING, DXGI_FRAME_STATISTICS, DXGI_FRAME_STATISTICS_MEDIA,
+    DXGI_MWA_NO_ALT_ENTER, DXGI_PRESENT, DXGI_PRESENT_ALLOW_TEARING, DXGI_SCALING_STRETCH,
+    DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG, DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING,
+    DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT, DXGI_SWAP_EFFECT_FLIP_DISCARD,
+    DXGI_USAGE_RENDER_TARGET_OUTPUT,
 };
 use windows::Win32::System::Threading::WaitForSingleObjectEx;
 
@@ -179,6 +180,8 @@ pub struct Presenter {
     vdev: ID3D11VideoDevice,
     vctx: ID3D11VideoContext,
     swap: IDXGISwapChain2,
+    /// For how Windows shows the frames (`composition`), if it says.
+    media: Option<IDXGISwapChainMedia>,
     waitable: HANDLE,
     size: (u32, u32),
     proc: Option<Processor>,
@@ -273,6 +276,7 @@ impl Presenter {
                 rtv: None,
                 vdev: device.cast()?,
                 vctx: device.GetImmediateContext()?.cast()?,
+                media: swap.cast().ok(),
                 swap,
                 waitable,
                 size: (desc.Width, desc.Height),
@@ -609,6 +613,19 @@ impl Presenter {
             return None;
         }
         Some((s.PresentCount, qpc_to_us(s.SyncQPCTime), s.SyncRefreshCount))
+    }
+}
+
+impl Presenter {
+    /// How Windows showed the latest frame: 0 composed by the desktop
+    /// (blended with the other windows: a refresh or more later), 1 a
+    /// hardware overlay, 2 directly (independent flip), 3 composition
+    /// failed. `None` if it doesn't say.
+    pub fn composition(&self) -> Option<u8> {
+        let media = self.media.as_ref()?;
+        let mut s = DXGI_FRAME_STATISTICS_MEDIA::default();
+        unsafe { media.GetFrameStatisticsMedia(&mut s) }.ok()?;
+        u8::try_from(s.CompositionMode.0).ok().filter(|&m| m <= 3)
     }
 }
 

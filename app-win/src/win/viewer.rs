@@ -378,6 +378,10 @@ struct Report {
     pace_period_ns: u32,
     /// On-screen times Windows reported as earlier than the present call.
     stats_before_submit: u64,
+    /// How Windows showed the frames (`Presenter::composition`): composed,
+    /// overlay, directly, failed; and how many it didn't say for.
+    shown_how: [u64; 4],
+    shown_how_unknown: u64,
     encode: StatRing,
     network: StatRing,
     queue: StatRing,
@@ -986,6 +990,32 @@ fn session_report(sh: &Shared, r: &Report, head: &ReportHead, reason: &str) -> S
             "DXGI frame statistics".to_string()
         }
     );
+    // Composed frames reach the screen a refresh or more later than direct
+    // ones, and miss more refreshes: say which it was (8 Dec: the same
+    // build ran 9 or 270 late per 1000 as Windows chose).
+    let known: u64 = r.shown_how.iter().sum();
+    if known > 0 {
+        let pc = |n: u64| n * 100 / known;
+        let _ = writeln!(
+            out,
+            "  shown by Windows: directly (independent flip) {}%, hardware overlay {}%, composed with the desktop {}%{}{}",
+            pc(r.shown_how[2]),
+            pc(r.shown_how[1]),
+            pc(r.shown_how[0]),
+            if r.shown_how[3] > 0 {
+                format!(", composition failed {}", r.shown_how[3])
+            } else {
+                String::new()
+            },
+            if r.shown_how_unknown > 0 {
+                format!(" ({} frames unknown)", r.shown_how_unknown)
+            } else {
+                String::new()
+            }
+        );
+    } else if r.shown_how_unknown > 0 {
+        let _ = writeln!(out, "  shown by Windows: not reported");
+    }
     if let Some(e) = &r.last_error {
         let _ = writeln!(out, "  last decode error: {e}");
     }
@@ -1575,6 +1605,10 @@ fn render_loop(
                         // refresh came out wrong).
                         if !implausible {
                             lock.landed(p.submit, shown);
+                        }
+                        match pres.composition() {
+                            Some(m) => r.shown_how[m as usize] += 1,
+                            None => r.shown_how_unknown += 1,
                         }
                         record(r, &mut sc, p, shown, &mut last_shown);
                     }

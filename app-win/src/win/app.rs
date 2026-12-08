@@ -341,6 +341,7 @@ pub fn run(share: bool) -> Res<()> {
                         let hwnd = windows::Win32::Foundation::HWND(h.hwnd.get() as *mut _);
                         let dark = title_dark(settings.theme, &ctx);
                         set_title_dark(hwnd, dark);
+                        keep_title_colour(hwnd);
                         Some(dark)
                     }
                     _ => None,
@@ -2722,6 +2723,10 @@ fn set_title_dark(hwnd: windows::Win32::Foundation::HWND, dark: bool) {
         SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WM_NCACTIVATE,
     };
     let v = BOOL::from(dark);
+    TITLE_DARK.store(
+        if dark { 2 } else { 1 },
+        std::sync::atomic::Ordering::Relaxed,
+    );
     unsafe {
         let _ = DwmSetWindowAttribute(
             hwnd,
@@ -2753,6 +2758,42 @@ fn set_title_dark(hwnd: windows::Win32::Foundation::HWND, dark: bool) {
                 Some(LPARAM(0)),
             );
         }
+    }
+}
+
+/// The title bar colour last set (`set_title_dark`): 0 none yet, 1 light,
+/// 2 dark.
+static TITLE_DARK: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// winit sets the title bar from Windows' own app theme whenever Windows
+/// broadcasts a settings change (it ignores a theme set later): light on a
+/// PC whose apps are light, over Glass's dark, until something set it again
+/// (8 Dec, after a restore from the taskbar). Glass's colour goes back on
+/// straight after winit's.
+fn keep_title_colour(hwnd: windows::Win32::Foundation::HWND) {
+    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
+    use windows::Win32::UI::WindowsAndMessaging::{WM_SETTINGCHANGE, WM_THEMECHANGED};
+    unsafe extern "system" fn proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+        _id: usize,
+        _data: usize,
+    ) -> LRESULT {
+        let r = unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
+        if msg == WM_SETTINGCHANGE || msg == WM_THEMECHANGED {
+            match TITLE_DARK.load(std::sync::atomic::Ordering::Relaxed) {
+                1 => set_title_dark(hwnd, false),
+                2 => set_title_dark(hwnd, true),
+                _ => {}
+            }
+        }
+        r
+    }
+    unsafe {
+        let _ = SetWindowSubclass(hwnd, Some(proc), 1, 0);
     }
 }
 

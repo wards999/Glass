@@ -25,6 +25,8 @@ pub mod connect;
 pub mod probe;
 pub mod scorehist;
 #[cfg(windows)]
+pub mod testrun;
+#[cfg(windows)]
 pub mod win;
 
 use glass_core::identity::{default_dir, fingerprint_short, Device, ROLE_HOST, ROLE_VIEWER};
@@ -261,6 +263,8 @@ usage:
   glass list
   glass find                         Glass hosts on the local network
   glass results NAME|ADDRESS[:PORT]  a paired machine's newest session results
+  glass test VIEWER HOST [--scorecard] [--seconds S] [--ab] [--repeat N] ...
+                                     a test session between two machines (ADR 0038)
   glass vdisplay install|uninstall|status   the virtual display (as administrator)
   glass record [--monitor N] [--seconds S] [--chroma 420|444] [--mbps M] out.glsr
   glass dump in.glsr out.h265
@@ -411,6 +415,8 @@ pub fn cli_main() {
         Some("find") => find(),
         #[cfg(windows)]
         Some("results") => results(&args[1..]),
+        #[cfg(windows)]
+        Some("test") => testrun::run(&args[1..]),
         #[cfg(windows)]
         Some("record") => win::record(&args[1..]),
         Some("--version") => {

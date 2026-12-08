@@ -1089,6 +1089,9 @@ pub unsafe extern "C" fn glass_host_listen(
         // The local network and VPNs only unless the app says otherwise
         // (M6b, `glass_set_accept_anywhere`).
         anywhere: ACCEPT_ANYWHERE.load(Ordering::Relaxed),
+        // Test sessions (v23): queued for the app (`glass_test_take`) when
+        // it allows them (`glass_test_set_allowed`).
+        tests: Some(crate::testreq::queue_handler()),
         events: Box::new(move |e| {
             let f = events;
             let c = event_c(e);
@@ -1765,6 +1768,62 @@ pub unsafe extern "C" fn glass_audio_stats_text(
     len: usize,
 ) -> usize {
     copy_str(&crate::audio::describe(&*s), buf, len)
+}
+
+/// A test session another machine asked this one to start (v23, ADR 0038).
+#[repr(C)]
+pub struct TestSession {
+    /// Names it in the results ("test ID").
+    pub id: u32,
+    /// The host to view: an address, NUL-terminated.
+    pub host: [c_char; 64],
+    pub port: u16,
+    /// 0: until it ends by itself (a scorecard).
+    pub seconds: u16,
+    pub scorecard: bool,
+    pub full_colour: bool,
+    pub sound_steady: bool,
+    /// 0 give up quickly, 1 wait them out, 2 compare both.
+    pub pauses: u8,
+    /// `MODE_*`, or 255: the viewer's own choice.
+    pub view: u8,
+    /// Who asked, NUL-terminated.
+    pub from: [c_char; 64],
+}
+
+/// The app's setting "Allow test sessions started from paired devices"
+/// (off until set); a host refuses requests while it's off.
+#[no_mangle]
+pub extern "C" fn glass_test_set_allowed(on: bool) {
+    crate::testreq::set_allowed(on);
+}
+
+/// The next test session to start, if one was asked for: fills `out` and
+/// returns true.
+///
+/// # Safety
+/// `out` valid for writes.
+#[no_mangle]
+pub unsafe extern "C" fn glass_test_take(out: *mut TestSession) -> bool {
+    let Some((p, from)) = crate::testreq::take() else {
+        return false;
+    };
+    let mut plan = TestSession {
+        id: p.id,
+        host: [0; 64],
+        port: p.addr.port(),
+        seconds: p.seconds,
+        scorecard: p.scorecard,
+        full_colour: p.full_colour,
+        sound_steady: p.sound_steady,
+        pauses: p.pauses,
+        view: p.view.unwrap_or(255),
+        from: [0; 64],
+    };
+    copy_str(&p.addr.ip().to_string(), plan.host.as_mut_ptr(), 64);
+    copy_str(&from, plan.from.as_mut_ptr(), 64);
+    *out = plan;
+    true
 }
 
 /// The viewer's latest video limit (M5 rate control), once each time it

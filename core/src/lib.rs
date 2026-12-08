@@ -32,6 +32,7 @@ pub mod scorecard;
 pub mod seal;
 pub mod spikes;
 pub mod stats;
+pub mod testreq;
 mod tls;
 pub mod wake;
 

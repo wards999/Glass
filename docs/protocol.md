@@ -98,6 +98,8 @@ Framing (inside TLS): `u16 length` (type + body) · `u8 type` · body. Max
 | 14 | PairConfirm | either | HMAC-SHA256, 32 bytes |
 | 15 | SetMode | viewer → host | `mode u8`, `allow_444 u8` (0 asks for 4:2:0, e.g. after 4:4:4 failed to decode). A host that can't change ignores it. |
 | 26 | FrameCap | viewer → host | `hz u16`: at most this many frames a second, 0 none (v19) |
+| 31 | TestRequest | requester → host | `id u32, addr [16] (IPv6, IPv4-mapped), port u16, seconds u16, flags u8 (bit 0 scorecard, bit 1 4:4:4, bit 2 sound steadiest), pauses u8 (0 give up quickly, 1 wait them out, 2 compare both), view u8 (MODE_*, 255 the viewer's own)`: start a viewer session from the host to `addr`:`port` (v23, `CAP_TEST` connections only, ADR 0038) |
+| 32 | TestReply | host → requester | `code u8`: 0 started, 1 not allowed there, 2 busy, 3 couldn't start (v23) |
 | 30 | Sound | viewer → host | `mode u8`: 0 the host's sound to the viewer (the default; the host's speakers silent), 1 off (sent nowhere; the host's speakers stay silent), 2 played on the host's own speakers instead (v21). Sent after Welcome when not 0, and on each change. |
 | 29 | LostFrames | viewer → host | `good_capture_us u64`: every frame captured after this one (the viewer's last good frame) is lost to it; recover without a keyframe if possible (v20) |
 | 28 | HostWake | host → viewer | `count u8`, then 4 × (`mac [6]`, `kind u8`: 1 wired, 2 Wi-Fi): the host's adapters for Wake-on-LAN, sent after Welcome (v20) |
@@ -348,6 +350,7 @@ keeps a device that drops out listed for 15 s and browses again at once;
 the other PCs answer a query correctly.
 
 ## Changelog
+- v23 — Test sessions (ADR 0038): a `Hello` with caps bit 5 (`CAP_TEST`, 32) is followed by one `TestRequest` (type 31); after the usual checks (version, pairing as a viewer) the host answers `TestReply` (type 32) and `Bye`, and closes: no session. A host whose user hasn't allowed test sessions answers 1. The machine then starts a viewer session to the named host itself; its results carry "test ID: started from another machine", which the requester finds through results-only connections (v16). Sessions themselves unchanged.
 - v22 — Game mouse: CursorVisible's byte gains bit 1 (captured); input datagrams gain relative totals (flags bit 1) and the ButtonHere event (kind 4). A Windows host sets captured while its pointer is hidden and confined by `ClipCursor`; a Mac host never sets it, but injects relative movement it is sent.
 - v21 — Tune key 12 (`scale`: a PC host without the virtual display sends 75 or 50 % of its screen's size, shrunk on the GPU, from the start of a scorecard session; to measure the cost of auto resolution's shrinking there). Hosts that don't know it ignore it.
 - v21 — Tune key 11 (`soundtap`: a Mac host captures its sound with a Core Audio tap, macOS 14.2+, instead of ScreenCaptureKit; 1, the default since m5-test78; 0 ScreenCaptureKit, to compare). Hosts that don't know it ignore it.

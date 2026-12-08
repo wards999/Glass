@@ -76,6 +76,7 @@ pub fn connect(args: &[String]) -> Res<()> {
         game_mouse: false,
         sound_steady: false,
         wifi_pauses: 1,
+        test_id: None,
     };
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -88,6 +89,7 @@ pub fn connect(args: &[String]) -> Res<()> {
             "--game-mouse" => opts.game_mouse = true,
             "--sound-steady" => opts.sound_steady = true,
             "--give-up-quickly" => opts.wifi_pauses = 0,
+            "--test-id" => opts.test_id = Some(val()?.parse()?),
             "--wait-out-pauses" => opts.wifi_pauses = 1,
             "--compare-pauses" => opts.wifi_pauses = 2,
             "--scorecard" => opts.scorecard = true,

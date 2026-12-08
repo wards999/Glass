@@ -222,6 +222,17 @@ final class LiveViewer: NSObject, NSWindowDelegate {
     private let session = LiveStats()
     private let recent = LiveStats() // last ~2 s, for the overlay
 
+    /// A test session another machine started here (ADR 0038): its id (in
+    /// the results, for `glass test`) and the settings it asked for, in
+    /// place of this Mac's own. Set before `open`.
+    struct TestSpec {
+        let id: UInt32
+        /// "quick", "wait" or "compare".
+        let pauses: String
+        let steady: Bool
+    }
+    var test: TestSpec?
+
     init(client: GlassClient) throws {
         self.client = client
         renderer = try Renderer()
@@ -298,10 +309,10 @@ final class LiveViewer: NSObject, NSWindowDelegate {
         bar.onCommand = { [weak self] c in self?.barCommand(c) }
         bar.setSound(on: soundOn, volume: soundVolume, offOnHost: soundOffOnHost)
         // Settings -> Sound buffer: Steadiest (a trial).
-        client.setAudioSteady(UserDefaults.standard.bool(forKey: "soundSteady"))
+        client.setAudioSteady(test?.steady ?? UserDefaults.standard.bool(forKey: "soundSteady"))
         // Settings -> Wi-Fi pauses: wait them out (the default since
         // m5-test113), give up quickly, or compare both.
-        switch AppDelegate.wifiPauses {
+        switch test?.pauses ?? AppDelegate.wifiPauses {
         case "compare":
             client.setComparePauses()
             pausesWord = "comparing both"
@@ -648,7 +659,8 @@ final class LiveViewer: NSObject, NSWindowDelegate {
     // MARK: clipboard
 
     private func pollClipboard() {
-        if clip == nil, ClipboardSync.enabled {
+        // Not in a test session: it mustn't offer what's copied on either side.
+        if clip == nil, ClipboardSync.enabled, test == nil {
             client.setFileDir(ClipboardSync.fileDir(role: "viewer"))
             // Sends what's copied now too: copy, connect, paste.
             clip = ClipboardSync(sendCurrent: true, endpoint: .init(
@@ -1202,6 +1214,7 @@ final class LiveViewer: NSObject, NSWindowDelegate {
             let s = session
             var out = [banner, systemInfo()]
             out.append("Live: \(client.hostName) \(client.host):\(client.port) (paired, encrypted)  \(streamDesc), \(String(format: "%.1f", secs)) s (\(reason == SessionLog.running ? reason : "ended: \(reason)"))")
+            if let t = test { out.append("  test \(t.id): started from another machine (ADR 0038)") }
             out.append(String(format: "  received %ld frames (%.1f fps), submitted %ld, presented %ld (%.1f fps), superseded %ld, decode errors %ld",
                               s.frames, Double(s.frames) / secs, submittedCount, s.presented, Double(s.presented) / secs, superseded, decodeErrors))
             if paceSent > 0 {

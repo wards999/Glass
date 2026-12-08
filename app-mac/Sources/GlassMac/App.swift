@@ -52,6 +52,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     func applicationDidFinishLaunching(_ note: Notification) {
         // Paired machines may ask for this Mac's session logs (v16).
         SessionLog.offerToPairedMachines()
+        // Test sessions from paired devices (ADR 0038): off unless allowed.
+        glass_test_set_allowed(UserDefaults.standard.bool(forKey: "allowTests"))
+        Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.takeTest() }
         buildMenu()
         applyTheme()
         NSApp.activate(ignoringOtherApps: true)
@@ -389,6 +392,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let pausesNote = NSTextField(wrappingLabelWithString: "Wi-Fi sometimes delivers nothing for a moment, then everything at once. Wait them out (the default): the pause doesn't count, so the picture carries on once it ends. Give up quickly: a picture cut off by such a pause is given up after about 40 ms, and the view waits for a whole new picture (a hitch). Compare both: each session switches between the two every 30 s and the results count each apart, so both get the same Wi-Fi. Applies from the next session.")
         pausesNote.font = .systemFont(ofSize: 11)
         pausesNote.textColor = .secondaryLabelColor
+        let tests = NSSegmentedControl(labels: ["Off", "Allow from paired devices"], trackingMode: .selectOne,
+                                       target: self, action: #selector(pickTests(_:)))
+        tests.selectedSegment = UserDefaults.standard.bool(forKey: "allowTests") ? 1 : 0
+        tests.segmentDistribution = .fillEqually
+        let testsNote = NSTextField(wrappingLabelWithString: "For testing Glass between your own computers: a paired device that may view and control this Mac can ask it to start a viewer session to another of your computers (or back to itself), with Glass's own settings, and read its results. It can't do anything else. A viewer window opens here while it runs. Off unless chosen.")
+        testsNote.font = .systemFont(ofSize: 11)
+        testsNote.textColor = .secondaryLabelColor
         let gameMouse = NSSegmentedControl(labels: ["Off", "When a game holds the pointer"], trackingMode: .selectOne,
                                            target: self, action: #selector(pickGameMouse(_:)))
         gameMouse.selectedSegment = UserDefaults.standard.bool(forKey: "gameMouse") ? 1 : 0
@@ -432,6 +442,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                                heading("Sound off in the viewer"), soundOff, soundNote,
                                heading("Sound buffer"), soundBuffer, bufferNote,
                                heading("Wi-Fi pauses"), pauses, pausesNote,
+                               heading("Test sessions"), tests, testsNote,
                                heading("Game mouse"), gameMouse, gameSpeed, gameNote,
                                heading("Colour matching"), colourMatch, colourNote,
                                heading("Network"), network, netNote,
@@ -526,6 +537,50 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     /// key: the old "waitOutPauses" / "comparePauses" are left unread.
     static var wifiPauses: String {
         UserDefaults.standard.string(forKey: "wifiPauses") ?? "wait"
+    }
+
+    @objc private func pickTests(_ sender: NSSegmentedControl) {
+        let on = sender.selectedSegment == 1
+        UserDefaults.standard.set(on, forKey: "allowTests")
+        glass_test_set_allowed(on)
+    }
+
+    /// A test session a paired device asked for (ADR 0038): connect to the
+    /// host it names with the settings it gives, and stop after its time.
+    /// Only when nothing else is connecting or being viewed.
+    private func takeTest() {
+        var plan = GLASS_TestSession()
+        guard glass_test_take(&plan) else { return }
+        guard viewer == nil, connectingHost == nil else { return } // busy: no results come, the asker times out
+        // The C strings come as fixed arrays (tuples); NUL-terminated by core.
+        func text<T>(_ t: T) -> String {
+            withUnsafeBytes(of: t) { raw in String(decoding: raw.prefix { $0 != 0 }, as: UTF8.self) }
+        }
+        let host = text(plan.host), port = plan.port
+        let saved = UserDefaults.standard.object(forKey: "startView") as? Int
+        let mode = plan.view == 255 ? UInt8(saved ?? Int(GLASS_MODE_FIT)) : plan.view
+        let spec = LiveViewer.TestSpec(id: plan.id, pauses: ["quick", "wait", "compare"][Int(min(plan.pauses, 2))],
+                                       steady: plan.sound_steady)
+        // A scorecard's scene runs about 35 s; this viewer doesn't score it.
+        let seconds = plan.seconds > 0 ? Double(plan.seconds) : plan.scorecard ? 40 : 60
+        let full = plan.full_colour, scene = plan.scorecard
+        connectingHost = host
+        setBusy("Test session from \(text(plan.from))…")
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = Result { try GlassClient(host: host, port: port, mode: mode, fullColour: full, testScene: scene) }
+            DispatchQueue.main.async {
+                guard case .success(let client) = result else {
+                    self.connectingHost = nil
+                    self.showConnect()
+                    return
+                }
+                self.startViewer(client, test: spec)
+                let v = self.viewer
+                DispatchQueue.main.asyncAfter(deadline: .now() + seconds) {
+                    if let v, v === self.viewer { v.stop("--seconds elapsed") }
+                }
+            }
+        }
     }
 
     @objc private func pickPauses(_ sender: NSSegmentedControl) {
@@ -1092,16 +1147,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
     }
 
-    private func startViewer(_ client: GlassClient) {
+    private func startViewer(_ client: GlassClient, test: LiveViewer.TestSpec? = nil) {
         do {
             let v = try LiveViewer(client: client)
+            v.test = test
             v.onFinish = { [weak self] report in
                 guard let self else { return }
                 let host = self.viewingHost
                 self.viewer = nil
                 // Dropped without the host ending it (its agent restarted, a
                 // Wi-Fi blip): reconnect quietly for up to 15 s.
-                if report.contains("(ended: the connection to the host dropped)"), let host {
+                if test == nil, report.contains("(ended: the connection to the host dropped)"), let host {
                     self.droppedReports += report + "\n(reconnecting after the connection dropped)\n\n"
                     self.reconnect(host, self.viewingPort, until: Date().addingTimeInterval(15))
                     return

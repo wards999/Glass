@@ -87,9 +87,11 @@ public final class GlassClient {
     /// Connects to a paired host (TLS with pinned certificates; encrypted
     /// media). Throws `ConnectFailure` with `needsPairing` if not paired.
     /// `mode`: view mode to ask for (`GLASS_MODE_*`); `fullColour`: 4:4:4
-    /// from the start (else 4:2:0, switchable later).
+    /// from the start (else 4:2:0, switchable later). `testScene`: the host
+    /// streams the scorecard's moving test scene instead of its screen (a
+    /// test session, ADR 0038; this viewer doesn't score it).
     public init(host: String, port: UInt16 = GlassClient.defaultPort, device: GlassDevice? = GlassDevice.shared,
-                mode: UInt8 = UInt8(GLASS_MODE_FIT), fullColour: Bool = false) throws {
+                mode: UInt8 = UInt8(GLASS_MODE_FIT), fullColour: Bool = false, testScene: Bool = false) throws {
         guard let device else { throw ConnectFailure(code: 10, host: host) }
         var err: Int32 = 0
         // Tell the host about this Mac's screen, so it can fit it.
@@ -105,6 +107,7 @@ public final class GlassClient {
         // Auto resolution (§5e, Settings): the host may send a smaller size
         // in the same shape when the link can't carry the full one.
         if UserDefaults.standard.bool(forKey: "autoResolution") { hello.caps |= UInt8(GLASS_CAP_AUTO_RES) }
+        if testScene { hello.caps |= UInt8(GLASS_CAP_SCORECARD) }
         hello.mode = mode
         guard let p = glass_client_connect(device.ptr, host, port, hello, &err) else {
             throw ConnectFailure(code: err, host: host)

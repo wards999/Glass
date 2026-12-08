@@ -1010,6 +1010,7 @@ pub fn host_with(args: &[String], ui: HostUi) -> Res<()> {
                 0
             },
         anywhere: a.anywhere,
+        tests: Some(Box::new(|plan, _from| start_test_here(plan))),
     };
     let mut listener = if a.local {
         HostListener::bind_on(std::net::Ipv4Addr::LOCALHOST, a.port, device.clone(), opts)?
@@ -1185,6 +1186,42 @@ pub fn decode444_test(args: &[String]) -> Res<()> {
 /// Where this machine's session logs are, for a results-only connection
 /// (v16): its own logs, the service's last session, and (when this is the
 /// service, as SYSTEM) the signed-in users' logs.
+/// A test session a paired device asked for (ADR 0038), when this PC's
+/// Glass allows them (Settings): `glass-cli connect …` from beside this
+/// program, in this user's session. Busy while the last one still runs.
+pub fn start_test_here(plan: &glass_core::testreq::TestPlan) -> u8 {
+    use glass_core::protocol::{TEST_BUSY, TEST_FAILED, TEST_NOT_ALLOWED, TEST_STARTED};
+    use std::os::windows::process::CommandExt;
+    static RUNNING: std::sync::Mutex<Option<std::process::Child>> = std::sync::Mutex::new(None);
+    if !app::tests_allowed() {
+        return TEST_NOT_ALLOWED;
+    }
+    let mut running = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(c) = running.as_mut() {
+        if matches!(c.try_wait(), Ok(None)) {
+            return TEST_BUSY;
+        }
+    }
+    let Some(cli) = std::env::current_exe()
+        .ok()
+        .and_then(|e| e.parent().map(|d| d.join("glass-cli.exe")))
+    else {
+        return TEST_FAILED;
+    };
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    match std::process::Command::new(cli)
+        .args(plan.connect_args())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+    {
+        Ok(c) => {
+            *running = Some(c);
+            TEST_STARTED
+        }
+        Err(_) => TEST_FAILED,
+    }
+}
+
 pub fn register_results() {
     use glass_core::results::add_dir;
     add_dir(slog::dir());

@@ -101,6 +101,9 @@ pub struct Options {
     /// Wi-Fi pauses (Settings, a trial): 0 give up quickly, 1 wait them
     /// out (`--try nackwait=1`), 2 compare both (switching every 30 s).
     pub wifi_pauses: u8,
+    /// A test session another machine started here (ADR 0038): its id, in
+    /// the results ("test 7: started from another machine") for `glass test`.
+    pub test_id: Option<u32>,
 }
 
 /// The display scaling of the monitor at `r` (percent; 0 if unknown).
@@ -633,6 +636,7 @@ pub fn run(client: Client, prep: Prepared, opts: Options, banner: &str) -> Res<(
         display: display.clone(),
         hello,
         started,
+        test_id: opts.test_id,
     });
     let log = Arc::new(super::slog::SessionLog::start("viewer"));
     let render = {
@@ -708,6 +712,7 @@ struct ReportHead {
     display: String,
     hello: ViewerHello,
     started: u64,
+    test_id: Option<u32>,
 }
 
 /// The session's results so far (at the end, or for the running log).
@@ -731,6 +736,9 @@ fn session_report(sh: &Shared, r: &Report, head: &ReportHead, reason: &str) -> S
         info.fps,
         if info.chroma == 1 { "4:4:4" } else { "4:2:0" }
     );
+    if let Some(id) = head.test_id {
+        let _ = writeln!(out, "  test {id}: started from another machine (ADR 0038)");
+    }
     if let Some(s) = &r.scorecard {
         out.push_str(s);
     }

@@ -107,6 +107,15 @@ struct Settings {
     /// Mac's "Wi-Fi pauses: Wait them out").
     /// 0 give up quickly, 1 wait them out, 2 compare both in each session.
     wifi_pauses: u8,
+    /// Test sessions started from paired devices (ADR 0038). Off unless
+    /// chosen.
+    allow_tests: bool,
+}
+
+/// "Test sessions: Allow from paired devices" (ADR 0038), read when a
+/// request comes (the setting may have changed since sharing started).
+pub fn tests_allowed() -> bool {
+    Settings::load().allow_tests
 }
 
 impl Settings {
@@ -133,6 +142,7 @@ impl Settings {
             sound_steady: false,
             // Wait them out: the default since m5-test113.
             wifi_pauses: 1,
+            allow_tests: false,
         };
         for line in std::fs::read_to_string(Self::path())
             .unwrap_or_default()
@@ -147,6 +157,7 @@ impl Settings {
                 Some(("hookkeys", v)) => s.hook_shortcuts = v == "1",
                 Some(("vrr", v)) => s.variable_refresh = v == "1",
                 Some(("anywhere", v)) => s.anywhere = v == "1",
+                Some(("tests", v)) => s.allow_tests = v == "1",
                 Some(("autores", v)) => s.auto_res = v == "1",
                 Some(("soundoff", v)) => s.sound_on_host = v == "host",
                 Some(("vdisplay", v)) => s.virtual_display = v != "0",
@@ -182,7 +193,7 @@ impl Settings {
         let _ = std::fs::write(
             Self::path(),
             format!(
-                "theme={theme}\nview={}\ncolour={colour}\nclipboard={}\nhookkeys={}\nvrr={}\nanywhere={}\nautores={}\nsoundoff={}\nvdisplay={}\nvdrefresh={}\ngamemouse={}\nsoundbuffer={}\npauses={}\n",
+                "theme={theme}\nview={}\ncolour={colour}\nclipboard={}\nhookkeys={}\nvrr={}\nanywhere={}\nautores={}\nsoundoff={}\nvdisplay={}\nvdrefresh={}\ngamemouse={}\nsoundbuffer={}\npauses={}\ntests={}\n",
                 self.view,
                 self.clipboard as u8,
                 self.hook_shortcuts as u8,
@@ -194,7 +205,8 @@ impl Settings {
                 if self.vd_double { "double" } else { "viewer" },
                 self.game_mouse as u8,
                 if self.sound_steady { "steady" } else { "lowest" },
-                ["quick", "wait", "compare"][self.wifi_pauses.min(2) as usize]
+                ["quick", "wait", "compare"][self.wifi_pauses.min(2) as usize],
+                self.allow_tests as u8,
             ),
         );
     }
@@ -1088,6 +1100,7 @@ fn connect_worker(
                     game_mouse: s.game_mouse,
                     sound_steady: s.sound_steady,
                     wifi_pauses: s.wifi_pauses,
+                    test_id: None,
                 };
                 let (report, m) = match viewer::run(c, prep, opts, &crate::banner()) {
                     Ok(r) => r,
@@ -2463,6 +2476,20 @@ impl GlassApp {
                     }
                     ui.add_space(10.0);
 
+                    section(ui, "Test sessions", p);
+                    segmented(
+                        ui,
+                        &mut s.allow_tests,
+                        &[(false, "Off"), (true, "Allow from paired devices")],
+                        p,
+                    );
+                    ui.label(
+                        RichText::new("For testing Glass between your own computers: a paired device that may view and control this PC can ask it to start a viewer session to another of your computers (or back to itself), with Glass's own settings, and read its results. It can't do anything else. A viewer window opens here while it runs. Off unless chosen.")
+                            .size(12.5)
+                            .color(p.weak),
+                    );
+                    ui.add_space(10.0);
+
                     section(ui, "Waking this PC", p);
                     ui.label(
                         RichText::new("Your other devices show this PC as Asleep with a Wake button when it's asleep, once they've connected to it at least once. It wakes reliably over a network cable, with Wake on LAN on: Device Manager \u{2192} Network adapters \u{2192} your Ethernet adapter \u{2192} Power Management (Allow this device to wake the computer, Only allow a magic packet) and Advanced (Wake on Magic Packet); some PCs also need it in the BIOS. Most PCs can't wake over Wi-Fi. Glass doesn't change these settings.")
@@ -2626,6 +2653,9 @@ impl GlassApp {
                     }
                     if s.clipboard != self.settings.clipboard {
                         super::service::set_clipboard(s.clipboard);
+                    }
+                    if s.allow_tests != self.settings.allow_tests {
+                        super::service::set_tests(s.allow_tests);
                     }
                     self.settings = s;
                     self.settings.save();

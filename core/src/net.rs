@@ -319,6 +319,9 @@ pub struct HostOptions {
     /// Accept connections from any address. Off (the default, M6b): only
     /// from the local network and VPNs (`is_local`).
     pub anywhere: bool,
+    /// Test sessions started from a paired device (v23, ADR 0038): starts
+    /// one, giving a `TEST_*` code. `None`: refused as not allowed.
+    pub tests: Option<crate::testreq::TestFn>,
 }
 
 impl Default for HostOptions {
@@ -329,6 +332,7 @@ impl Default for HostOptions {
             host_os: crate::protocol::HOST_OS_UNKNOWN,
             host_caps: 0,
             anywhere: false,
+            tests: None,
             events: Box::new(|_| {}),
         }
     }
@@ -935,6 +939,25 @@ impl HostListener {
             let mut out = Vec::new();
             crate::protocol::encode_results(crate::results::gather().as_bytes(), &mut out);
             let _ = ch.writer.write_all(&out);
+            let _ = send_control(&ch.writer, Control::Bye);
+            return Ok(None);
+        }
+        // A test session to start from here (v23): one request, one reply.
+        if viewer.caps & crate::protocol::CAP_TEST != 0 {
+            let code = match reader.read_one(&mut ch.reader)? {
+                Incoming::Control(c @ Control::TestRequest { .. }) => {
+                    match (
+                        crate::testreq::TestPlan::from_control(&c),
+                        &mut self.opts.tests,
+                    ) {
+                        (Some(plan), Some(start)) => start(&plan, &peer.name),
+                        (Some(_), None) => crate::protocol::TEST_NOT_ALLOWED,
+                        (None, _) => crate::protocol::TEST_FAILED,
+                    }
+                }
+                _ => return Err(invalid("expected a test request")),
+            };
+            let _ = send_control(&ch.writer, Control::TestReply { code });
             let _ = send_control(&ch.writer, Control::Bye);
             return Ok(None);
         }
@@ -2332,6 +2355,53 @@ impl Client {
         }
         let _ = send_control(&ch.writer, Control::Bye);
         Ok(String::from_utf8_lossy(&text).into_owned())
+    }
+
+    /// Asks a paired host (v23, ADR 0038) to start a test session from
+    /// there; its `TEST_*` reply.
+    pub fn request_test(
+        device: &Arc<Device>,
+        host: &str,
+        port: u16,
+        plan: &crate::testreq::TestPlan,
+    ) -> Result<u8, ConnectError> {
+        let (mut ch, _) = open_channel(device, host, port)?;
+        if device.peer_with(&ch.peer, ROLE_HOST).is_none() {
+            let _ = send_control(&ch.writer, Control::Bye);
+            return Err(ConnectError::NotPaired);
+        }
+        send_control(
+            &ch.writer,
+            Control::Hello {
+                version: PROTOCOL_VERSION,
+                display_w: 0,
+                display_h: 0,
+                refresh_hz: 0,
+                scale_pct: 0,
+                caps: crate::protocol::CAP_TEST,
+                mode: 0,
+                seen_count: 0,
+                seen_by: [[0u8; 8]; MAX_SEEN_BY],
+            },
+        )
+        .map_err(hs_err)?;
+        send_control(&ch.writer, plan.to_control()).map_err(hs_err)?;
+        ch.reader
+            .set_read_timeout(Some(HANDSHAKE_TIMEOUT))
+            .map_err(hs_err)?;
+        let mut reader = ControlReader::new();
+        loop {
+            match reader.read_one(&mut ch.reader).map_err(hs_err)? {
+                Incoming::Control(Control::TestReply { code }) => {
+                    let _ = send_control(&ch.writer, Control::Bye);
+                    return Ok(code);
+                }
+                Incoming::Control(Control::Reject { reason }) => return Err(reject_error(reason)),
+                Incoming::Control(Control::Welcome { .. }) => return Err(ConnectError::Version),
+                Incoming::Control(Control::Bye) => return Err(ConnectError::Version),
+                _ => {}
+            }
+        }
     }
 
     pub fn connect_with(

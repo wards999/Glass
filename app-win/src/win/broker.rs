@@ -254,6 +254,8 @@ pub fn run(
                 0
             },
         anywhere: a.anywhere,
+        // In the service: started in the signed-in user's session.
+        tests: Some(Box::new(|plan, _from| super::service::start_test(plan))),
     };
     let mut listener = if a.local {
         HostListener::bind_on(std::net::Ipv4Addr::LOCALHOST, a.port, device.clone(), opts)?

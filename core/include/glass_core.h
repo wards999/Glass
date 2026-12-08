@@ -383,7 +383,7 @@
  * datagrams. v3 = M3: input, cursor, `HostNotice`. 21: `Sound` (the
  * viewer's sound on/off).
  */
-#define GLASS_PROTOCOL_VERSION 22
+#define GLASS_PROTOCOL_VERSION 23
 
 /**
  * `Sound` modes (v21): the host's sound goes to the viewer (the default;
@@ -636,6 +636,49 @@
  * the same shape when the link can't carry the full one.
  */
 #define GLASS_CAP_AUTO_RES 16
+
+/**
+ * Not a session (v23, ADR 0038): a `TestRequest` follows; the host answers
+ * `TestReply` and closes.
+ */
+#define GLASS_CAP_TEST 32
+
+/**
+ * `TestRequest::flags` bits.
+ * A scorecard session (ends by itself after about 35 s).
+ */
+#define GLASS_TEST_SCORECARD 1
+
+/**
+ * Start in 4:4:4.
+ */
+#define GLASS_TEST_444 2
+
+/**
+ * Sound buffer: Steadiest.
+ */
+#define GLASS_TEST_SOUND_STEADY 4
+
+/**
+ * `TestReply::code`.
+ * Started.
+ */
+#define GLASS_TEST_STARTED 0
+
+/**
+ * "Allow test sessions started from paired devices" is off there.
+ */
+#define GLASS_TEST_NOT_ALLOWED 1
+
+/**
+ * A test session is already running there.
+ */
+#define GLASS_TEST_BUSY 2
+
+/**
+ * It couldn't start a viewer (nobody signed in, or it failed).
+ */
+#define GLASS_TEST_FAILED 3
 
 /**
  * `HostNotice` codes: why the host can't do what the viewer expects.
@@ -1594,6 +1637,40 @@ typedef struct {
    */
   bool steady;
 } GLASS_AudioStats;
+
+/**
+ * A test session another machine asked this one to start (v23, ADR 0038).
+ */
+typedef struct {
+  /**
+   * Names it in the results ("test ID").
+   */
+  uint32_t id;
+  /**
+   * The host to view: an address, NUL-terminated.
+   */
+  char host[64];
+  uint16_t port;
+  /**
+   * 0: until it ends by itself (a scorecard).
+   */
+  uint16_t seconds;
+  bool scorecard;
+  bool full_colour;
+  bool sound_steady;
+  /**
+   * 0 give up quickly, 1 wait them out, 2 compare both.
+   */
+  uint8_t pauses;
+  /**
+   * `MODE_*`, or 255: the viewer's own choice.
+   */
+  uint8_t view;
+  /**
+   * Who asked, NUL-terminated.
+   */
+  char from[64];
+} GLASS_TestSession;
 
 /**
  * What the spikes look like, for the results (`repr(C)` for the Mac).
@@ -2583,6 +2660,21 @@ void glass_audio_ring_free(const GLASS_PcmRing *ring);
  * `s` valid; `buf` valid for `len` bytes (or null).
  */
 size_t glass_audio_stats_text(const GLASS_AudioStats *s, char *buf, size_t len);
+
+/**
+ * The app's setting "Allow test sessions started from paired devices"
+ * (off until set); a host refuses requests while it's off.
+ */
+void glass_test_set_allowed(bool on);
+
+/**
+ * The next test session to start, if one was asked for: fills `out` and
+ * returns true.
+ *
+ * # Safety
+ * `out` valid for writes.
+ */
+bool glass_test_take(GLASS_TestSession *out);
 
 /**
  * The viewer's latest video limit (M5 rate control), once each time it

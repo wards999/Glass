@@ -133,6 +133,56 @@ pub fn set_clipboard(on: bool) {
     }
 }
 
+/// The Glass window's "Allow test sessions started from paired devices"
+/// (ADR 0038), for the service. Off unless the file is there.
+pub fn tests_allowed() -> bool {
+    control_dir().join("tests-allowed").exists()
+}
+
+/// Passes that setting on to the service (if it's installed).
+pub fn set_tests(on: bool) {
+    let f = control_dir().join("tests-allowed");
+    if !on {
+        let _ = std::fs::remove_file(f);
+    } else if control_dir().is_dir() {
+        let _ = std::fs::write(f, b"1");
+    }
+}
+
+/// A test session a paired device asked for (ADR 0038): `glass-cli
+/// connect …` as the user signed in on the screen, with their identity and
+/// paired devices (as their own Glass window would view). Busy while the
+/// last one runs.
+pub fn start_test(plan: &glass_core::testreq::TestPlan) -> u8 {
+    use glass_core::protocol::{TEST_BUSY, TEST_FAILED, TEST_NOT_ALLOWED, TEST_STARTED};
+    static RUNNING: std::sync::Mutex<Option<Agent>> = std::sync::Mutex::new(None);
+    if !tests_allowed() {
+        return TEST_NOT_ALLOWED;
+    }
+    let mut running = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
+    if running.as_ref().is_some_and(|a| !a.exited()) {
+        return TEST_BUSY;
+    }
+    if let Some(a) = running.take() {
+        a.kill(); // exited: closes its handle
+    }
+    let session = unsafe { WTSGetActiveConsoleSessionId() };
+    if session == u32::MAX {
+        return TEST_FAILED;
+    }
+    match launch(session, &plan.connect_args().join(" "), true) {
+        Ok(a) => {
+            log(&format!("test {} started in session {session}", plan.id));
+            *running = Some(a);
+            TEST_STARTED
+        }
+        Err(e) => {
+            log(&format!("couldn't start test {}: {e}", plan.id));
+            TEST_FAILED
+        }
+    }
+}
+
 /// The Share switch, when the service is installed.
 pub fn set_sharing(on: bool) -> bool {
     let f = control_dir().join("sharing-off");
@@ -215,6 +265,9 @@ struct Agent {
     process: HANDLE,
     session: u32,
 }
+
+// The process handle is only waited on, terminated and closed.
+unsafe impl Send for Agent {}
 
 impl Agent {
     fn exited(&self) -> bool {

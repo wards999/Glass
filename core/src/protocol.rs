@@ -10,7 +10,7 @@
 /// v4 = M6: mutual TLS 1.3, pinned certificates, PIN pairing, AES-GCM sealed
 /// datagrams. v3 = M3: input, cursor, `HostNotice`. 21: `Sound` (the
 /// viewer's sound on/off).
-pub const PROTOCOL_VERSION: u8 = 22;
+pub const PROTOCOL_VERSION: u8 = 23;
 
 /// `Sound` modes (v21): the host's sound goes to the viewer (the default;
 /// the host's speakers silent), nowhere (the viewer turned it off; the
@@ -390,6 +390,27 @@ pub const CAP_SCORECARD: u8 = 8;
 /// Auto resolution (v20, `resladder`): the host may send a smaller size in
 /// the same shape when the link can't carry the full one.
 pub const CAP_AUTO_RES: u8 = 16;
+/// Not a session (v23, ADR 0038): a `TestRequest` follows; the host answers
+/// `TestReply` and closes.
+pub const CAP_TEST: u8 = 32;
+
+/// `TestRequest::flags` bits.
+/// A scorecard session (ends by itself after about 35 s).
+pub const TEST_SCORECARD: u8 = 1;
+/// Start in 4:4:4.
+pub const TEST_444: u8 = 2;
+/// Sound buffer: Steadiest.
+pub const TEST_SOUND_STEADY: u8 = 4;
+
+/// `TestReply::code`.
+/// Started.
+pub const TEST_STARTED: u8 = 0;
+/// "Allow test sessions started from paired devices" is off there.
+pub const TEST_NOT_ALLOWED: u8 = 1;
+/// A test session is already running there.
+pub const TEST_BUSY: u8 = 2;
+/// It couldn't start a viewer (nobody signed in, or it failed).
+pub const TEST_FAILED: u8 = 3;
 
 /// `HostNotice` codes: why the host can't do what the viewer expects.
 pub const NOTICE_NONE: u8 = 0;
@@ -569,6 +590,26 @@ pub enum Control {
     Sound {
         mode: u8,
     },
+    /// Requester -> host (v23, `CAP_TEST` connections only, ADR 0038):
+    /// start a viewer session from there to `addr`:`port` (IPv6 or
+    /// IPv4-mapped), a host it's paired with, with these settings.
+    /// `seconds` 0: until it ends by itself (a scorecard). `pauses`: 0 give
+    /// up quickly, 1 wait them out, 2 compare both. `view`: `MODE_*`, or
+    /// 255 for the viewer's own choice. `id` names the session in its
+    /// results ("test ID").
+    TestRequest {
+        id: u32,
+        addr: [u8; 16],
+        port: u16,
+        seconds: u16,
+        flags: u8,
+        pauses: u8,
+        view: u8,
+    },
+    /// Host -> requester: `TEST_*`.
+    TestReply {
+        code: u8,
+    },
 }
 
 /// Largest encoded control message (including the 2-byte length).
@@ -604,6 +645,8 @@ impl Control {
             Control::HostWake { .. } => 28,
             Control::LostFrames { .. } => 29,
             Control::Sound { .. } => 30,
+            Control::TestRequest { .. } => 31,
+            Control::TestReply { .. } => 32,
         }
     }
 
@@ -657,6 +700,22 @@ impl Control {
             }
             Control::LostFrames { good_capture_us } => put(&good_capture_us.to_be_bytes()),
             Control::Sound { mode } => put(&[mode]),
+            Control::TestRequest {
+                id,
+                addr,
+                port,
+                seconds,
+                flags,
+                pauses,
+                view,
+            } => {
+                put(&id.to_be_bytes());
+                put(&addr);
+                put(&port.to_be_bytes());
+                put(&seconds.to_be_bytes());
+                put(&[flags, pauses, view]);
+            }
+            Control::TestReply { code } => put(&[code]),
             Control::HostWake { count, addrs } => {
                 put(&[count]);
                 for a in addrs {
@@ -761,6 +820,8 @@ impl Control {
             28 => 1 + 7 * crate::wake::WAKE_MAX,
             29 => 8,
             30 => 1,
+            31 => 27,
+            32 => 1,
             _ => return Err(ControlError::Malformed),
         };
         if b.len() != want {
@@ -832,6 +893,16 @@ impl Control {
                 good_capture_us: u64_at(0),
             },
             30 => Control::Sound { mode: b[0] },
+            31 => Control::TestRequest {
+                id: u32::from_be_bytes([b[0], b[1], b[2], b[3]]),
+                addr: b[4..20].try_into().expect("16 bytes"),
+                port: u16_at(20),
+                seconds: u16_at(22),
+                flags: b[24],
+                pauses: b[25],
+                view: b[26],
+            },
+            32 => Control::TestReply { code: b[0] },
             28 => Control::HostWake {
                 count: b[0].min(crate::wake::WAKE_MAX as u8),
                 addrs: std::array::from_fn(|i| {
@@ -1201,6 +1272,18 @@ mod tests {
             Control::Sound {
                 mode: SOUND_MODE_HOST,
             },
+            Control::TestRequest {
+                id: 0xdead_beef,
+                addr: std::net::Ipv4Addr::new(192, 168, 4, 25)
+                    .to_ipv6_mapped()
+                    .octets(),
+                port: 47800,
+                seconds: 600,
+                flags: TEST_SCORECARD | TEST_SOUND_STEADY,
+                pauses: 2,
+                view: 255,
+            },
+            Control::TestReply { code: TEST_BUSY },
             Control::HostWake {
                 count: 2,
                 addrs: [

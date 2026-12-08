@@ -375,6 +375,52 @@ mod tests {
     }
 
     #[test]
+    fn test_requests_reach_the_host_only_when_allowed() {
+        use crate::protocol::{TEST_NOT_ALLOWED, TEST_STARTED};
+        use crate::testreq::TestPlan;
+        let plan = TestPlan {
+            id: 42,
+            addr: "192.168.4.62:47800".parse().unwrap(),
+            seconds: 0,
+            scorecard: true,
+            full_colour: false,
+            sound_steady: false,
+            pauses: 2,
+            view: None,
+        };
+        // No handler: refused as not allowed.
+        let (file, _) = recording(10);
+        let (replay, _, _) = host(file);
+        let v = viewer(&replay);
+        let code = Client::request_test(&v, "127.0.0.1", replay.port(), &plan).unwrap();
+        assert_eq!(code, TEST_NOT_ALLOWED);
+        // A handler gets the plan and who asked; no session starts.
+        let got: Arc<Mutex<Vec<(TestPlan, String)>>> = Arc::default();
+        let g = got.clone();
+        let dev = Device::ephemeral("Test host").unwrap();
+        let opts = HostOptions {
+            fixed_pin: Some(PIN.into()),
+            tests: Some(Box::new(move |p, from| {
+                g.lock().unwrap().push((*p, from.to_string()));
+                TEST_STARTED
+            })),
+            ..Default::default()
+        };
+        let (file, datas) = recording(10);
+        let replay = Replay::start(file, 0, dev, opts).unwrap();
+        let v = viewer(&replay);
+        let code = Client::request_test(&v, "127.0.0.1", replay.port(), &plan).unwrap();
+        assert_eq!(code, TEST_STARTED);
+        assert_eq!(
+            *got.lock().unwrap(),
+            vec![(plan, "Test viewer".to_string())]
+        );
+        // The host still serves a viewer afterwards.
+        let c = Client::connect(&v, "127.0.0.1", replay.port()).unwrap();
+        assert_eq!(take(&c, 1)[0].1, datas[0]);
+    }
+
+    #[test]
     fn second_viewer_after_first_leaves() {
         let (file, datas) = recording(10);
         let (replay, _, _) = host(file);

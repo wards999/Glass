@@ -138,6 +138,9 @@ pub struct Nvenc {
     /// `GLASS_NVENC_DUMP=<file>`: the first frames as raw HEVC, to check
     /// the stream decodes (testing only).
     dump: Option<(std::fs::File, u32)>,
+    /// The last frame's encode in two parts (us): waiting for the GPU to
+    /// finish the copies into `input`, then NVENC (encode to bitstream out).
+    split: (u32, u32),
 }
 
 // SAFETY: the encoder session and its buffers are used from one thread at
@@ -212,6 +215,7 @@ impl Nvenc {
                 dump: std::env::var_os("GLASS_NVENC_DUMP")
                     .and_then(|p| std::fs::File::create(p).ok())
                     .map(|f| (f, 0)),
+                split: (0, 0),
             };
             me.configure(cfg)?;
             ok(
@@ -514,7 +518,9 @@ impl Nvenc {
         force_idr: bool,
         mut on_packet: impl FnMut(&[u8], bool, i64),
     ) -> Res<()> {
+        let t0 = glass_core::clock::now_us();
         self.gpu_done();
+        let t1 = glass_core::clock::now_us();
         unsafe {
             let mut map: nv::NV_ENC_MAP_INPUT_RESOURCE = std::mem::zeroed();
             map.version = MAP_INPUT_VER;
@@ -552,6 +558,8 @@ impl Nvenc {
                     nvf!(self.api.nvEncLockBitstream)(self.enc, &mut lock),
                     "lock",
                 )?;
+                let t2 = glass_core::clock::now_us();
+                self.split = (t1.saturating_sub(t0) as u32, t2.saturating_sub(t1) as u32);
                 let data = std::slice::from_raw_parts(
                     lock.bitstreamBufferPtr as *const u8,
                     lock.bitstreamSizeInBytes as usize,
@@ -685,6 +693,15 @@ impl Video {
 
     pub fn has_last(&self) -> bool {
         both!(self, e => e.has_last())
+    }
+
+    /// The last frame's encode split (us): (waiting for the GPU's copies,
+    /// NVENC). Direct NVENC only.
+    pub fn split(&self) -> Option<(u32, u32)> {
+        match self {
+            Self::Direct(n) => Some(n.split),
+            Self::Ffmpeg(..) => None,
+        }
     }
 
     pub fn encode_last(

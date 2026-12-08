@@ -453,6 +453,11 @@ struct HostRun {
     /// motion (m5-test30: card animations missing in 4:4:4 only).
     encode_444: StatRing,
     encode_420: StatRing,
+    /// The encode split (direct NVENC): before the encoder (scaling, copies
+    /// queued), waiting for the GPU to finish them, NVENC itself.
+    enc_before: StatRing,
+    enc_gpu: StatRing,
+    enc_nvenc: StatRing,
     refine_encode: StatRing,
     chroma444: bool,
     send: StatRing, // packetise + send_to for one frame
@@ -602,6 +607,9 @@ impl HostRun {
             encode: StatRing::new(),
             encode_444: StatRing::new(),
             encode_420: StatRing::new(),
+            enc_before: StatRing::new(),
+            enc_gpu: StatRing::new(),
+            enc_nvenc: StatRing::new(),
             refine_encode: StatRing::new(),
             chroma444: false,
             send: StatRing::new(),
@@ -2264,6 +2272,7 @@ fn run_session<V: ViewerLink>(
             let idr = std::mem::take(&mut pending_idr);
             let input_seq = session.input_seq();
             sent_sharp = false;
+            let enc_at = clock::now_us();
             enc.encode(&tex, arrival as i64, idr, |data, key, _| {
                 // Real changes count. A keyframe the viewer asked for isn't
                 // new content, but it wipes out the last quality frame, so
@@ -2275,6 +2284,11 @@ fn run_session<V: ViewerLink>(
                 }
                 run.on_packet(session, arrival, input_seq, data, key)
             })?;
+            if let Some((gpu, nv)) = enc.split() {
+                run.enc_before.push(enc_at.saturating_sub(arrival) as u32);
+                run.enc_gpu.push(gpu);
+                run.enc_nvenc.push(nv);
+            }
             // A new still picture: its quality frame right behind it, not
             // after the wait, so the blur is on screen a refresh at most.
             // (Encoding the new frame itself at that quality showed the
@@ -2595,6 +2609,9 @@ fn host_report<V: ViewerLink>(
         ("  in 4:4:4", &run.encode_444),
         ("  in 4:2:0", &run.encode_420),
         ("  quality frames", &run.refine_encode),
+        ("  before encoder", &run.enc_before),
+        ("  wait for GPU", &run.enc_gpu),
+        ("  NVENC", &run.enc_nvenc),
     ] {
         if ring.summary().total > 0 {
             let _ = writeln!(r, "{}", fmt_line(name, &ring.summary()));

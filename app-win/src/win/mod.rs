@@ -19,6 +19,7 @@ mod display;
 pub mod dpapi;
 mod encode;
 mod firewall;
+mod gpuclock;
 mod helper;
 mod inject;
 mod mdns;
@@ -458,6 +459,8 @@ struct HostRun {
     enc_before: StatRing,
     enc_gpu: StatRing,
     enc_nvenc: StatRing,
+    /// The GPU's clocks and power state, sampled off the encode path.
+    gpu: Option<gpuclock::Sampler>,
     refine_encode: StatRing,
     chroma444: bool,
     send: StatRing, // packetise + send_to for one frame
@@ -610,6 +613,7 @@ impl HostRun {
             enc_before: StatRing::new(),
             enc_gpu: StatRing::new(),
             enc_nvenc: StatRing::new(),
+            gpu: gpuclock::Sampler::start(),
             refine_encode: StatRing::new(),
             chroma444: false,
             send: StatRing::new(),
@@ -2618,6 +2622,9 @@ fn host_report<V: ViewerLink>(
         }
     }
     let _ = writeln!(r, "{}", fmt_line("send (packetise)", &run.send.summary()));
+    if let Some(g) = &run.gpu {
+        let _ = writeln!(r, "{}", g.line());
+    }
     let _ = writeln!(
         r,
         "{}",

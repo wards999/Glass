@@ -2,10 +2,12 @@
 //!
 //! `glass connect [HOST[:PORT]] [--pin PIN] [--seconds S] [--windowed]
 //!                [--keys pc|labelled] [--view mac|fit|space|larger] [--colour 444|420]
-//!                [--log FILE] [--scorecard] [--wait-out-pauses | --compare-pauses]`
+//!                [--log FILE] [--scorecard] [--give-up-quickly | --compare-pauses]`
 //!
-//! `--wait-out-pauses` / `--compare-pauses`: Settings' "Wi-Fi pauses: Wait
-//! them out" / "Compare both" (off and on every 30 s, each counted apart).
+//! Wi-Fi pauses are waited out by default (m5-test113; `--wait-out-pauses`
+//! is still accepted). `--give-up-quickly` / `--compare-pauses`: Settings'
+//! "Give up quickly" / "Compare both" (off and on every 30 s, each counted
+//! apart).
 //!
 //! `--scorecard` (ADR 0033): the host streams its test scene instead of its
 //! screen; this viewer scores it against SPEC §0's targets (about 35 s) and
@@ -73,7 +75,7 @@ pub fn connect(args: &[String]) -> Res<()> {
         sound_on_host: false,
         game_mouse: false,
         sound_steady: false,
-        wifi_pauses: 0,
+        wifi_pauses: 1,
     };
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -85,6 +87,7 @@ pub fn connect(args: &[String]) -> Res<()> {
             "--windowed" => opts.windowed = true,
             "--game-mouse" => opts.game_mouse = true,
             "--sound-steady" => opts.sound_steady = true,
+            "--give-up-quickly" => opts.wifi_pauses = 0,
             "--wait-out-pauses" => opts.wifi_pauses = 1,
             "--compare-pauses" => opts.wifi_pauses = 2,
             "--scorecard" => opts.scorecard = true,

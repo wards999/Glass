@@ -131,7 +131,8 @@ impl Settings {
             vd_double: true,
             game_mouse: false,
             sound_steady: false,
-            wifi_pauses: 0,
+            // Wait them out: the default since m5-test113.
+            wifi_pauses: 1,
         };
         for line in std::fs::read_to_string(Self::path())
             .unwrap_or_default()
@@ -155,11 +156,14 @@ impl Settings {
                 Some(("vdrefresh", v)) => s.vd_double = v != "viewer",
                 Some(("gamemouse", v)) => s.game_mouse = v == "1",
                 Some(("soundbuffer", v)) => s.sound_steady = v == "steady",
-                Some(("wifipauses", v)) => {
+                // A new key with the new default (m5-test113): every save
+                // wrote the old "wifipauses", so a saved "quick" there
+                // can't tell a choice from the old default.
+                Some(("pauses", v)) => {
                     s.wifi_pauses = match v {
-                        "wait" => 1,
+                        "quick" => 0,
                         "compare" => 2,
-                        _ => 0,
+                        _ => 1,
                     }
                 }
                 _ => {}
@@ -178,7 +182,7 @@ impl Settings {
         let _ = std::fs::write(
             Self::path(),
             format!(
-                "theme={theme}\nview={}\ncolour={colour}\nclipboard={}\nhookkeys={}\nvrr={}\nanywhere={}\nautores={}\nsoundoff={}\nvdisplay={}\nvdrefresh={}\ngamemouse={}\nsoundbuffer={}\nwifipauses={}\n",
+                "theme={theme}\nview={}\ncolour={colour}\nclipboard={}\nhookkeys={}\nvrr={}\nanywhere={}\nautores={}\nsoundoff={}\nvdisplay={}\nvdrefresh={}\ngamemouse={}\nsoundbuffer={}\npauses={}\n",
                 self.view,
                 self.clipboard as u8,
                 self.hook_shortcuts as u8,
@@ -2344,11 +2348,11 @@ impl GlassApp {
                     segmented(
                         ui,
                         &mut s.wifi_pauses,
-                        &[(0, "Give up quickly"), (1, "Wait them out"), (2, "Compare both")],
+                        &[(1, "Wait them out"), (0, "Give up quickly"), (2, "Compare both")],
                         p,
                     );
                     ui.label(
-                        RichText::new("Wi-Fi sometimes delivers nothing for a moment, then everything at once. Give up quickly: a picture cut off by such a pause is given up after about 40 ms, and the view waits for a whole new picture (a hitch). Wait them out: the pause doesn't count, so the picture carries on once it ends. Compare both: each session switches between the two every 30 s and the results count each apart, so both get the same Wi-Fi. A trial. Applies from the next session.")
+                        RichText::new("Wi-Fi sometimes delivers nothing for a moment, then everything at once. Wait them out (the default): the pause doesn't count, so the picture carries on once it ends. Give up quickly: a picture cut off by such a pause is given up after about 40 ms, and the view waits for a whole new picture (a hitch). Compare both: each session switches between the two every 30 s and the results count each apart, so both get the same Wi-Fi. Applies from the next session.")
                             .size(12.5)
                             .color(p.weak),
                     );

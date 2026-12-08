@@ -804,9 +804,9 @@ fn session_report(sh: &Shared, r: &Report, head: &ReportHead, reason: &str) -> S
         st.rx.asked_completed,
         st.rx.pause_waits,
         match sh.client.trial(glass_core::protocol::TUNE_NACK_WAIT) {
-            Some(1) => "trial nackwait on",
+            Some(1) => "waiting them out",
             Some(2) => "comparing both",
-            _ => "off",
+            _ => "giving up quickly",
         },
         st.rx.data_missing as f64 * 100.0 / st.rx.data_expected.max(1) as f64,
         st.rx.recoveries,

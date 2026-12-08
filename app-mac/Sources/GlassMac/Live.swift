@@ -299,13 +299,17 @@ final class LiveViewer: NSObject, NSWindowDelegate {
         bar.setSound(on: soundOn, volume: soundVolume, offOnHost: soundOffOnHost)
         // Settings -> Sound buffer: Steadiest (a trial).
         client.setAudioSteady(UserDefaults.standard.bool(forKey: "soundSteady"))
-        // Settings -> Wi-Fi pauses: Wait them out, or Compare both (a trial).
-        if UserDefaults.standard.bool(forKey: "comparePauses") {
+        // Settings -> Wi-Fi pauses: wait them out (the default since
+        // m5-test113), give up quickly, or compare both.
+        switch AppDelegate.wifiPauses {
+        case "compare":
             client.setComparePauses()
             pausesWord = "comparing both"
-        } else if UserDefaults.standard.bool(forKey: "waitOutPauses") {
+        case "quick":
+            pausesWord = "giving up quickly"
+        default:
             client.setWaitOutPauses(true)
-            pausesWord = "trial on"
+            pausesWord = "waiting them out"
         }
         // Off from the last session: tell the host at once (v21).
         if !soundOn { client.setSoundMode(soundMode) }

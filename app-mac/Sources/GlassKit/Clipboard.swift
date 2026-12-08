@@ -75,6 +75,12 @@ public final class ClipboardSync: NSObject, NSPasteboardItemDataProvider {
     /// For the results: files offered as promises, asked for by an app,
     /// and of those, how many came with a folder to paste into.
     public private(set) static var promises = (offered: 0, asked: 0, early: 0, toFolder: 0)
+    /// The first asks for files since Glass started, either way of
+    /// offering them: seconds after the offer, the type asked for, and
+    /// whether a paste folder was given ("right-click still pastes" with
+    /// the trial on, m5-test111: which ask fetched).
+    private static var askLog: [String] = []
+    private var offeredAt = Date()
 
     private let pb = NSPasteboard.general
     private let ep: Endpoint
@@ -221,6 +227,7 @@ public final class ClipboardSync: NSObject, NSPasteboardItemDataProvider {
         seen = pb.changeCount
         offer = o
         got = nil
+        offeredAt = Date()
     }
 
     /// Fetches the offer (once), keeping the run loop going meanwhile.
@@ -268,8 +275,13 @@ public final class ClipboardSync: NSObject, NSPasteboardItemDataProvider {
             // then, nothing is fetched. (That it asks again on Paste is
             // untested: the "before a paste" count in the results shows it.)
             folder = Self.pasteLocation()
-            if folder == nil { Self.promises.early += 1; return }
         }
+        if type == Self.promisedURL || type == .fileURL, Self.askLog.count < 8 {
+            let t = String(format: "+%.1f s", Date().timeIntervalSince(offeredAt))
+            let kind = type == .fileURL ? "file URL" : folder == nil ? "promise, no folder (not fetched)" : "promise, folder given"
+            Self.askLog.append("\(t) \(kind)")
+        }
+        if type == Self.promisedURL, folder == nil { Self.promises.early += 1; return }
         guard let o = offer, fetched() != nil else { return }
         if o.kind == UInt8(GLASS_CLIP_FILES), type == Self.promisedURL, let url = itemFile[ObjectIdentifier(item)] {
             // Into the folder Finder is pasting into, if it said; otherwise
@@ -313,11 +325,13 @@ public final class ClipboardSync: NSObject, NSPasteboardItemDataProvider {
         do { try fm.copyItem(at: src, to: dst); return dst } catch { return nil }
     }
 
-    /// The results line for the promise trial, if it was on.
-    public static var promiseLine: String? {
+    /// The results line for "Paste files" (both roles), once any file was
+    /// offered here or the trial is on.
+    static var promiseLine: String? {
         let p = promises
-        guard promiseFiles || p.offered > 0 else { return nil }
-        return "files as promises (trial): on | \(p.offered) offered, \(p.asked) asked for by an app, \(p.early) of those before a paste (not fetched), \(p.toFolder) pasted into its folder"
+        guard promiseFiles || p.offered > 0 || !askLog.isEmpty else { return nil }
+        let asks = askLog.isEmpty ? "" : " | asks: " + askLog.joined(separator: ", ")
+        return "paste files: \(promiseFiles ? "only when pasted (trial)" : "as before") | \(p.offered) offered as promises, \(p.asked) asked for by an app, \(p.early) of those before a paste (not fetched), \(p.toFolder) pasted into its folder\(asks)"
     }
 
     /// "Sending files to “QUIETPC” … 45%" while files are on their way.
@@ -338,7 +352,8 @@ public final class ClipboardSync: NSObject, NSPasteboardItemDataProvider {
     public static func summary(_ p: GLASS_ClipProgress, other: String) -> String {
         let why = p.not_sent_why == 1 ? " (last: over 10 000 files)"
             : p.not_sent_why == 2 ? " (last: a file couldn\u{2019}t be read)" : ""
-        return "text and pictures: \(p.items_sent) sent to the \(other), \(p.items_received) received | files: \(p.files_offered) copies offered, \(p.files_sent) pasted on the \(other), \(p.files_received) pasted here | not offered: \(p.not_sent)\(why)\(dataLine(p))"
+        let promise = promiseLine.map { " | " + $0 } ?? ""
+        return "text and pictures: \(p.items_sent) sent to the \(other), \(p.items_received) received | files: \(p.files_offered) copies offered, \(p.files_sent) pasted on the \(other), \(p.files_received) pasted here | not offered: \(p.not_sent)\(why)\(dataLine(p))\(promise)"
     }
 
     /// File data moved, how long it took and the speeds set (same wording

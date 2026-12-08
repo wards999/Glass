@@ -135,6 +135,11 @@ final class LiveViewer: NSObject, NSWindowDelegate {
     /// The sound line, kept for the report after the client closes, and
     /// the sound's delay (core's part, and the output device's), for A/V.
     private var audioLine = ""
+    /// The latest "Wi-Fi spikes" and "Wi-Fi pauses compared" lines, kept
+    /// like `audioLine`: once the client is closed (the host ending the
+    /// session closes it before the results are written) it gives "".
+    private var spikesLine = ""
+    private var pauseAbLine = ""
     private var audioLatencyMs = 0.0
     private var outputLatencyMs = 0.0
     /// The bar's Sound menu (v21), kept between sessions: on here, the
@@ -307,7 +312,8 @@ final class LiveViewer: NSObject, NSWindowDelegate {
         bar.isHidden = true
         bar.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(bar)
-        // Centred under the handle, but always inside the view.
+        // Under the handle, slid in from the edges by `placeBar` (as a
+        // constraint, the centre outranked the edges and squeezed the bar).
         let barCentre = bar.centerXAnchor.constraint(equalTo: view.centerXAnchor)
         barCentre.priority = .defaultHigh
         // Never required: the bar must not decide the view's size. With
@@ -341,6 +347,7 @@ final class LiveViewer: NSObject, NSWindowDelegate {
         handle.onMoved = { [weak self] f in
             self?.handleFrac = f
             UserDefaults.standard.set(Double(f), forKey: "barHandleFrac")
+            self?.placeBar()
         }
         self.handle = handle
 
@@ -520,6 +527,7 @@ final class LiveViewer: NSObject, NSWindowDelegate {
         layer.contentsScale = view.window?.backingScaleFactor ?? layer.contentsScale
         // Keep the handle at its place across the (new) width.
         handle?.centre?.constant = (handleFrac - 0.5) * max(0, view.bounds.width - BarHandle.size.width)
+        placeBar()
         let px = view.convertToBacking(view.bounds).size
         if px.width >= 1, px.height >= 1, layer.drawableSize != px { layer.drawableSize = px }
         // Picture rect in view points, for the cursor area.
@@ -649,8 +657,7 @@ final class LiveViewer: NSObject, NSWindowDelegate {
         }
         guard let clip else { return }
         clip.poll()
-        var summary = ClipboardSync.summary(client.clipProgress, other: "host")
-        if let p = ClipboardSync.promiseLine { summary += " | " + p }
+        let summary = ClipboardSync.summary(client.clipProgress, other: "host")
         lock.withLock { clipSummary = summary }
     }
 
@@ -756,8 +763,8 @@ final class LiveViewer: NSObject, NSWindowDelegate {
     private func showBar() {
         guard let bar else { return }
         updateBar()
-        barCentre?.constant = handle?.centre?.constant ?? 0
         bar.isHidden = false
+        placeBar()
         handle?.isHidden = false
         handle?.setOpen(true)
         barSeen = GlassClock.nowUs()
@@ -792,6 +799,19 @@ final class LiveViewer: NSObject, NSWindowDelegate {
         bar?.update(mode: i.mode, fullColour: client.is444, fullScreen: window.styleMask.contains(.fullScreen),
                     statsShown: !statsHidden, pcKeys: pcStyleModifiers,
                     gameMouse: (gameMouse, relative), status: status)
+        placeBar()
+    }
+
+    /// Centres the open bar under the handle, slid in just enough to stay
+    /// whole inside the view. With the handle moved to a side, the centre
+    /// constraint (750) outranked the edges (490, kept below the window's
+    /// own size) and AppKit squeezed the bar or cut it off instead.
+    private func placeBar() {
+        guard let bar, !bar.isHidden, let view else { return }
+        let want = handle?.centre?.constant ?? 0
+        let room = max(0, (view.bounds.width - bar.fittingSize.width) / 2 - 6)
+        let x = min(max(want, -room), room)
+        if barCentre?.constant != x { barCentre?.constant = x }
     }
 
     /// Where the host's sound goes now (v21).
@@ -898,7 +918,12 @@ final class LiveViewer: NSObject, NSWindowDelegate {
                 player = AudioPlayer(ring: ring)
                 player?.volume = soundOn ? Float(soundVolume) / 100 : 0
             }
-            audioLine = client.audioLine
+            // Not overwritten by "" from a client already closed (m5-test111
+            // lost the sound line when the host ended the session).
+            let a = client.audioLine, sp = client.spikesLine, ab = client.pauseAbLine
+            if !a.isEmpty { audioLine = a }
+            if !sp.isEmpty { spikesLine = sp }
+            if !ab.isEmpty { pauseAbLine = ab }
             if let player {
                 let st = client.audioStats
                 audioLatencyMs = Double(st.latency_ms)
@@ -1188,10 +1213,9 @@ final class LiveViewer: NSObject, NSWindowDelegate {
                               st.rx.recoveries,
                               Double(st.rx.recovery_us_total) / Double(max(st.rx.recoveries, 1)) / 1e3,
                               Double(st.rx.recovery_us_max) / 1e3))
-            let ab = client.pauseAbLine
-            if !ab.isEmpty { out.append("  " + ab) }
+            if !pauseAbLine.isEmpty { out.append("  " + pauseAbLine) }
             out.append("  network (M4): input marked for Wi-Fi priority: \(st.qos == 1 ? "yes" : st.qos == 2 ? "no" : "not yet") | keep-awakes sent \(st.keepalives)")
-            out.append("  " + client.spikesLine)
+            if !spikesLine.isEmpty { out.append("  " + spikesLine) }
             if !audioLine.isEmpty {
                 out.append("  " + audioLine)
                 // Sound against picture: both from capture on the host.

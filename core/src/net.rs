@@ -2153,6 +2153,14 @@ struct ClientShared {
     rate_sum: AtomicU64,
     rate_n: AtomicU32,
     video_limit: AtomicU32,
+    /// Auto colour (a trial, `colourauto`): on, its choice (4:4:4), how
+    /// often it switched, and the view and 4:4:4 permission the app last
+    /// sent (a switch re-sends them).
+    colour_auto: AtomicBool,
+    auto_full: AtomicBool,
+    colour_switches: AtomicU32,
+    app_mode: std::sync::atomic::AtomicU8,
+    app_allow_444: AtomicBool,
     video_backoffs: AtomicU32,
     video_lowest: AtomicU32,
     /// Sound (M4b): the ring the output device reads, once sound comes,
@@ -2163,8 +2171,8 @@ struct ClientShared {
     pause_ab: Mutex<Option<[crate::pause_ab::Arm; 2]>>,
     /// The least sound to hold (µs), so it isn't ahead of the picture.
     audio_floor: AtomicU64,
-    /// The steadier sound buffer (the viewer's setting).
-    audio_steady: AtomicBool,
+    /// The sound buffer (`audio::BUFFER_*`, the viewer's setting).
+    audio_buffer: std::sync::atomic::AtomicU8,
     clock_rtt: AtomicU32,
     last_rtt: AtomicU32,
     host_notice: std::sync::atomic::AtomicU8,
@@ -2524,13 +2532,22 @@ impl Client {
             rate_sum: AtomicU64::new(0),
             rate_n: AtomicU32::new(0),
             video_limit: AtomicU32::new(0),
+            colour_auto: AtomicBool::new(false),
+            auto_full: AtomicBool::new(true),
+            colour_switches: AtomicU32::new(0),
+            // As the Hello asked, until the app sends a view.
+            app_mode: std::sync::atomic::AtomicU8::new(hello.mode),
+            app_allow_444: AtomicBool::new(
+                hello.caps & crate::protocol::CAP_HEVC_444 != 0
+                    && hello.caps & crate::protocol::CAP_PREFER_420 == 0,
+            ),
             video_backoffs: AtomicU32::new(0),
             video_lowest: AtomicU32::new(0),
             audio_ring: Mutex::new(None),
             audio_stats: Mutex::new(Default::default()),
             pause_ab: Mutex::new(None),
             audio_floor: AtomicU64::new(0),
-            audio_steady: AtomicBool::new(false),
+            audio_buffer: std::sync::atomic::AtomicU8::new(crate::audio::BUFFER_LOWEST),
             clock_rtt: AtomicU32::new(0),
             last_rtt: AtomicU32::new(0),
             host_notice: std::sync::atomic::AtomicU8::new(0),
@@ -2648,7 +2665,36 @@ impl Client {
     /// asks for 4:2:0. The host answers with a `StreamChange` (or not, if it
     /// can't change; a PC host always shows its own screen).
     pub fn set_mode(&self, mode: u8, allow_444: bool) {
+        let sh = &self.shared;
+        sh.app_mode.store(mode, Ordering::Relaxed);
+        sh.app_allow_444.store(allow_444, Ordering::Relaxed);
+        let allow_444 = allow_444
+            && (!sh.colour_auto.load(Ordering::Relaxed) || sh.auto_full.load(Ordering::Relaxed));
         let _ = send_control(&self.ctl, Control::SetMode { mode, allow_444 });
+    }
+
+    /// Auto colour (a trial): 4:4:4 while the link has room, 4:2:0 while
+    /// rate control holds the video well down (`colourauto`). The app
+    /// still says whether 4:4:4 may be used at all (`set_mode`).
+    pub fn set_colour_auto(&self, on: bool) {
+        self.shared.colour_auto.store(on, Ordering::Relaxed);
+    }
+
+    /// For the results: auto colour's state, if it's on.
+    pub fn colour_auto_line(&self) -> Option<String> {
+        let sh = &self.shared;
+        sh.colour_auto.load(Ordering::Relaxed).then(|| {
+            format!(
+                "colour: auto (trial): {} now, switched {} times (4:2:0 below {} Mbps)",
+                if sh.auto_full.load(Ordering::Relaxed) {
+                    "4:4:4 allowed"
+                } else {
+                    "4:2:0"
+                },
+                sh.colour_switches.load(Ordering::Relaxed),
+                crate::colourauto::SQUEEZED_BPS / 1_000_000
+            )
+        })
     }
 
     /// At most `hz` frames a second from the host (0: no cap).
@@ -2829,7 +2875,16 @@ impl Client {
 
     /// The steadier sound buffer (more delay, fewer gaps; a setting).
     pub fn set_audio_steady(&self, on: bool) {
-        self.shared.audio_steady.store(on, Ordering::Relaxed);
+        self.set_audio_buffer(if on {
+            crate::audio::BUFFER_STEADY
+        } else {
+            crate::audio::BUFFER_LOWEST
+        });
+    }
+
+    /// The sound buffer: `audio::BUFFER_*` (auto: a trial).
+    pub fn set_audio_buffer(&self, mode: u8) {
+        self.shared.audio_buffer.store(mode, Ordering::Relaxed);
     }
 
     /// Wait out Wi-Fi pauses before giving up on a frame (the viewer's
@@ -2972,7 +3027,7 @@ fn spawn_receiver(
             if let Some(a) = audio.as_mut() {
                 a.set_rtt(sh.last_rtt.load(Ordering::Relaxed));
                 a.set_min_target(sh.audio_floor.load(Ordering::Relaxed));
-                a.set_steady(sh.audio_steady.load(Ordering::Relaxed));
+                a.set_buffer(sh.audio_buffer.load(Ordering::Relaxed));
                 a.set_clock_offset(
                     sh.clock_valid
                         .load(Ordering::Acquire)
@@ -3091,6 +3146,7 @@ fn spawn_control(
         let mut last_ping = 0u64;
         let mut file_rate = crate::clipboard::RateControl::default();
         let mut video_rate = crate::ratecontrol::VideoRateControl::default();
+        let mut colour_auto: Option<crate::colourauto::ColourAuto> = None;
         let mut last_vrate = 0u64;
         let mut vrate_bytes = 0u64;
         let mut last_rate = 0u64;
@@ -3131,6 +3187,17 @@ fn spawn_control(
                     ok &= send_control(&out, Control::VideoRate { bits_per_s: limit }).is_ok();
                 }
                 sh.video_limit.store(video_rate.limit(), Ordering::Relaxed);
+                if sh.colour_auto.load(Ordering::Relaxed) {
+                    let a =
+                        colour_auto.get_or_insert_with(|| crate::colourauto::ColourAuto::new(now));
+                    if let Some(full) = a.tick(now, video_rate.limit()) {
+                        sh.auto_full.store(full, Ordering::Relaxed);
+                        sh.colour_switches.store(a.switches, Ordering::Relaxed);
+                        let mode = sh.app_mode.load(Ordering::Relaxed);
+                        let allow_444 = full && sh.app_allow_444.load(Ordering::Relaxed);
+                        ok &= send_control(&out, Control::SetMode { mode, allow_444 }).is_ok();
+                    }
+                }
                 sh.video_backoffs
                     .store(video_rate.backoffs, Ordering::Relaxed);
                 sh.video_lowest

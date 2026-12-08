@@ -98,6 +98,12 @@ pub struct Options {
     pub game_mouse: bool,
     /// The steadier sound buffer (Settings; `--sound-steady`).
     pub sound_steady: bool,
+    /// The sound buffer chooses by itself (Settings: Auto, a trial;
+    /// `--sound-auto`); over `sound_steady`.
+    pub sound_auto: bool,
+    /// The colour chooses by itself (Settings: Auto, a trial; `--colour
+    /// auto`): 4:4:4 while the link has room (`full_colour` is on).
+    pub colour_auto: bool,
     /// Wi-Fi pauses (Settings, a trial): 0 give up quickly, 1 wait them
     /// out (`--try nackwait=1`), 2 compare both (switching every 30 s).
     pub wifi_pauses: u8,
@@ -574,7 +580,12 @@ pub fn run(client: Client, prep: Prepared, opts: Options, banner: &str) -> Res<(
     } = prep;
     let started = clock::now_us();
     let client_os = client.host_os();
-    client.set_audio_steady(opts.sound_steady);
+    if opts.sound_auto {
+        client.set_audio_buffer(glass_core::audio::BUFFER_AUTO);
+    } else {
+        client.set_audio_steady(opts.sound_steady);
+    }
+    client.set_colour_auto(opts.colour_auto);
     // Only when chosen: off leaves a `--try nackwait` trial as it is.
     match opts.wifi_pauses {
         1 => client.set_wait_out_pauses(true),
@@ -738,6 +749,9 @@ fn session_report(sh: &Shared, r: &Report, head: &ReportHead, reason: &str) -> S
     );
     if let Some(id) = head.test_id {
         let _ = writeln!(out, "  test {id}: started from another machine (ADR 0038)");
+    }
+    if let Some(line) = sh.client.colour_auto_line() {
+        let _ = writeln!(out, "  {line}");
     }
     if let Some(s) = &r.scorecard {
         out.push_str(s);

@@ -310,8 +310,14 @@ final class LiveViewer: NSObject, NSWindowDelegate {
                              fullColourOK: Int32(client.hostCaps) & GLASS_HOST_CAP_444 != 0)
         bar.onCommand = { [weak self] c in self?.barCommand(c) }
         bar.setSound(on: soundOn, volume: soundVolume, offOnHost: soundOffOnHost)
-        // Settings -> Sound buffer: Steadiest (a trial).
-        client.setAudioSteady(test?.steady ?? UserDefaults.standard.bool(forKey: "soundSteady"))
+        // Settings -> Sound buffer: lowest delay, steadiest, or auto (a
+        // trial); and Colour: auto (a trial). A test session sets its own.
+        if test == nil, UserDefaults.standard.bool(forKey: "soundAuto") {
+            client.setAudioBuffer(UInt8(GLASS_BUFFER_AUTO))
+        } else {
+            client.setAudioSteady(test?.steady ?? UserDefaults.standard.bool(forKey: "soundSteady"))
+        }
+        client.setColourAuto(test == nil && UserDefaults.standard.bool(forKey: "colourAuto"))
         // Settings -> Wi-Fi pauses: wait them out (the default since
         // m5-test113), give up quickly, or compare both.
         switch test?.pauses ?? "wait" {
@@ -1217,6 +1223,7 @@ final class LiveViewer: NSObject, NSWindowDelegate {
             var out = [banner, systemInfo()]
             out.append("Live: \(client.hostName) \(client.host):\(client.port) (paired, encrypted)  \(streamDesc), \(String(format: "%.1f", secs)) s (\(reason == SessionLog.running ? reason : "ended: \(reason)"))")
             if let t = test { out.append("  test \(t.id): started from another machine (ADR 0038)") }
+            if let line = client.colourAutoLine { out.append("  " + line) }
             out.append(String(format: "  received %ld frames (%.1f fps), submitted %ld, presented %ld (%.1f fps), superseded %ld, decode errors %ld",
                               s.frames, Double(s.frames) / secs, submittedCount, s.presented, Double(s.presented) / secs, superseded, decodeErrors))
             if paceSent > 0 {

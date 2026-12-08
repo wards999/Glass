@@ -193,6 +193,25 @@ public final class GlassClient {
         with(()) { glass_client_set_audio_steady($0, on) }
     }
 
+    /// The sound buffer: `GLASS_BUFFER_*` (auto: a trial).
+    public func setAudioBuffer(_ mode: UInt8) {
+        with(()) { glass_client_set_audio_buffer($0, mode) }
+    }
+
+    /// Auto colour (a trial): 4:4:4 while the link has room, 4:2:0 while
+    /// it's squeezed. Connect with full colour for it.
+    public func setColourAuto(_ on: Bool) {
+        with(()) { glass_client_set_colour_auto($0, on) }
+    }
+
+    /// Auto colour's results line, if it's on.
+    public var colourAutoLine: String? {
+        with(String?.none) { p -> String? in
+            var buf = [CChar](repeating: 0, count: 200)
+            return glass_client_colour_auto_line(p, &buf, buf.count) ? String(cString: buf) : nil
+        }
+    }
+
     /// Wait out Wi-Fi pauses before giving up on a frame (a trial).
     public func setWaitOutPauses(_ on: Bool) {
         with(()) { glass_client_set_wait_out_pauses($0, on) }

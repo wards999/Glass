@@ -59,6 +59,17 @@
 #define GLASS_MAX_DATAGRAM (GLASS_HEADER + ((GLASS_REDUNDANCY + 1) * (2 + GLASS_MAX_OPUS)))
 
 /**
+ * The sound buffer (`AudioReceiver::set_buffer`): as little as works,
+ * steadier (more delay, fewer gaps), or chosen from the gaps as they come
+ * (a trial).
+ */
+#define GLASS_BUFFER_LOWEST 0
+
+#define GLASS_BUFFER_STEADY 1
+
+#define GLASS_BUFFER_AUTO 2
+
+/**
  * UTF-8 text.
  */
 #define GLASS_CLIP_TEXT 1
@@ -129,6 +140,23 @@
 #define GLASS_RATE_TICK_US 250000
 
 #define GLASS_ClockSync_WINDOW 16
+
+/**
+ * A limit below this: 4:2:0 (bits/s).
+ */
+#define GLASS_SQUEEZED_BPS 30000000
+
+/**
+ * No limit, or one at least this, for [`ROOM_FOR_US`]: back to 4:4:4.
+ */
+#define GLASS_ROOMY_BPS 60000000
+
+#define GLASS_ROOM_FOR_US 15000000
+
+/**
+ * Each choice holds at least this long: a switch costs a new picture.
+ */
+#define GLASS_MIN_HOLD_US 10000000
 
 /**
  * At most this many shards (data + parity) in one group.
@@ -1633,9 +1661,16 @@ typedef struct {
   uint32_t arrival_pauses_60;
   uint32_t arrival_pause_max_ms;
   /**
-   * The steadier buffer was on (`AudioReceiver::set_steady`).
+   * The steadier buffer was on at the end (`AudioReceiver::set_steady`,
+   * or chosen by auto).
    */
   bool steady;
+  /**
+   * Auto (a trial): the buffer chose between the two itself, switching
+   * this many times.
+   */
+  bool auto_;
+  uint32_t auto_switches;
 } GLASS_AudioStats;
 
 /**
@@ -2745,6 +2780,33 @@ void glass_client_set_audio_min_target(const GLASS_Client *c, uint64_t us);
  * `c` from `glass_client_connect`.
  */
 void glass_client_set_audio_steady(const GLASS_Client *c, bool on);
+
+/**
+ * The sound buffer: `GLASS_BUFFER_LOWEST`, `_STEADY` or `_AUTO` (a trial:
+ * it chooses between the two from the gaps as they come).
+ *
+ * # Safety
+ * `c` from `glass_client_connect`.
+ */
+void glass_client_set_audio_buffer(const GLASS_Client *c, uint8_t mode);
+
+/**
+ * Auto colour (a trial): 4:4:4 while the link has room, 4:2:0 while rate
+ * control holds the video well down. Connect with 4:4:4 allowed.
+ *
+ * # Safety
+ * `c` from `glass_client_connect`.
+ */
+void glass_client_set_colour_auto(const GLASS_Client *c, bool on);
+
+/**
+ * Auto colour's results line into `buf` (NUL-terminated, cut to `len`):
+ * false if it's off.
+ *
+ * # Safety
+ * `c` from `glass_client_connect`; `buf` writable for `len` bytes.
+ */
+bool glass_client_colour_auto_line(const GLASS_Client *c, char *buf, size_t len);
 
 /**
  * Wait out Wi-Fi pauses before giving up on a frame (a trial).

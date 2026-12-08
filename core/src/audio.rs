@@ -327,8 +327,13 @@ pub struct AudioStats {
     pub arrival_pauses_30: u32,
     pub arrival_pauses_60: u32,
     pub arrival_pause_max_ms: u32,
-    /// The steadier buffer was on (`AudioReceiver::set_steady`).
+    /// The steadier buffer was on at the end (`AudioReceiver::set_steady`,
+    /// or chosen by auto).
     pub steady: bool,
+    /// Auto (a trial): the buffer chose between the two itself, switching
+    /// this many times.
+    pub auto: bool,
+    pub auto_switches: u32,
 }
 
 /// The viewer's results line (the same on both platforms).
@@ -346,7 +351,17 @@ pub fn describe(s: &AudioStats) -> String {
         s.underruns,
         s.queued_ms,
         s.target_ms,
-        if s.steady { ", steadiest" } else { "" },
+        if s.auto {
+            format!(
+                ", auto (trial): {} now, switched {} times",
+                if s.steady { "steadiest" } else { "lowest delay" },
+                s.auto_switches
+            )
+        } else if s.steady {
+            ", steadiest".to_string()
+        } else {
+            String::new()
+        },
         s.skipped_ms,
         s.drift_ppm,
         s.latency_ms,
@@ -365,6 +380,19 @@ const MAX_TARGET_US: u64 = 50_000;
 const STEADY_STEP_US: u64 = 10_000;
 const STEADY_MAX_US: u64 = 120_000;
 const STEADY_CALM_US: u64 = 30_000_000;
+/// Auto (`BUFFER_AUTO`, a trial): the steadier buffer from a second gap
+/// this soon after the last one...
+const AUTO_STEADY_WITHIN_US: u64 = 60_000_000;
+/// ...and back to the lowest delay after this long without one.
+const AUTO_LOWEST_AFTER_US: u64 = 120_000_000;
+
+/// The sound buffer (`AudioReceiver::set_buffer`): as little as works,
+/// steadier (more delay, fewer gaps), or chosen from the gaps as they come
+/// (a trial).
+pub const BUFFER_LOWEST: u8 = 0;
+pub const BUFFER_STEADY: u8 = 1;
+pub const BUFFER_AUTO: u8 = 2;
+
 /// How much sound may be held to wait for a slow picture.
 const SYNC_MAX_US: u64 = 80_000;
 /// Conceal the next frame only when the buffer is this low and it hasn't come.
@@ -427,8 +455,12 @@ pub struct AudioReceiver {
     /// The least the target may be (µs): set so the sound isn't ahead of
     /// a slower picture ([`Self::set_min_target`]).
     sync_floor_us: u64,
-    /// The steadier buffer (the viewer's setting).
+    /// The steadier buffer: the viewer's setting, or auto's choice.
     steady: bool,
+    /// Auto chooses `steady` (`BUFFER_AUTO`).
+    auto: bool,
+    /// The last gap (µs, 0: none yet), for auto.
+    last_gap_us: u64,
     pub stats: AudioStats,
 }
 
@@ -469,6 +501,8 @@ impl AudioReceiver {
             fade_left: 0,
             sync_floor_us: MIN_TARGET_US,
             steady: false,
+            auto: false,
+            last_gap_us: 0,
             stats: AudioStats::default(),
         })
     }
@@ -492,8 +526,38 @@ impl AudioReceiver {
     /// The steadier buffer: grows in bigger steps after a gap, to 120 ms,
     /// and shrinks only after 30 s without one. More delay, fewer gaps.
     pub fn set_steady(&mut self, on: bool) {
-        self.steady = on;
-        self.stats.steady = on;
+        self.set_buffer(if on { BUFFER_STEADY } else { BUFFER_LOWEST });
+    }
+
+    /// `BUFFER_*`. Auto starts at the lowest delay, takes the steadier
+    /// buffer when gaps come close together, and goes back after a long
+    /// calm. Called each tick: only a change does anything.
+    pub fn set_buffer(&mut self, mode: u8) {
+        let auto = mode == BUFFER_AUTO;
+        if auto != self.auto {
+            self.auto = auto;
+            self.stats.auto = auto;
+            self.steady = false;
+        }
+        if !auto {
+            self.steady = mode == BUFFER_STEADY;
+        }
+        self.stats.steady = self.steady;
+    }
+
+    /// A gap at `now_us`: auto takes the steadier buffer if the last one
+    /// was recent.
+    fn gap(&mut self, now_us: u64) {
+        if self.auto
+            && !self.steady
+            && self.last_gap_us > 0
+            && now_us.saturating_sub(self.last_gap_us) <= AUTO_STEADY_WITHIN_US
+        {
+            self.steady = true;
+            self.stats.steady = true;
+            self.stats.auto_switches += 1;
+        }
+        self.last_gap_us = now_us;
     }
 
     /// `host clock - local clock` (µs), for the latency measurement.
@@ -588,8 +652,17 @@ impl AudioReceiver {
         // never below what keeps the sound with the picture.
         let floor = self.sync_floor_us;
         let u = self.ring.underruns();
+        if self.auto
+            && self.steady
+            && now_us.saturating_sub(self.last_gap_us) > AUTO_LOWEST_AFTER_US
+        {
+            self.steady = false;
+            self.stats.steady = false;
+            self.stats.auto_switches += 1;
+        }
         if u > self.last_underruns {
             self.last_underruns = u;
+            self.gap(now_us);
             // Small steps, quick to come back (m5-test4: 5 concealed and a
             // gap left 35 ms of margin, keeping the sound 18 ms behind).
             let (step, cap) = if self.steady {
@@ -1149,5 +1222,34 @@ mod tests {
             // And the sound never drifts behind the picture.
             assert!(s.queued_ms <= 50 && s.latency_ms <= 50, "{rate} {s:?}");
         }
+    }
+
+    #[test]
+    fn auto_buffer_steadier_after_close_gaps_and_back_after_calm() {
+        let mut r = AudioReceiver::new().unwrap();
+        r.set_buffer(BUFFER_AUTO);
+        assert!(!r.steady);
+        r.gap(1_000_000);
+        assert!(!r.steady, "one gap alone keeps the lowest delay");
+        r.gap(90_000_000);
+        assert!(!r.steady, "89 s apart: not close together");
+        r.gap(100_000_000);
+        assert!(r.steady, "10 s apart: the steadier buffer");
+        assert_eq!(r.stats.auto_switches, 1);
+        // Calm for over 2 min: a tick goes back to the lowest delay.
+        r.next = Some(0);
+        r.tick(100_000_000 + AUTO_LOWEST_AFTER_US + 1, |_, _| {});
+        assert!(!r.steady);
+        assert_eq!(r.stats.auto_switches, 2);
+        assert!(describe(&AudioStats {
+            frames: 1,
+            ..r.stats
+        })
+        .contains("auto (trial): lowest delay now, switched 2 times"));
+        // The settings still work as before.
+        r.set_buffer(BUFFER_STEADY);
+        assert!(r.steady && !r.stats.auto);
+        r.set_buffer(BUFFER_LOWEST);
+        assert!(!r.steady);
     }
 }

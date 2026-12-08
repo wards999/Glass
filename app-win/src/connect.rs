@@ -1,7 +1,7 @@
 //! `glass connect`: pair with a host if needed, then view and control it.
 //!
 //! `glass connect [HOST[:PORT]] [--pin PIN] [--seconds S] [--windowed]
-//!                [--keys pc|labelled] [--view mac|fit|space|larger] [--colour 444|420]
+//!                [--keys pc|labelled] [--view mac|fit|space|larger] [--colour 444|420|auto] [--sound-auto]
 //!                [--log FILE] [--scorecard] [--give-up-quickly | --compare-pauses]`
 //!
 //! Wi-Fi pauses are waited out by default (m5-test113; `--wait-out-pauses`
@@ -75,6 +75,8 @@ pub fn connect(args: &[String]) -> Res<()> {
         sound_on_host: false,
         game_mouse: false,
         sound_steady: false,
+        sound_auto: false,
+        colour_auto: false,
         wifi_pauses: 1,
         test_id: None,
     };
@@ -88,6 +90,7 @@ pub fn connect(args: &[String]) -> Res<()> {
             "--windowed" => opts.windowed = true,
             "--game-mouse" => opts.game_mouse = true,
             "--sound-steady" => opts.sound_steady = true,
+            "--sound-auto" => opts.sound_auto = true,
             "--give-up-quickly" => opts.wifi_pauses = 0,
             "--test-id" => opts.test_id = Some(val()?.parse()?),
             "--wait-out-pauses" => opts.wifi_pauses = 1,
@@ -99,10 +102,11 @@ pub fn connect(args: &[String]) -> Res<()> {
             "--vrr" => opts.variable_refresh = true,
             "--auto-res" => auto_res = true,
             "--colour" | "--color" => {
-                opts.full_colour = match val()?.as_str() {
-                    "444" | "4:4:4" => true,
-                    "420" | "4:2:0" => false,
-                    v => return Err(format!("--colour {v}: use 444 or 420").into()),
+                (opts.full_colour, opts.colour_auto) = match val()?.as_str() {
+                    "444" | "4:4:4" => (true, false),
+                    "420" | "4:2:0" => (false, false),
+                    "auto" => (true, true),
+                    v => return Err(format!("--colour {v}: use 444, 420 or auto").into()),
                 }
             }
             "--view" => {

@@ -1926,6 +1926,46 @@ pub unsafe extern "C" fn glass_client_set_audio_steady(c: *const Client, on: boo
     (*c).set_audio_steady(on);
 }
 
+/// The sound buffer: `GLASS_BUFFER_LOWEST`, `_STEADY` or `_AUTO` (a trial:
+/// it chooses between the two from the gaps as they come).
+///
+/// # Safety
+/// `c` from `glass_client_connect`.
+#[no_mangle]
+pub unsafe extern "C" fn glass_client_set_audio_buffer(c: *const Client, mode: u8) {
+    (*c).set_audio_buffer(mode);
+}
+
+/// Auto colour (a trial): 4:4:4 while the link has room, 4:2:0 while rate
+/// control holds the video well down. Connect with 4:4:4 allowed.
+///
+/// # Safety
+/// `c` from `glass_client_connect`.
+#[no_mangle]
+pub unsafe extern "C" fn glass_client_set_colour_auto(c: *const Client, on: bool) {
+    (*c).set_colour_auto(on);
+}
+
+/// Auto colour's results line into `buf` (NUL-terminated, cut to `len`):
+/// false if it's off.
+///
+/// # Safety
+/// `c` from `glass_client_connect`; `buf` writable for `len` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn glass_client_colour_auto_line(
+    c: *const Client,
+    buf: *mut c_char,
+    len: usize,
+) -> bool {
+    match (*c).colour_auto_line() {
+        Some(l) => {
+            copy_str(&l, buf, len);
+            true
+        }
+        None => false,
+    }
+}
+
 /// Wait out Wi-Fi pauses before giving up on a frame (a trial).
 ///
 /// # Safety

@@ -7,6 +7,7 @@ pub mod annexb;
 pub mod audio;
 pub mod clipboard;
 pub mod clock;
+pub mod colourauto;
 pub mod fec;
 pub mod ffi;
 #[cfg(any(test, feature = "fuzzing"))]

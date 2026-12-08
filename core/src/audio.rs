@@ -353,7 +353,7 @@ pub fn describe(s: &AudioStats) -> String {
         s.target_ms,
         if s.auto {
             format!(
-                ", auto (trial): {} now, switched {} times",
+                ", automatic: {} now, switched {} times",
                 if s.steady { "steadiest" } else { "lowest delay" },
                 s.auto_switches
             )
@@ -1245,7 +1245,7 @@ mod tests {
             frames: 1,
             ..r.stats
         })
-        .contains("auto (trial): lowest delay now, switched 2 times"));
+        .contains("automatic: lowest delay now, switched 2 times"));
         // The settings still work as before.
         r.set_buffer(BUFFER_STEADY);
         assert!(r.steady && !r.stats.auto);

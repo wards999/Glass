@@ -375,12 +375,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             r.state = Int(mode) == current ? .on : .off
             radios.addArrangedSubview(r)
         }
-        let colour = NSSegmentedControl(labels: ["Fast \u{00B7} 4:2:0", "Full colour \u{00B7} 4:4:4", "Auto (trial)"], trackingMode: .selectOne,
+        let colour = NSSegmentedControl(labels: ["Fast \u{00B7} 4:2:0", "Full colour \u{00B7} 4:4:4"], trackingMode: .selectOne,
                                         target: self, action: #selector(pickColour(_:)))
-        colour.selectedSegment = UserDefaults.standard.bool(forKey: "colourAuto") ? 2
-            : UserDefaults.standard.bool(forKey: "fullColour") ? 1 : 0
+        colour.selectedSegment = UserDefaults.standard.bool(forKey: "fullColour") ? 1 : 0
         colour.segmentDistribution = .fillEqually
-        let note = NSTextField(wrappingLabelWithString: "Fast has the lowest lag. Full colour is exact but adds some lag. Auto (a trial): full colour while the network has room, fast while it's squeezed. Fast and full colour can also be switched while viewing, from the handle at the top of the viewer.")
+        let note = NSTextField(wrappingLabelWithString: "Fast has the lowest lag. Full colour is exact but adds some lag. Either can also be switched while viewing, from the handle at the top of the viewer.")
         note.font = .systemFont(ofSize: 11)
         note.textColor = .secondaryLabelColor
         let clipboard = NSSegmentedControl(labels: ["Shared", "Off"], trackingMode: .selectOne,
@@ -397,14 +396,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let pasteNote = NSTextField(wrappingLabelWithString: "Files copied on the other computer, pasted in Finder. As before: they start coming over as soon as Finder looks at the clipboard, which includes opening its right-click menu. Only when pasted: Finder is told what's coming and asks for the files only when you choose Paste; other apps may not take them this way. A trial. Applies from the next session.")
         pasteNote.font = .systemFont(ofSize: 11)
         pasteNote.textColor = .secondaryLabelColor
-        let soundBuffer = NSSegmentedControl(labels: ["Lowest delay", "Steadiest", "Auto (trial)"], trackingMode: .selectOne,
-                                             target: self, action: #selector(pickSoundBuffer(_:)))
-        soundBuffer.selectedSegment = UserDefaults.standard.bool(forKey: "soundAuto") ? 2
-            : UserDefaults.standard.bool(forKey: "soundSteady") ? 1 : 0
-        soundBuffer.segmentDistribution = .fillEqually
-        let bufferNote = NSTextField(wrappingLabelWithString: "How much of the other computer's sound this Mac holds in hand. Lowest delay: as little as works, so the sound stays closest to the picture. Steadiest: more after any gap, kept for longer, for Wi-Fi that pauses now and then (a Mac's AirDrop and Handoff can do that): fewer gaps, a little more delay. Auto (a trial): the lowest delay until gaps come close together, then steadiest until a couple of calm minutes. Applies from the next session.")
-        bufferNote.font = .systemFont(ofSize: 11)
-        bufferNote.textColor = .secondaryLabelColor
         let tests = NSSegmentedControl(labels: ["Off", "Allow from paired devices"], trackingMode: .selectOne,
                                        target: self, action: #selector(pickTests(_:)))
         tests.selectedSegment = UserDefaults.standard.bool(forKey: "allowTests") ? 1 : 0
@@ -447,7 +438,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                                heading("Colour"), colour, note,
                                heading("Clipboard"), clipboard, clipNote,
                                heading("Paste files"), pasteFiles, pasteNote,
-                               heading("Sound buffer"), soundBuffer, bufferNote,
                                heading("Test sessions"), tests, testsNote,
                                heading("Game mouse speed"), gameSpeed, gameNote,
                                heading("Colour matching"), colourMatch, colourNote,
@@ -518,9 +508,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     @objc private func pickColour(_ sender: NSSegmentedControl) {
-        // Auto connects in full colour and drops to fast when squeezed.
-        UserDefaults.standard.set(sender.selectedSegment >= 1, forKey: "fullColour")
-        UserDefaults.standard.set(sender.selectedSegment == 2, forKey: "colourAuto")
+        UserDefaults.standard.set(sender.selectedSegment == 1, forKey: "fullColour")
     }
 
     @objc private func showLastResults() {
@@ -587,11 +575,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     @objc private func pickGameMouseSpeed(_ sender: NSSegmentedControl) {
         let speeds = Self.gameSpeeds
         UserDefaults.standard.set(speeds[max(0, min(speeds.count - 1, sender.selectedSegment))], forKey: "gameMouseSpeed")
-    }
-
-    @objc private func pickSoundBuffer(_ sender: NSSegmentedControl) {
-        UserDefaults.standard.set(sender.selectedSegment == 1, forKey: "soundSteady")
-        UserDefaults.standard.set(sender.selectedSegment == 2, forKey: "soundAuto")
     }
 
     @objc private func pickNetwork(_ sender: NSSegmentedControl) {

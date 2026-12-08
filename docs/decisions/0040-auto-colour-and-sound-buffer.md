@@ -28,3 +28,15 @@ which needs the host's view of it.
   the two settings go.
 - On a good link auto colour is 4:4:4, which adds encode time over 4:2:0
   (loopback: delay p50 about 3.5 ms more); judge that against sharp text.
+
+## Update, 8 Dec 2026 (the user's decision)
+
+- Colour stays the user's choice, always: Fast (4:2:0) or Full colour
+  (4:4:4), in Settings and in the viewer's bar. The Auto colour trial is
+  gone from both apps. Core's `colourauto` and its FFI stay unused for now;
+  LATER: remove them.
+- The sound buffer is automatic, with no setting: both apps use Auto.
+  `glass connect` defaults to it too (`--sound-steady` / `--sound-lowest`
+  fix it for tests).
+- Resolution stays the user's choice (the view options); no automatic
+  resolution.

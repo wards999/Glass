@@ -75,8 +75,7 @@ pub fn connect(args: &[String]) -> Res<()> {
         sound_on_host: false,
         game_mouse: false,
         sound_steady: false,
-        sound_auto: false,
-        colour_auto: false,
+        sound_auto: true,
         wifi_pauses: 1,
         test_id: None,
     };
@@ -89,7 +88,8 @@ pub fn connect(args: &[String]) -> Res<()> {
             "--log" => log = Some(val()?.clone()),
             "--windowed" => opts.windowed = true,
             "--game-mouse" => opts.game_mouse = true,
-            "--sound-steady" => opts.sound_steady = true,
+            "--sound-steady" => (opts.sound_auto, opts.sound_steady) = (false, true),
+            "--sound-lowest" => (opts.sound_auto, opts.sound_steady) = (false, false),
             "--sound-auto" => opts.sound_auto = true,
             "--give-up-quickly" => opts.wifi_pauses = 0,
             "--test-id" => opts.test_id = Some(val()?.parse()?),
@@ -102,11 +102,10 @@ pub fn connect(args: &[String]) -> Res<()> {
             "--vrr" => opts.variable_refresh = true,
             "--auto-res" => auto_res = true,
             "--colour" | "--color" => {
-                (opts.full_colour, opts.colour_auto) = match val()?.as_str() {
-                    "444" | "4:4:4" => (true, false),
-                    "420" | "4:2:0" => (false, false),
-                    "auto" => (true, true),
-                    v => return Err(format!("--colour {v}: use 444, 420 or auto").into()),
+                opts.full_colour = match val()?.as_str() {
+                    "444" | "4:4:4" => true,
+                    "420" | "4:2:0" => false,
+                    v => return Err(format!("--colour {v}: use 444 or 420").into()),
                 }
             }
             "--view" => {

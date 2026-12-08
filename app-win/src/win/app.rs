@@ -86,13 +86,6 @@ struct Settings {
     /// Accept viewers from any address when sharing (off: the local
     /// network and VPNs only, M6b).
     anywhere: bool,
-    /// The steadier sound buffer (more in hand after a gap; as the Mac's
-    /// "Sound buffer: Steadiest"). Off: the lowest delay.
-    sound_steady: bool,
-    /// Auto (trials, 8 Dec): the colour and the sound buffer choose by
-    /// themselves (over `full_colour` and `sound_steady`).
-    colour_auto: bool,
-    sound_auto: bool,
     /// Test sessions started from paired devices (ADR 0038). Off unless
     /// chosen.
     allow_tests: bool,
@@ -119,9 +112,6 @@ impl Settings {
             clipboard: true,
             hook_shortcuts: false,
             anywhere: false,
-            sound_steady: false,
-            colour_auto: false,
-            sound_auto: false,
             allow_tests: false,
         };
         for line in std::fs::read_to_string(Self::path())
@@ -132,18 +122,13 @@ impl Settings {
                 Some(("theme", "light")) => s.theme = ThemePreference::Light,
                 Some(("theme", "dark")) => s.theme = ThemePreference::Dark,
                 Some(("view", v)) => s.view = v.parse().unwrap_or(MODE_FIT),
-                Some(("colour", v)) => {
-                    s.full_colour = v != "420";
-                    s.colour_auto = v == "auto";
-                }
+                // "auto" (the 8 Dec trial, dropped: the colour is the
+                // user's choice) was full colour.
+                Some(("colour", v)) => s.full_colour = v != "420",
                 Some(("clipboard", v)) => s.clipboard = v != "0",
                 Some(("hookkeys", v)) => s.hook_shortcuts = v == "1",
                 Some(("anywhere", v)) => s.anywhere = v == "1",
                 Some(("tests", v)) => s.allow_tests = v == "1",
-                Some(("soundbuffer", v)) => {
-                    s.sound_steady = v == "steady";
-                    s.sound_auto = v == "auto";
-                }
                 _ => {}
             }
         }
@@ -156,24 +141,15 @@ impl Settings {
             ThemePreference::Dark => "dark",
             ThemePreference::System => "system",
         };
-        let colour = match (self.colour_auto, self.full_colour) {
-            (true, _) => "auto",
-            (false, true) => "444",
-            (false, false) => "420",
-        };
+        let colour = if self.full_colour { "444" } else { "420" };
         let _ = std::fs::write(
             Self::path(),
             format!(
-                "theme={theme}\nview={}\ncolour={colour}\nclipboard={}\nhookkeys={}\nanywhere={}\nsoundbuffer={}\ntests={}\n",
+                "theme={theme}\nview={}\ncolour={colour}\nclipboard={}\nhookkeys={}\nanywhere={}\ntests={}\n",
                 self.view,
                 self.clipboard as u8,
                 self.hook_shortcuts as u8,
                 self.anywhere as u8,
-                match (self.sound_auto, self.sound_steady) {
-                    (true, _) => "auto",
-                    (false, true) => "steady",
-                    (false, false) => "lowest",
-                },
                 self.allow_tests as u8,
             ),
         );
@@ -1057,9 +1033,9 @@ fn connect_worker(
                     sound_on_host: false,
                     // On: it only acts while a game holds the pointer (8 Dec).
                     game_mouse: true,
-                    sound_steady: s.sound_steady,
-                    sound_auto: s.sound_auto,
-                    colour_auto: s.colour_auto,
+                    // The sound buffer adjusts by itself (8 Dec, ADR 0040).
+                    sound_steady: false,
+                    sound_auto: true,
                     wifi_pauses: 1, // wait them out
                     test_id: None,
                 };
@@ -2277,17 +2253,14 @@ impl GlassApp {
                     }
                     ui.add_space(4.0);
                     section(ui, "Colour", p);
-                    let mut colour: u8 = if s.colour_auto { 2 } else { s.full_colour as u8 };
                     segmented(
                         ui,
-                        &mut colour,
-                        &[(0, "Fast \u{00B7} 4:2:0"), (1, "Full colour \u{00B7} 4:4:4"), (2, "Auto (trial)")],
+                        &mut s.full_colour,
+                        &[(false, "Fast \u{00B7} 4:2:0"), (true, "Full colour \u{00B7} 4:4:4")],
                         p,
                     );
-                    s.colour_auto = colour == 2;
-                    s.full_colour = colour >= 1;
                     ui.label(
-                        RichText::new("Fast has the lowest lag. Full colour is exact but adds some lag. Auto (a trial): full colour while the network has room, fast while it\u{2019}s squeezed. Fast and full colour can also be switched while viewing, from the handle at the top of the viewer.")
+                        RichText::new("Fast has the lowest lag. Full colour is exact but adds some lag. Either can also be switched while viewing, from the handle at the top of the viewer.")
                             .size(12.5)
                             .color(p.weak),
                     );
@@ -2302,23 +2275,6 @@ impl GlassApp {
                     );
                     ui.label(
                         RichText::new("While viewing, Windows keeps a few shortcuts for itself: the Windows key, Alt+Tab, Ctrl+Esc. From the Keys menu: send them from the Keys menu in the viewer's bar. Sent directly: they go straight to the other computer while Glass is in front, using a keyboard hook, which Windows Defender may mistake for a keylogger. Changes apply from the next session.")
-                            .size(12.5)
-                            .color(p.weak),
-                    );
-                    ui.add_space(10.0);
-
-                    section(ui, "Sound buffer", p);
-                    let mut buffer: u8 = if s.sound_auto { 2 } else { s.sound_steady as u8 };
-                    segmented(
-                        ui,
-                        &mut buffer,
-                        &[(0, "Lowest delay"), (1, "Steadiest"), (2, "Auto (trial)")],
-                        p,
-                    );
-                    s.sound_auto = buffer == 2;
-                    s.sound_steady = buffer == 1;
-                    ui.label(
-                        RichText::new("How much of the other computer's sound this PC holds in hand. Lowest delay: as little as works, so the sound stays closest to the picture. Steadiest: more after any gap, kept for longer, for a network or a computer that pauses now and then: fewer gaps, a little more delay. Auto (a trial): the lowest delay until gaps come close together, then steadiest until a couple of calm minutes. Applies from the next session.")
                             .size(12.5)
                             .color(p.weak),
                     );

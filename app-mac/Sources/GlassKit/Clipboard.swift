@@ -81,6 +81,28 @@ public final class ClipboardSync: NSObject, NSPasteboardItemDataProvider {
     /// the trial on, m5-test111: which ask fetched).
     private static var askLog: [String] = []
     private var offeredAt = Date()
+    /// Promises put back unanswered after Finder's menu looked (m5-test124).
+    private var reofferPending = false
+    private var reoffers = 0
+
+    /// The session whose offer is on the pasteboard now (for "Save Copied
+    /// Files…", which works whichever way files are offered).
+    public private(set) static weak var current: ClipboardSync?
+
+    /// The other side's copied files on offer, if any.
+    public var offeredFiles: [URL]? {
+        guard let o = offer, o.kind == UInt8(GLASS_CLIP_FILES), !o.files.isEmpty else { return nil }
+        return o.files
+    }
+
+    /// "Save Copied Files…": fetches the files on offer (a progress panel
+    /// while they come) and copies them into `folder`. Nil if nothing is on
+    /// offer or the fetch failed.
+    public func saveFiles(into folder: URL) -> [URL]? {
+        guard let files = offeredFiles, fetched() != nil else { return nil }
+        let saved = files.compactMap { Self.copy($0, into: folder) }
+        return saved.isEmpty ? nil : saved
+    }
 
     private let pb = NSPasteboard.general
     private let ep: Endpoint
@@ -191,7 +213,7 @@ public final class ClipboardSync: NSObject, NSPasteboardItemDataProvider {
     }
 
     /// Puts a promise of the other side's offer on the pasteboard.
-    private func promise(_ o: Offer) {
+    private func promise(_ o: Offer, again: Bool = false) {
         var items: [NSPasteboardItem] = []
         itemFile = [:]
         if o.kind == UInt8(GLASS_CLIP_FILES) {
@@ -204,7 +226,7 @@ public final class ClipboardSync: NSObject, NSPasteboardItemDataProvider {
                     item.setString(type.identifier, forType: Self.promisedType)
                     item.setString(url.lastPathComponent, forType: Self.promisedName)
                     item.setDataProvider(self, forTypes: [Self.promisedURL])
-                    Self.promises.offered += 1
+                    if !again { Self.promises.offered += 1 }
                 } else {
                     item.setDataProvider(self, forTypes: [.fileURL])
                 }
@@ -226,8 +248,12 @@ public final class ClipboardSync: NSObject, NSPasteboardItemDataProvider {
         pb.writeObjects(items)
         seen = pb.changeCount
         offer = o
-        got = nil
-        offeredAt = Date()
+        Self.current = self
+        if !again {
+            got = nil
+            offeredAt = Date()
+            reoffers = 0
+        }
     }
 
     /// Fetches the offer (once), keeping the run loop going meanwhile.
@@ -276,12 +302,25 @@ public final class ClipboardSync: NSObject, NSPasteboardItemDataProvider {
             // untested: the "before a paste" count in the results shows it.)
             folder = Self.pasteLocation()
         }
-        if type == Self.promisedURL || type == .fileURL, Self.askLog.count < 8 {
+        if type == Self.promisedURL || type == .fileURL, Self.askLog.count < 16 {
             let t = String(format: "+%.1f s", Date().timeIntervalSince(offeredAt))
             let kind = type == .fileURL ? "file URL" : folder == nil ? "promise, no folder (not fetched)" : "promise, folder given"
             Self.askLog.append("\(t) \(kind)")
         }
-        if type == Self.promisedURL, folder == nil { Self.promises.early += 1; return }
+        if type == Self.promisedURL, folder == nil {
+            // Finder's menu looking (no folder yet). Unanswered, Finder
+            // offered no Paste (m5-test107-123); answered by fetching, the
+            // copy began at the right-click (m5-test104). So: answer with
+            // where the file will be, fetching nothing, then put the promise
+            // back unanswered, so that choosing Paste asks again, with its
+            // folder (m5-test124).
+            Self.promises.early += 1
+            if let url = itemFile[ObjectIdentifier(item)] {
+                item.setString(url.absoluteString, forType: Self.promisedURL)
+            }
+            reofferSoon()
+            return
+        }
         guard let o = offer, fetched() != nil else { return }
         if o.kind == UInt8(GLASS_CLIP_FILES), type == Self.promisedURL, let url = itemFile[ObjectIdentifier(item)] {
             // Into the folder Finder is pasting into, if it said; otherwise
@@ -300,6 +339,22 @@ public final class ClipboardSync: NSObject, NSPasteboardItemDataProvider {
     }
 
     public func pasteboardFinishedWithDataProvider(_ pasteboard: NSPasteboard) {}
+
+    /// Puts the current promise back on the pasteboard, unanswered, once
+    /// this look's asks are over (Finder asks for every item at once).
+    private func reofferSoon() {
+        guard !reofferPending, reoffers < 200, let o = offer else { return }
+        reofferPending = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+            guard let self else { return }
+            self.reofferPending = false
+            // Not if something else was copied meanwhile, or a paste is on.
+            guard let cur = self.offer, cur.id == o.id, self.got == nil, !self.waiting,
+                  self.pb.changeCount == self.seen else { return }
+            self.reoffers += 1
+            self.promise(cur, again: true)
+        }
+    }
 
     /// The folder an app is pasting promised files into (Finder sets it on
     /// the pasteboard before asking), if any.

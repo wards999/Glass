@@ -113,6 +113,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             item("Copy", #selector(NSText.copy(_:)), "c"),
             item("Paste", #selector(NSText.paste(_:)), "v"),
             item("Select All", #selector(NSText.selectAll(_:)), "a"),
+            .separator(),
+            item("Save Copied Files…", #selector(saveCopiedFiles), "v", chord, target: self),
         ])
         submenu("View", [
             item("Toggle Full Screen", #selector(NSWindow.toggleFullScreen(_:)), "f", chord),
@@ -123,6 +125,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     @objc private func showConnectAction() { showConnect() }
+
+    /// Edit > Save Copied Files… (⌃⌥⌘V): files copied on the other computer,
+    /// saved into a folder chosen here; nothing comes over until then.
+    @objc private func saveCopiedFiles() {
+        guard let sync = ClipboardSync.current, let files = sync.offeredFiles else {
+            let a = NSAlert()
+            a.messageText = "No copied files"
+            a.informativeText = "Copy files on the other computer during a session, then choose Save Copied Files… here."
+            a.runModal()
+            return
+        }
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.prompt = "Save Here"
+        panel.message = files.count == 1
+            ? "Save \u{201C}\(files[0].lastPathComponent)\u{201D} from the other computer into:"
+            : "Save \(files.count) items from the other computer into:"
+        panel.directoryURL = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
+        guard panel.runModal() == .OK, let folder = panel.url else { return }
+        if let saved = sync.saveFiles(into: folder) {
+            NSWorkspace.shared.activateFileViewerSelecting(saved)
+        } else {
+            let a = NSAlert()
+            a.messageText = "The files couldn't be saved"
+            a.informativeText = "The other computer may have copied something else since, or the session ended."
+            a.runModal()
+        }
+    }
 
     // MARK: host (M3b)
 

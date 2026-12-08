@@ -1193,7 +1193,9 @@ pub fn start_test_here(plan: &glass_core::testreq::TestPlan) -> u8 {
     use glass_core::protocol::{TEST_BUSY, TEST_FAILED, TEST_NOT_ALLOWED, TEST_STARTED};
     use std::os::windows::process::CommandExt;
     static RUNNING: std::sync::Mutex<Option<std::process::Child>> = std::sync::Mutex::new(None);
-    if !app::tests_allowed() {
+    let allowed = app::tests_allowed();
+    glass_core::testreq::set_allowed(allowed); // for the results' note
+    if !allowed {
         return TEST_NOT_ALLOWED;
     }
     let mut running = RUNNING.lock().unwrap_or_else(|e| e.into_inner());

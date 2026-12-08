@@ -144,6 +144,54 @@ pub fn queue_handler() -> TestFn {
     })
 }
 
+/// Whether test sessions are allowed here, as last set.
+pub fn allowed() -> bool {
+    ALLOWED.load(Ordering::Relaxed)
+}
+
+static SEEN: Mutex<VecDeque<(std::time::Instant, String)>> = Mutex::new(VecDeque::new());
+
+/// Notes a request and its answer for this machine's results, so a
+/// refusal can be explained from the machine that asked.
+pub fn record(plan: &TestPlan, from: &str, code: u8) {
+    let what = match code {
+        TEST_STARTED => "started".to_string(),
+        TEST_NOT_ALLOWED => format!(
+            "refused: not allowed (the setting here reads {})",
+            if allowed() { "on" } else { "off" }
+        ),
+        TEST_BUSY => "refused: busy".to_string(),
+        _ => "couldn't start a viewer here".to_string(),
+    };
+    let mut s = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    if s.len() == 5 {
+        s.pop_front();
+    }
+    s.push_back((
+        std::time::Instant::now(),
+        format!(
+            "test {} from {from} (viewing {}): {what}",
+            plan.id, plan.addr
+        ),
+    ));
+}
+
+/// The last few requests, newest first, for `results::gather`: empty if none.
+pub fn summary() -> String {
+    let s = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    if s.is_empty() {
+        return String::new();
+    }
+    let mut out = format!(
+        "===== test requests (ADR 0038) =====\nallowed here now: {}\n",
+        if allowed() { "yes" } else { "no" }
+    );
+    for (t, line) in s.iter().rev() {
+        out += &format!("  {} s ago: {line}\n", t.elapsed().as_secs());
+    }
+    out + "\n"
+}
+
 /// The next queued request and who asked, if any.
 pub fn take() -> Option<(TestPlan, String)> {
     QUEUE.lock().unwrap_or_else(|e| e.into_inner()).pop_front()
@@ -204,6 +252,8 @@ mod tests {
         let mut h = queue_handler();
         set_allowed(false);
         assert_eq!(h(&p, "PC"), TEST_NOT_ALLOWED);
+        record(&p, "PC", TEST_NOT_ALLOWED);
+        assert!(summary().contains("test 1 from PC (viewing 10.0.0.2:47800): refused: not allowed (the setting here reads off)"));
         set_allowed(true);
         assert_eq!(h(&p, "PC"), TEST_STARTED);
         assert_eq!(h(&p, "PC"), TEST_BUSY);

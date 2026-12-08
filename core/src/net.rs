@@ -950,8 +950,14 @@ impl HostListener {
                         crate::testreq::TestPlan::from_control(&c),
                         &mut self.opts.tests,
                     ) {
-                        (Some(plan), Some(start)) => start(&plan, &peer.name),
-                        (Some(_), None) => crate::protocol::TEST_NOT_ALLOWED,
+                        (Some(plan), start) => {
+                            let code = match start {
+                                Some(start) => start(&plan, &peer.name),
+                                None => crate::protocol::TEST_NOT_ALLOWED,
+                            };
+                            crate::testreq::record(&plan, &peer.name, code);
+                            code
+                        }
                         (None, _) => crate::protocol::TEST_FAILED,
                     }
                 }

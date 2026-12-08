@@ -19,6 +19,9 @@ use crate::win::browse;
 use glass_core::identity::fingerprint_hex;
 use glass_core::net::Client;
 use glass_core::testreq::{reply_text, TestPlan};
+
+const NL: &str = "\n";
+const NL2: &str = "\n\n";
 use std::error::Error;
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
@@ -101,7 +104,9 @@ fn section_with<'a>(text: &'a str, needle: &str) -> Option<&'a str> {
 
 /// The newest host log in a results text (they come newest first).
 fn newest_host(text: &str) -> Option<&str> {
-    text.split("===== ").find(|s| s.starts_with("host-"))
+    // The Glass service keeps its host results in `agent-results.txt`.
+    text.split("===== ")
+        .find(|s| s.starts_with("host-") || s.starts_with("agent-results"))
 }
 
 /// The lines worth seeing from a viewer's or host's log.
@@ -291,7 +296,21 @@ pub fn run(args: &[String]) -> Res<()> {
             )
             .map_err(|e| format!("{}: {e:?}", viewer.name))?;
             if code != glass_core::protocol::TEST_STARTED {
-                return Err(format!("{}: {}", viewer.name, reply_text(code)).into());
+                // Its own note on the request, if it keeps one (m5-test115+).
+                let note = Client::fetch_results(
+                    &device,
+                    &viewer.addr.ip().to_string(),
+                    viewer.addr.port(),
+                )
+                .ok()
+                .and_then(|t| {
+                    let i = t.find("===== test requests")?;
+                    let rest = &t[i..];
+                    let end = rest.find(NL2).unwrap_or(rest.len());
+                    Some(format!("{NL}{}", &rest[..end]))
+                })
+                .unwrap_or_default();
+                return Err(format!("{}: {}{note}", viewer.name, reply_text(code)).into());
             }
             wait_viewer(&device, &viewer, p.id, limit)?
         };

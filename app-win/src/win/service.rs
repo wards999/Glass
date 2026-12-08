@@ -156,7 +156,9 @@ pub fn set_tests(on: bool) {
 pub fn start_test(plan: &glass_core::testreq::TestPlan) -> u8 {
     use glass_core::protocol::{TEST_BUSY, TEST_FAILED, TEST_NOT_ALLOWED, TEST_STARTED};
     static RUNNING: std::sync::Mutex<Option<Agent>> = std::sync::Mutex::new(None);
-    if !tests_allowed() {
+    let allowed = tests_allowed();
+    glass_core::testreq::set_allowed(allowed); // for the results' note
+    if !allowed {
         return TEST_NOT_ALLOWED;
     }
     let mut running = RUNNING.lock().unwrap_or_else(|e| e.into_inner());

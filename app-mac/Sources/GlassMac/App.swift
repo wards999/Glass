@@ -549,6 +549,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     /// host it names with the settings it gives, and stop after its time.
     /// Only when nothing else is connecting or being viewed.
     private func takeTest() {
+        // Re-applied each second from the saved setting: the host refuses
+        // requests while core reads it as off.
+        glass_test_set_allowed(UserDefaults.standard.bool(forKey: "allowTests"))
         var plan = GLASS_TestSession()
         guard glass_test_take(&plan) else { return }
         guard viewer == nil, connectingHost == nil else { return } // busy: no results come, the asker times out

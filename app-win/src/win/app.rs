@@ -307,6 +307,9 @@ pub fn run(share: bool) -> Res<()> {
     super::d3d::init_process();
     let device = crate::device()?;
     let settings = Settings::load();
+    // The service's copy of "Test sessions" (ADR 0038) follows this
+    // window's saved setting each time it opens, not only on a change.
+    super::service::set_tests(settings.allow_tests);
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Glass")

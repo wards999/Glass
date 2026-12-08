@@ -53,7 +53,7 @@ pub fn gather() -> String {
     };
     files.sort_by_key(|p| std::cmp::Reverse(modified(p)));
     files.dedup();
-    let mut out = String::new();
+    let mut out = crate::testreq::summary();
     for p in files.iter().take(NEWEST) {
         let Ok(text) = std::fs::read_to_string(p) else {
             continue;

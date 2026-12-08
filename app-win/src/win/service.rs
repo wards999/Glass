@@ -38,7 +38,8 @@ use windows::Win32::Security::{
 };
 use windows::Win32::System::Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock};
 use windows::Win32::System::RemoteDesktop::{
-    ProcessIdToSessionId, WTSGetActiveConsoleSessionId, WTSQueryUserToken,
+    ProcessIdToSessionId, WTSActive, WTSEnumerateSessionsW, WTSFreeMemory,
+    WTSGetActiveConsoleSessionId, WTSQueryUserToken, WTS_SESSION_INFOW,
 };
 use windows::Win32::System::Services::*;
 use windows::Win32::System::Threading::{
@@ -155,33 +156,77 @@ pub fn set_tests(on: bool) {
 /// last one runs.
 pub fn start_test(plan: &glass_core::testreq::TestPlan) -> u8 {
     use glass_core::protocol::{TEST_BUSY, TEST_FAILED, TEST_NOT_ALLOWED, TEST_STARTED};
-    static RUNNING: std::sync::Mutex<Option<Agent>> = std::sync::Mutex::new(None);
+    // The viewer and when it should have ended by: one past that is stuck
+    // (it waited for something nobody can answer) and is ended.
+    static RUNNING: std::sync::Mutex<Option<(Agent, std::time::Instant)>> =
+        std::sync::Mutex::new(None);
     let allowed = tests_allowed();
     glass_core::testreq::set_allowed(allowed); // for the results' note
     if !allowed {
         return TEST_NOT_ALLOWED;
     }
     let mut running = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
-    if running.as_ref().is_some_and(|a| !a.exited()) {
+    if running
+        .as_ref()
+        .is_some_and(|(a, by)| !a.exited() && std::time::Instant::now() < *by)
+    {
         return TEST_BUSY;
     }
-    if let Some(a) = running.take() {
-        a.kill(); // exited: closes its handle
+    if let Some((a, _)) = running.take() {
+        a.kill(); // ends a stuck one; closes the handle either way
     }
-    let session = unsafe { WTSGetActiveConsoleSessionId() };
-    if session == u32::MAX {
+    let Some(session) = test_session() else {
+        log(&format!(
+            "couldn't start test {}: nobody is signed in",
+            plan.id
+        ));
         return TEST_FAILED;
-    }
+    };
     match launch(session, &plan.connect_args().join(" "), true) {
         Ok(a) => {
             log(&format!("test {} started in session {session}", plan.id));
-            *running = Some(a);
+            let secs = if plan.seconds > 0 {
+                plan.seconds as u64
+            } else {
+                60
+            };
+            *running = Some((
+                a,
+                std::time::Instant::now() + std::time::Duration::from_secs(secs + 60),
+            ));
             TEST_STARTED
         }
         Err(e) => {
             log(&format!("couldn't start test {}: {e}", plan.id));
             TEST_FAILED
         }
+    }
+}
+
+/// Where a test viewer runs: the screen's session if someone is signed in
+/// there, else the first other session with a signed-in user (a PC used
+/// over Remote Desktop has nobody on its own screen).
+fn test_session() -> Option<u32> {
+    let console = unsafe { WTSGetActiveConsoleSessionId() };
+    let has_user = |s: u32| {
+        user_token(s).map(|t| unsafe {
+            let _ = CloseHandle(t);
+        })
+    };
+    if console != u32::MAX && has_user(console).is_some() {
+        return Some(console);
+    }
+    let mut list: *mut WTS_SESSION_INFOW = std::ptr::null_mut();
+    let mut n = 0u32;
+    unsafe {
+        WTSEnumerateSessionsW(None, 0, 1, &mut list, &mut n).ok()?;
+        let found = std::slice::from_raw_parts(list, n as usize)
+            .iter()
+            .filter(|i| i.State == WTSActive)
+            .map(|i| i.SessionId)
+            .find(|&s| s != 0 && has_user(s).is_some());
+        WTSFreeMemory(list as *mut _);
+        found
     }
 }
 

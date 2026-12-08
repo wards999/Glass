@@ -1192,16 +1192,21 @@ pub fn decode444_test(args: &[String]) -> Res<()> {
 pub fn start_test_here(plan: &glass_core::testreq::TestPlan) -> u8 {
     use glass_core::protocol::{TEST_BUSY, TEST_FAILED, TEST_NOT_ALLOWED, TEST_STARTED};
     use std::os::windows::process::CommandExt;
-    static RUNNING: std::sync::Mutex<Option<std::process::Child>> = std::sync::Mutex::new(None);
+    // The viewer and when it should have ended by (past that it's stuck).
+    static RUNNING: std::sync::Mutex<Option<(std::process::Child, std::time::Instant)>> =
+        std::sync::Mutex::new(None);
     let allowed = app::tests_allowed();
     glass_core::testreq::set_allowed(allowed); // for the results' note
     if !allowed {
         return TEST_NOT_ALLOWED;
     }
     let mut running = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(c) = running.as_mut() {
+    if let Some((c, by)) = running.as_mut() {
         if matches!(c.try_wait(), Ok(None)) {
-            return TEST_BUSY;
+            if std::time::Instant::now() < *by {
+                return TEST_BUSY;
+            }
+            let _ = c.kill();
         }
     }
     let Some(cli) = std::env::current_exe()
@@ -1217,7 +1222,15 @@ pub fn start_test_here(plan: &glass_core::testreq::TestPlan) -> u8 {
         .spawn()
     {
         Ok(c) => {
-            *running = Some(c);
+            let secs = if plan.seconds > 0 {
+                plan.seconds as u64
+            } else {
+                60
+            };
+            *running = Some((
+                c,
+                std::time::Instant::now() + std::time::Duration::from_secs(secs + 60),
+            ));
             TEST_STARTED
         }
         Err(_) => TEST_FAILED,

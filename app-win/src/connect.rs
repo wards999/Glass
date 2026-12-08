@@ -190,6 +190,11 @@ pub fn connect(args: &[String]) -> Res<()> {
     let client = loop {
         match Client::connect_with(&device, &host, port, hello) {
             Ok(c) => break c,
+            Err(ConnectError::NotPaired) if opts.test_id.is_some() => {
+                // A test session (ADR 0038) has nobody to type a PIN: it
+                // doesn't pair, and says so in this machine's results.
+                return Err(format!("this user's Glass isn't paired with {host}").into());
+            }
             Err(ConnectError::NotPaired) => {
                 println!("This PC isn't paired with {host} yet. Asking it to show a PIN ...");
                 let p = pair_begin(&device, &host, port).map_err(err)?;

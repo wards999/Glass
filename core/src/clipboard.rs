@@ -609,6 +609,10 @@ pub struct ClipLink {
     offer_new: Mutex<Option<Offer>>,
     /// Where received files go; `None`: files aren't accepted.
     file_dir: Mutex<Option<PathBuf>>,
+    /// A files offer that came before `set_file_dir` (the other side offers
+    /// what it has copied as the session starts, while this side is still
+    /// setting up): offered once files are accepted (9 Dec: lost before).
+    held: Mutex<Option<(u32, ClipItem)>>,
     n: Counts,
 }
 
@@ -631,6 +635,7 @@ impl ClipLink {
             text_in: Mutex::new(None),
             offer_new: Mutex::new(None),
             file_dir: Mutex::new(None),
+            held: Mutex::new(None),
             n: Counts::default(),
         }
     }
@@ -801,7 +806,16 @@ impl ClipLink {
 
     /// Accept files into `dir` (`None`: refuse them).
     pub fn set_file_dir(&self, dir: Option<PathBuf>) {
+        let accept = dir.is_some();
         *lock(&self.file_dir) = dir;
+        let held = lock(&self.held).take();
+        if let (true, Some((id, item))) = (accept, held) {
+            let mut rx = lock(&self.rx);
+            // Unless something newer came meanwhile.
+            if rx.offer.is_none() {
+                self.on_item(&mut rx, id, item);
+            }
+        }
     }
 
     pub fn progress(&self) -> ClipProgress {
@@ -1059,7 +1073,9 @@ impl ClipLink {
         match item.kind {
             CLIP_FILES => {
                 let Some(dir) = lock(&self.file_dir).clone() else {
-                    return; // files refused here
+                    // Not accepted yet: kept until they are.
+                    *lock(&self.held) = Some((id, item));
+                    return;
                 };
                 let Some(entries) = decode_list(&item.data) else {
                     return;
@@ -1459,6 +1475,28 @@ mod tests {
         for c in chunks(id, item) {
             assert!(rx.on_message(&Message::Clip(c)));
         }
+    }
+
+    /// Files offered before this side accepts files (a session's start)
+    /// are offered once it does.
+    #[test]
+    fn files_offered_early_are_kept_until_accepted() {
+        let tmp = std::env::temp_dir().join(format!("glass-clip-early-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        std::fs::write(tmp.join("a.txt"), b"hi").unwrap();
+        let (entries, _) = collect(&[tmp.join("a.txt")]).unwrap();
+        let rx = Arc::new(ClipLink::new(None));
+        let list = ClipItem {
+            kind: CLIP_FILES,
+            data: encode_list(&entries),
+        };
+        feed(&rx, 4, &list);
+        assert!(rx.take_offer().is_none());
+        rx.set_file_dir(Some(tmp.join("in")));
+        let offer = rx.take_offer().expect("offered once accepted");
+        assert_eq!((offer.id, offer.files.len()), (4, 1));
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     /// Files are only offered; a paste fetches them, and they land as the

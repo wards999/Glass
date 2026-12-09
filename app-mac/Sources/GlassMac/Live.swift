@@ -423,6 +423,8 @@ final class LiveViewer: NSObject, NSWindowDelegate {
     /// Ends the session (from the UI); the decode thread closes the client.
     func stop(_ reason: String) {
         lock.withLock { if stopReason == nil { stopReason = reason } }
+        // Its copied files can't be fetched any more (the popup goes).
+        DispatchQueue.main.async { [weak self] in self?.clip?.close() }
     }
 
     func windowWillClose(_ notification: Notification) {

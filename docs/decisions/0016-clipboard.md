@@ -121,3 +121,15 @@ between any pair (PC↔Mac, PC↔PC).
   (spreadsheet cells).
 - A receiver with the clipboard switched off still gets sent files it then
   ignores. LATER: tell the other side.
+
+## Update, 9 Dec 2026: copied files announce themselves on the Mac
+
+Copied files on the other computer now bring up a popup on the Mac ("“NAME”
+copied on QUIETPC22. Save it on this Mac?" with Save… and Not Now); Save…
+asks for a folder and brings them over. Edit > Save Copied Files… stays as
+a backup. With "Only when pasted", Finder offers no Paste (every way of
+answering its right-click tried, m5-test104-126), so the popup is how files
+come over. Core now keeps a files offer that arrives before the receiving
+side accepts files (the other side offers its clipboard as the session
+starts) and offers it once it does: m5-test126 lost those, and Save then
+reached an ended session's copy ("couldn't be saved").

@@ -32,9 +32,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SetCursor, SetLayeredWindowAttributes, SetWindowDisplayAffinity, SetWindowLongPtrW,
     SetWindowPos, ShowWindow, TranslateMessage, GWLP_USERDATA, HTCLIENT, HWND_TOPMOST, IDC_ARROW,
     IDC_HAND, LWA_ALPHA, MSG, PM_REMOVE, QS_ALLINPUT, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_SHOWWINDOW, SW_SHOWNOACTIVATE, WDA_EXCLUDEFROMCAPTURE, WM_LBUTTONUP, WM_MOUSEMOVE,
-    WM_PAINT, WM_SETCURSOR, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    SW_SHOWNOACTIVATE, WDA_EXCLUDEFROMCAPTURE, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_SETCURSOR,
+    WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+    WS_POPUP,
 };
 
 /// Set by the notice's Disconnect in the in-app host; `run_session` ends
@@ -174,6 +174,7 @@ fn run(stop: &AtomicBool) {
             if last_layout.elapsed() >= Duration::from_millis(500) {
                 last_layout = Instant::now();
                 let (who, want) = wanted();
+                let renamed = *lock(&TEXT) != who;
                 *lock(&TEXT) = who;
                 let same = want.len() == shown.len()
                     && want
@@ -227,9 +228,13 @@ fn run(stop: &AtomicBool) {
                             0,
                             0,
                             0,
-                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
                         );
-                        let _ = InvalidateRect(Some(s.3), None, false);
+                        // Redrawn only when it says something new: every
+                        // redraw showed as a flicker (9 Dec).
+                        if renamed {
+                            let _ = InvalidateRect(Some(s.3), None, false);
+                        }
                     }
                 }
             }
@@ -306,9 +311,14 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
     match msg {
         WM_PAINT => {
             let mut ps = PAINTSTRUCT::default();
-            let hdc = BeginPaint(h, &mut ps);
+            let screen = BeginPaint(h, &mut ps);
             let mut c = RECT::default();
             let _ = GetClientRect(h, &mut c);
+            // Drawn off screen, then shown in one go (no flicker).
+            let hdc = windows::Win32::Graphics::Gdi::CreateCompatibleDC(Some(screen));
+            let bmp =
+                windows::Win32::Graphics::Gdi::CreateCompatibleBitmap(screen, c.right, c.bottom);
+            let old_bmp = SelectObject(hdc, bmp.into());
             let who = lock(&TEXT).clone();
             let s = |v: i32| v * dpi_of(h) / 96;
             // COLORREF is 0x00BBGGRR.
@@ -375,9 +385,24 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
                     (DT_CENTER | DT_VCENTER | DT_SINGLELINE).0,
                 );
             }
+            let _ = windows::Win32::Graphics::Gdi::BitBlt(
+                screen,
+                0,
+                0,
+                c.right,
+                c.bottom,
+                Some(hdc),
+                0,
+                0,
+                windows::Win32::Graphics::Gdi::SRCCOPY,
+            );
+            SelectObject(hdc, old_bmp);
+            let _ = DeleteObject(bmp.into());
+            let _ = windows::Win32::Graphics::Gdi::DeleteDC(hdc);
             let _ = EndPaint(h, &ps);
             LRESULT(0)
         }
+        windows::Win32::UI::WindowsAndMessaging::WM_ERASEBKGND => LRESULT(1),
         WM_SETCURSOR if kind == CURTAIN && (lp.0 & 0xffff) as u32 == HTCLIENT => {
             let mut c = RECT::default();
             let _ = GetClientRect(h, &mut c);

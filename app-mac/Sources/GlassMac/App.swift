@@ -21,6 +21,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     /// that says who.
     private var beingViewed = false
     private var hostStatus = ""
+    private let copiedFiles = CopiedFilesPopup()
     /// The name of the machine being viewed (for the session bar).
     private var viewingName = ""
     private var viewingPort: UInt16 = 0
@@ -50,6 +51,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private var openedFile = false
 
     func applicationDidFinishLaunching(_ note: Notification) {
+        // "Files copied on …" with Save… (9 Dec: the Edit menu was too hidden).
+        copiedFiles.save = { [weak self] in self?.saveCopiedFiles() }
+        copiedFiles.install()
         // Paired machines may ask for this Mac's session logs (v16).
         SessionLog.offerToPairedMachines()
         // Test sessions from paired devices (ADR 0038): off unless allowed.
@@ -393,7 +397,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                                             target: self, action: #selector(pickPasteFiles(_:)))
         pasteFiles.selectedSegment = ClipboardSync.promiseFiles ? 1 : 0
         pasteFiles.segmentDistribution = .fillEqually
-        let pasteNote = NSTextField(wrappingLabelWithString: "Files copied on the other computer, pasted in Finder. As before: they start coming over as soon as Finder looks at the clipboard, which includes opening its right-click menu. Only when pasted: Finder is told what's coming and asks for the files only when you choose Paste; other apps may not take them this way. A trial. Applies from the next session.")
+        let pasteNote = NSTextField(wrappingLabelWithString: "Files copied on the other computer, pasted in Finder. As before: they start coming over as soon as Finder looks at the clipboard, which includes opening its right-click menu. Only when pasted: nothing comes over until you click Save… in the “copied” popup (or Edit > Save Copied Files…); Finder doesn't offer Paste. A trial. Applies from the next session.")
         pasteNote.font = .systemFont(ofSize: 11)
         pasteNote.textColor = .secondaryLabelColor
         let tests = NSSegmentedControl(labels: ["Off", "Allow from paired devices"], trackingMode: .selectOne,

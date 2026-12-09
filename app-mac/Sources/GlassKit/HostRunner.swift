@@ -369,6 +369,7 @@ private final class HostSessionRun {
         // The clipboard, both ways (M5c): pasteboard work on the main
         // thread, session calls on the session queue.
         var clipTimer: DispatchSourceTimer?
+        var clipSync: ClipboardSync?
         // Not in a scorecard session: its file part uses the link itself.
         if runner.options.clipboard && !scorecard {
             let dir = ClipboardSync.fileDir(role: "host")
@@ -383,6 +384,7 @@ private final class HostSessionRun {
             let t = DispatchSource.makeTimerSource(queue: .main)
             t.schedule(deadline: .now(), repeating: .milliseconds(150))
             t.setEventHandler { sync.poll() }
+            clipSync = sync
             t.resume()
             clipTimer = t
         }
@@ -439,6 +441,7 @@ private final class HostSessionRun {
         if let l = ladder { glass_resladder_free(l); ladder = nil }
         cursorTimer.cancel()
         clipTimer?.cancel()
+        if let c = clipSync { DispatchQueue.main.async { c.close() } }
         audio?.stop()
         if clipTimer != nil { clipSummary = ClipboardSync.summary(q.sync { s.clipProgress }, other: "viewer") }
         pipeline?.stop()

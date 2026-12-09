@@ -24,6 +24,7 @@ mod helper;
 mod inject;
 mod mdns;
 mod netif;
+mod notice;
 mod nvenc;
 #[allow(
     non_upper_case_globals,
@@ -821,6 +822,8 @@ pub(crate) trait ViewerLink {
     fn send_notice(&mut self, code: u8) -> std::io::Result<()>;
     /// Who's viewing, for the results.
     fn peer(&self) -> String;
+    /// The viewer's name for itself, for the being-viewed notice.
+    fn peer_name(&self) -> String;
     /// The connection's own counters (the broker keeps them otherwise).
     fn counters(&self) -> Option<glass_core::net::HostCounters>;
     /// The session, when this process runs the clipboard too (the in-app
@@ -893,6 +896,9 @@ impl ViewerLink for HostSession {
     }
     fn peer(&self) -> String {
         self.peer_tcp.to_string()
+    }
+    fn peer_name(&self) -> String {
+        self.peer_name.clone()
     }
     fn counters(&self) -> Option<glass_core::net::HostCounters> {
         Some(HostSession::counters(self))
@@ -1298,6 +1304,9 @@ pub(crate) fn media_session<V: ViewerLink>(
     // The scorecard (ADR 0033): the test scene at the viewer's size and
     // refresh instead of this screen; nothing here changes.
     let scorecard = session.viewer().caps & glass_core::protocol::CAP_SCORECARD != 0;
+    // The being-viewed notice on this PC's own screens (ADR 0041), for
+    // whoever sits at it; not for the scorecard's test scene.
+    let _notice = (!scorecard).then(|| notice::Notice::start(&session.peer_name(), &mon.name));
     if scorecard {
         let v = session.viewer();
         let (sw, sh) = if v.display_w > 0 && v.display_h > 0 {
@@ -1490,16 +1499,26 @@ pub(crate) fn media_session<V: ViewerLink>(
                                         width: nm.width as i32,
                                         height: nm.height as i32,
                                     });
+                                let own = if vs.own_on.get() {
+                                    "this PC's monitor shows the being-viewed notice"
+                                } else {
+                                    "this PC's monitor is off while viewed"
+                                };
                                 say(&format!(
-                                    "Virtual display: {w}x{h} at {fps} Hz for the viewer ({}); this PC's monitor is off while viewed.",
+                                    "Virtual display: {w}x{h} at {fps} Hz for the viewer ({}); {own}.",
                                     vscreen::mode_label(mode)
                                 ));
                                 virt_note = format!(
-                                    "virtual display: {w}x{h} @ {fps} Hz, {} (the viewer's {}x{} at {}%), this PC's monitor off while viewed",
+                                    "virtual display: {w}x{h} @ {fps} Hz, {} (the viewer's {}x{} at {}%), {}",
                                     vscreen::mode_label(mode),
                                     v.display_w,
                                     v.display_h,
-                                    v.scale_pct
+                                    v.scale_pct,
+                                    if vs.own_on.get() {
+                                        "this PC's own screens on beside it with the being-viewed notice"
+                                    } else {
+                                        "this PC's monitor off while viewed"
+                                    }
                                 );
                                 virt = Some(vs);
                                 shown_mode = mode;
@@ -1568,6 +1587,10 @@ pub(crate) fn media_session<V: ViewerLink>(
         // the GPU.
         let scaled =
             (virt.is_none() && rung > 0).then(|| glass_core::resladder::rung_size(w, h, rung));
+        match &virt {
+            Some(vs) => notice::set_view(&vs.name, true),
+            None => notice::set_view(&mon.name, false),
+        }
         let session_result = run_session(
             gpu,
             cap,
@@ -1658,6 +1681,12 @@ pub(crate) fn media_session<V: ViewerLink>(
             w, h, orig.width, orig.height
         );
         say(&format!("Screen back to {}x{}.", orig.width, orig.height));
+    }
+    if notice::END.load(Ordering::Relaxed) {
+        let _ = writeln!(
+            report,
+            "  ended on this PC: Disconnect on its being-viewed notice"
+        );
     }
     if let Some(counters) = session.counters() {
         let ic = counters.input;
@@ -1957,6 +1986,7 @@ fn run_session<V: ViewerLink>(
         && next_view.is_none()
         && !stop.load(Ordering::Relaxed)
         && !end.load(Ordering::Relaxed)
+        && !notice::END.load(Ordering::Relaxed)
     {
         // A frame held by the frame-rate cap goes as soon as its turn
         // comes, so wait no longer than that.

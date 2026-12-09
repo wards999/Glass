@@ -89,7 +89,13 @@ public final class ScreenSource: NSObject, FrameSource, SCStreamOutput, SCStream
                 done(error ?? GlassError.decoder("ScreenCaptureKit: display not found", -1))
                 return
             }
-            let filter = SCContentFilter(display: scDisplay, excludingWindows: [])
+            // The being-viewed notice is for whoever sits at this Mac, not
+            // the viewer (ADR 0041).
+            let me = ProcessInfo.processInfo.processIdentifier
+            let notice = content.windows.filter {
+                $0.owningApplication?.processID == me && $0.title == BeingViewedNotice.title
+            }
+            let filter = SCContentFilter(display: scDisplay, excludingWindows: notice)
             let cfg = SCStreamConfiguration()
             cfg.width = display.width
             cfg.height = display.height

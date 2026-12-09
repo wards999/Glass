@@ -118,7 +118,11 @@ public final class HostRunner {
             case .session(let s):
                 let name = s.peerName, addr = s.peerAddress
                 DispatchQueue.main.async { self.onConnected(name, addr) }
+                // The notice first, so the capture can leave it out (ADR 0041).
+                let notice = !options.testPattern
+                if notice { DispatchQueue.main.sync { BeingViewedNotice.show(who: name) } }
                 let report = HostSessionRun(runner: self, session: s, input: input).run()
+                if notice { DispatchQueue.main.async { BeingViewedNotice.hide() } }
                 DispatchQueue.main.async { self.onSessionEnd(report) }
             case .handled, .failed:
                 continue

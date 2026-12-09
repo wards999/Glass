@@ -15,10 +15,10 @@ use super::Res;
 use windows::Win32::Devices::Display::{
     DisplayConfigGetDeviceInfo, GetDisplayConfigBufferSizes, QueryDisplayConfig, SetDisplayConfig,
     DISPLAYCONFIG_ADAPTER_NAME, DISPLAYCONFIG_DEVICE_INFO_GET_ADAPTER_NAME,
-    DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, DISPLAYCONFIG_MODE_INFO, DISPLAYCONFIG_PATH_INFO,
-    DISPLAYCONFIG_SOURCE_DEVICE_NAME, QDC_ALL_PATHS, QDC_ONLY_ACTIVE_PATHS,
-    QUERY_DISPLAY_CONFIG_FLAGS, SDC_ALLOW_CHANGES, SDC_APPLY, SDC_SAVE_TO_DATABASE,
-    SDC_USE_DATABASE_CURRENT, SDC_USE_SUPPLIED_DISPLAY_CONFIG,
+    DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, DISPLAYCONFIG_MODE_INFO,
+    DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE, DISPLAYCONFIG_PATH_INFO, DISPLAYCONFIG_SOURCE_DEVICE_NAME,
+    QDC_ALL_PATHS, QDC_ONLY_ACTIVE_PATHS, QUERY_DISPLAY_CONFIG_FLAGS, SDC_ALLOW_CHANGES, SDC_APPLY,
+    SDC_SAVE_TO_DATABASE, SDC_USE_DATABASE_CURRENT, SDC_USE_SUPPLIED_DISPLAY_CONFIG,
 };
 use windows::Win32::Foundation::{ERROR_SUCCESS, LUID};
 
@@ -242,6 +242,121 @@ fn take_mode(keys: &[String], w: u32, h: u32, hz: u32) -> bool {
 pub struct Session {
     /// Its GDI name (`\.\DISPLAYn`).
     pub name: String,
+    /// This PC's own screens as they were (paths and modes), kept on beside
+    /// it for the being-viewed notice (ADR 0041).
+    own: Layout,
+    /// They are on now (false: the virtual display alone, as before).
+    pub own_on: std::cell::Cell<bool>,
+}
+
+type Layout = (Vec<DISPLAYCONFIG_PATH_INFO>, Vec<DISPLAYCONFIG_MODE_INFO>);
+
+/// `p`'s mode indexes into `from`, copied into `to` (each mode once).
+fn reindex(
+    p: &mut DISPLAYCONFIG_PATH_INFO,
+    from: &[DISPLAYCONFIG_MODE_INFO],
+    to: &mut Vec<DISPLAYCONFIG_MODE_INFO>,
+    seen: &mut std::collections::HashMap<u32, u32>,
+) {
+    unsafe {
+        for idx in [
+            &mut p.sourceInfo.Anonymous.modeInfoIdx,
+            &mut p.targetInfo.Anonymous.modeInfoIdx,
+        ] {
+            if *idx != NO_MODE && (*idx as usize) < from.len() {
+                let new = *seen.entry(*idx).or_insert_with(|| {
+                    to.push(from[*idx as usize]);
+                    (to.len() - 1) as u32
+                });
+                *idx = new;
+            } else {
+                *idx = NO_MODE;
+            }
+        }
+    }
+}
+
+/// The source mode a path uses in `modes`, if any.
+fn source_mode(
+    p: &DISPLAYCONFIG_PATH_INFO,
+    modes: &mut [DISPLAYCONFIG_MODE_INFO],
+) -> Option<usize> {
+    let i = unsafe { p.sourceInfo.Anonymous.modeInfoIdx };
+    (i != NO_MODE
+        && (i as usize) < modes.len()
+        && modes[i as usize].infoType == DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE)
+        .then_some(i as usize)
+}
+
+/// This PC's own screens back on beside the virtual display, which stays
+/// the main screen at (0, 0) with the desktop on it; theirs keep their
+/// arrangement, to its right. Not saved: the saved layout comes back at
+/// the end. False if Windows refused (the virtual display stays alone).
+fn own_beside(keys: &[String], own: &Layout) -> bool {
+    if own.0.is_empty() {
+        return false;
+    }
+    let Some((paths, modes)) = query(QDC_ONLY_ACTIVE_PATHS) else {
+        return false;
+    };
+    let mut out_paths = Vec::new();
+    let mut out_modes = Vec::new();
+    let mut seen = std::collections::HashMap::new();
+    let mut vd_right = 0i32;
+    for p in paths.iter().filter(|p| is_virtual(p, keys)) {
+        let mut p = *p;
+        reindex(&mut p, &modes, &mut out_modes, &mut seen);
+        if let Some(i) = source_mode(&p, &mut out_modes) {
+            unsafe {
+                let sm = &mut out_modes[i].Anonymous.sourceMode;
+                sm.position.x = 0;
+                sm.position.y = 0;
+                vd_right = vd_right.max(sm.width as i32);
+            }
+        }
+        out_paths.push(p);
+    }
+    if out_paths.is_empty() || vd_right == 0 {
+        return false;
+    }
+    let first_own = out_modes.len();
+    let mut seen = std::collections::HashMap::new();
+    let mut own_paths = Vec::new();
+    for p in &own.0 {
+        let mut p = *p;
+        p.flags = PATH_ACTIVE;
+        reindex(&mut p, &own.1, &mut out_modes, &mut seen);
+        own_paths.push(p);
+    }
+    // Their arrangement, moved to start just right of the virtual display.
+    let own_sources: Vec<usize> = (first_own..out_modes.len())
+        .filter(|&i| out_modes[i].infoType == DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE)
+        .collect();
+    if own_sources.is_empty() {
+        return false;
+    }
+    let (min_x, min_y) = own_sources
+        .iter()
+        .fold((i32::MAX, i32::MAX), |(x, y), &i| unsafe {
+            let pos = out_modes[i].Anonymous.sourceMode.position;
+            (x.min(pos.x), y.min(pos.y))
+        });
+    for &i in &own_sources {
+        unsafe {
+            let pos = &mut out_modes[i].Anonymous.sourceMode.position;
+            pos.x += vd_right - min_x;
+            pos.y -= min_y;
+        }
+    }
+    out_paths.extend(own_paths);
+    let r = unsafe {
+        SetDisplayConfig(
+            Some(&out_paths),
+            Some(&out_modes),
+            SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES,
+        )
+    };
+    r == 0
 }
 
 impl Session {
@@ -257,6 +372,10 @@ impl Session {
             return Err("the virtual display isn't installed".into());
         }
         let _ = detach_saved();
+        // This PC's own screens as they are now, to turn back on beside it.
+        let own: Layout = query(QDC_ONLY_ACTIVE_PATHS)
+            .map(|(p, m)| (p.into_iter().filter(|p| !is_virtual(p, &keys)).collect(), m))
+            .unwrap_or_default();
         vdisplay::note_mode(w, h, hz, &gpu.name)?;
         let r = (|| -> Res<Self> {
             activate(&keys)?;
@@ -307,9 +426,14 @@ impl Session {
                     }
                 }
             }
+            let own_on = own_beside(&keys, &own);
             std::thread::sleep(std::time::Duration::from_millis(300));
             let name = vdd_gdi_name(&keys).ok_or("its screen went away")?;
-            Ok(Self { name })
+            Ok(Self {
+                name,
+                own,
+                own_on: own_on.into(),
+            })
         })();
         if r.is_err() {
             restore();
@@ -323,7 +447,13 @@ impl Session {
     /// the driver already offers (it reads them when it starts). False if
     /// it doesn't have this one.
     pub fn resize(&self, w: u32, h: u32, hz: u32) -> bool {
-        take_mode(&vdisplay::instance_keys(), w, h, hz)
+        let keys = vdisplay::instance_keys();
+        let took = take_mode(&keys, w, h, hz);
+        if took && self.own_on.get() {
+            // Its new size: the own screens move to stay beside it.
+            self.own_on.set(own_beside(&keys, &self.own));
+        }
+        took
     }
 }
 
@@ -461,11 +591,24 @@ pub fn try_cli(args: &[String]) -> Res<()> {
     }
     let vs = Session::start(w, h, hz, &gpu, dda)?;
     println!(
-        "on in {:.1} s: {} | now: {:?}",
+        "on in {:.1} s: {} | now: {:?} | own screens on beside it: {}",
         t.elapsed().as_secs_f64(),
         vs.name,
-        names()
+        names(),
+        vs.own_on.get()
     );
+    for m in super::capture::monitors()? {
+        println!(
+            "  screen {} at {},{} {}x{} @ {} Hz{}",
+            m.name,
+            m.left,
+            m.top,
+            m.width,
+            m.height,
+            m.refresh_hz,
+            if m.primary { " (main)" } else { "" }
+        );
+    }
     let mon = super::capture::monitors()?
         .into_iter()
         .find(|m| m.name == vs.name)

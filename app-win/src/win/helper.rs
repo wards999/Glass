@@ -189,7 +189,14 @@ impl ViewerLink for PipeViewer {
         self.send(ToBroker::Notice(code))
     }
     fn peer(&self) -> String {
-        self.peer.clone()
+        self.peer
+            .split_once('\t')
+            .map_or(self.peer.clone(), |(a, _)| a.to_string())
+    }
+    fn peer_name(&self) -> String {
+        self.peer
+            .split_once('\t')
+            .map_or(String::new(), |(_, n)| n.to_string())
     }
     fn counters(&self) -> Option<glass_core::net::HostCounters> {
         None // the broker has them
@@ -205,6 +212,7 @@ impl ViewerLink for PipeViewer {
 /// `glass-cli agent [--pipes NAME]`: the screen helper.
 pub fn screen(args: &[String]) -> Res<()> {
     let a = parse(args)?;
+    super::notice::IN_SERVICE.store(true, Ordering::Relaxed);
     d3d::init_process();
     let monitors = capture::monitors()?;
     let mon = monitors

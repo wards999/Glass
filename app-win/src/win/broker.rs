@@ -379,7 +379,8 @@ pub fn run(
         sound_switch(&clip_out, true);
         let start = ToHelper::Start {
             hello: session.viewer,
-            peer: session.peer_tcp.to_string(),
+            // Address, then the viewer's name (the helper's notice).
+            peer: format!("{}\t{}", session.peer_tcp, session.peer_name),
         };
         send(&screen_out, &start);
         let t0 = clock::now_us();

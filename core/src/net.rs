@@ -3249,6 +3249,13 @@ fn spawn_control(
                     0 => crate::clipboard::FILE_KEEP,
                     c => (c - 1).clamp(10, 95) as f64 / 100.0,
                 };
+                file_rate.rtt_slack_us = match sh.trials[crate::protocol::TUNE_FILE_RTT as usize]
+                    .load(Ordering::Relaxed)
+                {
+                    0 => crate::clipboard::RTT_SLACK_US,
+                    1 => u32::MAX,
+                    ms => (ms - 1).saturating_mul(1000),
+                };
                 let r = file_rate.tick(
                     now,
                     st.frames_lost + st.late,

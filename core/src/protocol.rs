@@ -130,8 +130,16 @@ pub const TUNE_PHOTOS: u8 = 18;
 /// detailed photos stopped at 41 dB. The viewer's own setting: hosts
 /// ignore it.
 pub const TUNE_RATE_TICKS: u8 = 19;
+/// The viewer's file speed (trial, m5-test136): how far (ms) the round
+/// trip may rise over its baseline before file data slows (default 30, 10
+/// before m5-test136; 0:
+/// the round trip doesn't count). Pings share the session's TLS stream
+/// with file data, so a copy's own queue raised it: QUIETPC22 -> QUIETPC
+/// went at 4.7 MB/s, 530 of 626 halvings for the round trip. The viewer's
+/// own setting: hosts ignore it.
+pub const TUNE_FILE_RTT: u8 = 20;
 /// Keys are below this.
-pub const TUNE_KEYS: u8 = 20;
+pub const TUNE_KEYS: u8 = 21;
 
 /// Default TCP control port; the host's UDP media socket uses the same number.
 pub const DEFAULT_PORT: u16 = 47800;

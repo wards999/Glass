@@ -135,6 +135,17 @@
 #define GLASS_FRAME_SPIKE_US 30000
 
 /**
+ * How far the round trip may rise over its baseline before file data
+ * slows (µs): 30 ms since m5-test136 (10 before). The pings share the
+ * session's TLS stream with file data, so a copy's own queue raised it:
+ * QUIETPC22 -> QUIETPC copied at 4.3-4.7 MB/s (530 of 626 halvings for
+ * the round trip); at 30 ms 31-34 MB/s, typing delay while copying p50
+ * the same as without. It still guards a slow uplink, where a copy would
+ * delay the input behind it and the picture coming down shows nothing.
+ */
+#define GLASS_RTT_SLACK_US 30000
+
+/**
  * How often the viewer steers (µs).
  */
 #define GLASS_RATE_TICK_US 250000
@@ -610,9 +621,20 @@
 #define GLASS_TUNE_RATE_TICKS 19
 
 /**
+ * The viewer's file speed (trial, m5-test136): how far (ms) the round
+ * trip may rise over its baseline before file data slows (default 30, 10
+ * before m5-test136; 0:
+ * the round trip doesn't count). Pings share the session's TLS stream
+ * with file data, so a copy's own queue raised it: QUIETPC22 -> QUIETPC
+ * went at 4.7 MB/s, 530 of 626 halvings for the round trip. The viewer's
+ * own setting: hosts ignore it.
+ */
+#define GLASS_TUNE_FILE_RTT 20
+
+/**
  * Keys are below this.
  */
-#define GLASS_TUNE_KEYS 20
+#define GLASS_TUNE_KEYS 21
 
 /**
  * Default TCP control port; the host's UDP media socket uses the same number.

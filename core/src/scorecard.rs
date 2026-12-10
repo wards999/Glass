@@ -38,6 +38,11 @@ pub const MOTION_US: u64 = 10_000_000;
 pub const LATENCY_START_US: u64 = MOTION_START_US + MOTION_US;
 pub const LATENCY_US: u64 = 10_000_000;
 pub const END_US: u64 = LATENCY_START_US + LATENCY_US;
+/// The file part starts halfway through the delay part (m5-test136): the
+/// second half's delay is measured while a copy is going ("delay while
+/// copying"; a 1.75 GB copy to QUIETPC went at 4.7 MB/s and the scorecard
+/// never saw a copy and the picture together).
+const COPY_START_US: u64 = LATENCY_START_US + LATENCY_US / 2;
 /// Rows the card moves per frame while scrolling.
 pub const SCROLL_PX: u32 = 3;
 /// "Visually lossless" (SPEC §0).
@@ -502,6 +507,8 @@ pub struct Scorecard {
     psnr: Vec<(u64, f64)>,
     motion_shown: Vec<u64>,
     latency: StatRing,
+    /// Delay answers while a copy was going (the delay part's second half).
+    latency_copy: StatRing,
     /// Each part's host encode and network times (µs), for LIMIT.
     motion_enc: StatRing,
     motion_net: StatRing,
@@ -528,6 +535,7 @@ impl Scorecard {
             psnr: Vec::with_capacity(256),
             motion_shown: Vec::with_capacity(4096),
             latency: StatRing::new(),
+            latency_copy: StatRing::new(),
             motion_enc: StatRing::new(),
             motion_net: StatRing::new(),
             delay_enc: StatRing::new(),
@@ -618,7 +626,7 @@ impl Scorecard {
                 self.motion_enc.push(encode_us);
                 self.motion_net.push(network_us);
             }
-            Phase::Latency => {
+            Phase::Latency if t < COPY_START_US => {
                 self.delay_enc.push(encode_us);
                 self.delay_net.push(network_us);
             }
@@ -661,8 +669,12 @@ impl Scorecard {
             }
             Phase::Latency if t >= LATENCY_START_US + SETTLE_US => {
                 if let Some(sent) = input_us {
-                    self.latency
-                        .push(shown_us.saturating_sub(sent).min(u32::MAX as u64) as u32);
+                    let d = shown_us.saturating_sub(sent).min(u32::MAX as u64) as u32;
+                    if t < COPY_START_US {
+                        self.latency.push(d);
+                    } else if matches!(self.file, FileStep::Down { .. } | FileStep::Up { .. }) {
+                        self.latency_copy.push(d);
+                    }
                 }
             }
             _ => {}
@@ -684,7 +696,7 @@ impl Scorecard {
         Some(self.flip)
     }
 
-    /// The file part, once the scene is over: `FILE_MB` down (asked of
+    /// The file part, from halfway through the delay part: `FILE_MB` down (asked of
     /// the host with `ask`, which sends `Tune { TUNE_FILE_TEST_MB, MB }`),
     /// then up, each timed through the session's own clipboard link. Call
     /// often (it doesn't block, except to write the upload's file).
@@ -703,7 +715,7 @@ impl Scorecard {
             }
         };
         match std::mem::replace(&mut self.file, FileStep::Done) {
-            FileStep::Waiting if now_us >= t0 + END_US + 500_000 => {
+            FileStep::Waiting if now_us >= t0 + COPY_START_US => {
                 let dir = file_dir("down");
                 clip.set_file_dir(Some(dir.clone()));
                 ask(FILE_MB);
@@ -953,6 +965,19 @@ impl Scorecard {
                 s.max_us as f64 / 1e3,
                 s.total,
                 verdict(pass, limit)
+            ));
+        }
+        // Delay while copying: the same target; a copy mustn't make typing
+        // late.
+        let c = self.latency_copy.summary();
+        if c.total > 0 {
+            out.push_str(&format!(
+                "  delay while copying: input -> screen p50 {:.1} ms, p99 {:.1} ms, max {:.1} ms (n={}; target p99 <= 60) {}\n",
+                c.p50_us as f64 / 1e3,
+                c.p99_us as f64 / 1e3,
+                c.max_us as f64 / 1e3,
+                c.total,
+                if c.p99_us <= 60_000 { "PASS" } else { "FAIL" }
             ));
         }
         // File transfer.

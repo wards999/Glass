@@ -322,6 +322,14 @@ pub const FRAME_SLACK_US: u32 = 4_000;
 pub const FILE_KEEP: f64 = 0.7;
 pub const FRAME_WARN_US: u32 = 2_000;
 pub const FRAME_SPIKE_US: u32 = 30_000;
+/// How far the round trip may rise over its baseline before file data
+/// slows (µs): 30 ms since m5-test136 (10 before). The pings share the
+/// session's TLS stream with file data, so a copy's own queue raised it:
+/// QUIETPC22 -> QUIETPC copied at 4.3-4.7 MB/s (530 of 626 halvings for
+/// the round trip); at 30 ms 31-34 MB/s, typing delay while copying p50
+/// the same as without. It still guards a slow uplink, where a copy would
+/// delay the input behind it and the picture coming down shows nothing.
+pub const RTT_SLACK_US: u32 = 30_000;
 /// How often the viewer steers (µs).
 pub const RATE_TICK_US: u64 = 250_000;
 
@@ -331,7 +339,7 @@ pub const RATE_TICK_US: u64 = 250_000;
 /// average of the last tick rises: more than [`FRAME_SLACK_US`] over the
 /// quiet baseline (the lowest tick average of the last 10 s) halves the
 /// speed, and so does one frame [`FRAME_SPIKE_US`] over, a lost frame, late
-/// packets, or a round trip 10 ms over its baseline. Over [`FRAME_WARN_US`]
+/// packets, or a round trip [`RTT_SLACK_US`] over its baseline. Over [`FRAME_WARN_US`]
 /// it holds. Otherwise, while a copy is moving, it rises by 15 %. With
 /// nothing moving it drifts back to [`FILE_RATE`], so a new copy never
 /// starts at full blast.
@@ -342,6 +350,9 @@ pub struct RateControl {
     /// The share of the speed kept when frames come slower or the round
     /// trip rises (`TUNE_FILE_CUT`; 0.7 by default). Loss and spikes halve.
     pub keep: f64,
+    /// How far the round trip may rise over its baseline (µs) before it
+    /// counts; `u32::MAX`: never (`TUNE_FILE_RTT`).
+    pub rtt_slack_us: u32,
     rate: f64,
     base_rtt: u32,
     base_rtt_since: u64,
@@ -355,6 +366,7 @@ impl Default for RateControl {
         Self {
             halved: [0; 4],
             keep: FILE_KEEP,
+            rtt_slack_us: RTT_SLACK_US,
             rate: FILE_RATE as f64,
             base_rtt: u32::MAX,
             base_rtt_since: 0,
@@ -396,7 +408,7 @@ impl RateControl {
         let (avg, hi) = frames.map_or((0, 0), |(_, a, h)| (a, h));
         let why = [
             bad > self.last_bad,
-            self.base_rtt != u32::MAX && rtt_us > self.base_rtt.saturating_add(10_000),
+            self.base_rtt != u32::MAX && rtt_us > self.base_rtt.saturating_add(self.rtt_slack_us),
             over(avg, FRAME_SLACK_US),
             over(hi, FRAME_SPIKE_US),
         ];
@@ -1413,10 +1425,14 @@ mod tests {
             tick(&mut r, 0, 3_000, Some((3_000, 3_600, 34_000)), true),
             FILE_RATE_MAX / 4
         );
-        // The round trip jumps: halved.
-        assert_eq!(tick(&mut r, 0, 20_000, calm, true), FILE_RATE_MAX / 8);
+        // The round trip 17 ms up (a copy's own queue on the stream the
+        // pings share): not a cut (m5-test136).
+        let v2 = tick(&mut r, 0, 20_000, calm, true);
+        assert!(v2 > FILE_RATE_MAX / 4, "{v2}");
+        // It jumps 37 ms: halved.
+        assert_eq!(tick(&mut r, 0, 40_000, calm, true), v2 / 2);
         // A lost frame: halved again.
-        assert_eq!(tick(&mut r, 1, 3_000, calm, true), FILE_RATE_MAX / 16);
+        assert_eq!(tick(&mut r, 1, 3_000, calm, true), v2 / 4);
         // Nothing moving: back towards the starting speed, not up.
         for _ in 0..80 {
             v = tick(&mut r, 1, 3_000, None, false);

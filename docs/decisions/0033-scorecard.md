@@ -116,3 +116,13 @@ m5-test46's Mac scorecard: sharpness, delay and file transfer PASS (40.5 /
 m5-test46: 41 fps, 157 late per 1000, sd 18 ms, against m5-test45's 82 fps,
 1.3 per 1000, sd 2.8 ms. The Mac's frame timing is back to m5-test45's (the
 60 ms quality frame and the keyframe fix stay).
+
+## Update (m5-test136): delay while copying
+
+- The file part now starts halfway through the delay part, so the
+  second half's input -> screen answers come while 100 MB is copying
+  (down, then up): a new line, "delay while copying" (target p99 <= 60
+  ms). The "delay" line is the quiet first half only (about 38 answers,
+  not 80). Before, the copy ran after the scene and nothing measured a
+  copy and the picture together; a 1.75 GB copy to QUIETPC went at
+  4.7 MB/s without the scorecard showing it.

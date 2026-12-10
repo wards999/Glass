@@ -367,10 +367,10 @@ pub fn debug_keys(args: &[String]) -> Res<()> {
 /// (`TUNE_*` key, value) lists; at most 6.
 fn parse_trials(spec: &str) -> Res<Vec<Vec<(u8, u32)>>> {
     use glass_core::protocol::{
-        TUNE_FILE_CUT, TUNE_FIRST_SHARP_MS, TUNE_LOAD_PCT, TUNE_NACK_WAIT, TUNE_PACE,
-        TUNE_RATE_TICKS, TUNE_REFINE_AFTER_INPUT_MS, TUNE_REFINE_AFTER_MS, TUNE_REFINE_MIN_KB,
-        TUNE_REFINE_PASSES, TUNE_SCALE, TUNE_SOUND_LOW, TUNE_SOUND_PRIO, TUNE_SOUND_TAP,
-        TUNE_STILL_QP, TUNE_YIELD,
+        TUNE_FILE_CUT, TUNE_FILE_RTT, TUNE_FIRST_SHARP_MS, TUNE_LOAD_PCT, TUNE_NACK_WAIT,
+        TUNE_PACE, TUNE_RATE_TICKS, TUNE_REFINE_AFTER_INPUT_MS, TUNE_REFINE_AFTER_MS,
+        TUNE_REFINE_MIN_KB, TUNE_REFINE_PASSES, TUNE_SCALE, TUNE_SOUND_LOW, TUNE_SOUND_PRIO,
+        TUNE_SOUND_TAP, TUNE_STILL_QP, TUNE_YIELD,
     };
     let mut combos: Vec<Vec<(u8, u32)>> = vec![Vec::new()];
     for part in spec.split_whitespace() {
@@ -394,9 +394,10 @@ fn parse_trials(spec: &str) -> Res<Vec<Vec<(u8, u32)>>> {
             "minkb" => TUNE_REFINE_MIN_KB,
             "sharpafter" => TUNE_FIRST_SHARP_MS,
             "rateticks" => TUNE_RATE_TICKS,
+            "filertt" => TUNE_FILE_RTT,
             _ => {
                 return Err(format!(
-                "--try: {k}: use qp, wait, input, load, pace, passes, yield, filecut, soundlow, soundtap, soundprio, scale, nackwait, minkb, sharpafter or rateticks"
+                "--try: {k}: use qp, wait, input, load, pace, passes, yield, filecut, soundlow, soundtap, soundprio, scale, nackwait, minkb, sharpafter, rateticks or filertt"
             )
                 .into())
             }
@@ -428,10 +429,10 @@ fn parse_trials(spec: &str) -> Res<Vec<Vec<(u8, u32)>>> {
 
 fn trial_name(c: &[(u8, u32)]) -> String {
     use glass_core::protocol::{
-        TUNE_FILE_CUT, TUNE_FIRST_SHARP_MS, TUNE_LOAD_PCT, TUNE_NACK_WAIT, TUNE_PACE,
-        TUNE_RATE_TICKS, TUNE_REFINE_AFTER_INPUT_MS, TUNE_REFINE_AFTER_MS, TUNE_REFINE_MIN_KB,
-        TUNE_REFINE_PASSES, TUNE_SCALE, TUNE_SOUND_LOW, TUNE_SOUND_PRIO, TUNE_SOUND_TAP,
-        TUNE_STILL_QP, TUNE_YIELD,
+        TUNE_FILE_CUT, TUNE_FILE_RTT, TUNE_FIRST_SHARP_MS, TUNE_LOAD_PCT, TUNE_NACK_WAIT,
+        TUNE_PACE, TUNE_RATE_TICKS, TUNE_REFINE_AFTER_INPUT_MS, TUNE_REFINE_AFTER_MS,
+        TUNE_REFINE_MIN_KB, TUNE_REFINE_PASSES, TUNE_SCALE, TUNE_SOUND_LOW, TUNE_SOUND_PRIO,
+        TUNE_SOUND_TAP, TUNE_STILL_QP, TUNE_YIELD,
     };
     c.iter()
         .map(|&(k, v)| {
@@ -452,6 +453,7 @@ fn trial_name(c: &[(u8, u32)]) -> String {
                 TUNE_REFINE_MIN_KB => "minkb",
                 TUNE_FIRST_SHARP_MS => "sharpafter",
                 TUNE_RATE_TICKS => "rateticks",
+                TUNE_FILE_RTT => "filertt",
                 _ => "?",
             };
             format!("{n}={v}")

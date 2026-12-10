@@ -33,3 +33,14 @@ a safety net for the person at the real computer.
 - Windows draws nothing over the lock screen or a UAC prompt.
 - A game in exclusive full screen may cover the banner.
 - Screens added mid-session get no notice until the next session.
+
+## Update, 10 Dec 2026: the PC's own screen goes off again
+
+Keeping the PC's own screens on beside the virtual display cost speed: on
+QUIETPC (RTX 2060, mostly at idle clocks) the slowest 1 in 100 encodes went
+from 14-21 ms to 57 ms (waiting for the GPU 2-8 ms to 32 ms), and pictures
+sharpened late or not at all. The user: if an extra screen slows things
+down, it's the wrong approach (speed first). So with the virtual display
+the PC's own monitor is off while viewed, as before; the curtain has
+nothing to cover and isn't shown. The banner (the viewer sees this PC's own
+screen) and the Mac's banner stay.

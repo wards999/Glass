@@ -1510,26 +1510,16 @@ pub(crate) fn media_session<V: ViewerLink>(
                                         width: nm.width as i32,
                                         height: nm.height as i32,
                                     });
-                                let own = if vs.own_on.get() {
-                                    "this PC's monitor shows the being-viewed notice"
-                                } else {
-                                    "this PC's monitor is off while viewed"
-                                };
                                 say(&format!(
-                                    "Virtual display: {w}x{h} at {fps} Hz for the viewer ({}); {own}.",
+                                    "Virtual display: {w}x{h} at {fps} Hz for the viewer ({}); this PC's monitor is off while viewed.",
                                     vscreen::mode_label(mode)
                                 ));
                                 virt_note = format!(
-                                    "virtual display: {w}x{h} @ {fps} Hz, {} (the viewer's {}x{} at {}%), {}",
+                                    "virtual display: {w}x{h} @ {fps} Hz, {} (the viewer's {}x{} at {}%), this PC's monitor off while viewed",
                                     vscreen::mode_label(mode),
                                     v.display_w,
                                     v.display_h,
-                                    v.scale_pct,
-                                    if vs.own_on.get() {
-                                        "this PC's own screens on beside it with the being-viewed notice"
-                                    } else {
-                                        "this PC's monitor off while viewed"
-                                    }
+                                    v.scale_pct
                                 );
                                 virt = Some(vs);
                                 shown_mode = mode;

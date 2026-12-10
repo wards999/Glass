@@ -39,3 +39,22 @@ guess cost a build, and the user found that too slow.
   scorecard's present timing covers that).
 - Typing assumes a layout where `%`, `/` and letters sit where they do on
   US and UK keyboards.
+
+## Update (m5-test132)
+
+- First runs on QUIETPC (local viewer build, Windows' wallpapers): every
+  photo arrived already sharp, 147-280 ms after the flick, whatever
+  `minkb` (100/30/10), `sharpafter` (250/100) or `wait` (60/20). The wait
+  is before the photo shows at all. But the wallpapers are smooth, easy
+  to compress; the user's photos that stay soft are detailed.
+- So `--photos` now uses detailed 2700x1800 JPEGs drawn on the host (`Tune`
+  18 = 2: fine ridged texture everywhere, hard edges, grain; ~2.3 MB each
+  at Windows' JPEG quality 0.9), in `%PUBLIC%\Glass\photos-detail`, made
+  once and kept. `--photos-wallpapers` keeps the old set.
+- The run ends with Esc, not Alt+F4: when the photo hadn't opened, Alt+F4
+  closed Glass's own window on QUIETPC.
+- The reference is the last picture more than 20 ms after asking (it was
+  the first after 250 ms; on a still screen nothing came after the
+  reference itself). The report also gives when the photo was first there
+  (30 dB), and how much later it was sharp.
+- `GLASS_PHOTO_DUMP=<folder>` saves each reference as a PGM.

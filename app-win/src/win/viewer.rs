@@ -92,7 +92,7 @@ pub struct Options {
     pub scorecard: bool,
     /// The photo test (ADR 0042, `--photos`): its trials (name, `Tune`
     /// values); the session ends when it's done.
-    pub photos: Option<Vec<glass_core::phototest::Trial>>,
+    pub photos: Option<glass_core::phototest::Plan>,
     /// With the sound off here, the host plays it on its own speakers
     /// (Settings; off: silent on both machines).
     pub sound_on_host: bool,
@@ -292,7 +292,7 @@ struct Shared {
     /// Scoring the host's test scene (ADR 0033).
     scorecard: bool,
     /// The photo test's trials (ADR 0042).
-    photos: Option<Vec<glass_core::phototest::Trial>>,
+    photos: Option<glass_core::phototest::Plan>,
     /// This screen's refresh (Hz), and the Rate menu's cap (0: none).
     screen_hz: u32,
     frame_cap: AtomicU32,

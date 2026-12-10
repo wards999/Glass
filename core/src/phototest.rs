@@ -16,7 +16,8 @@
 //! - for each trial: its values, then [`IMAGES`] flicks with the arrow keys
 //!   (three on, three back, so it never runs off the end of the folder),
 //!   each held [`IMAGE_US`];
-//! - Alt+F4 closes the viewer.
+//! - Esc closes it (JPEGView; not Alt+F4: when the photo didn't open,
+//!   that closed whatever was in front, Glass's own window on 2026-12-10).
 //!
 //! Hosts that don't know the keys ignore them; the report then says no
 //! reference came.
@@ -32,15 +33,21 @@ const IMAGES: usize = 6;
 const IMAGE_US: u64 = 2_800_000;
 /// ...the reference is asked for this long after the flick...
 const REFERENCE_AFTER_US: u64 = 2_000_000;
-/// ...and the first picture this long after asking is taken as it (the
-/// pictures in between are neither: one may still be on its way).
-const REFERENCE_SETTLE_US: u64 = 250_000;
+/// ...and the last picture that comes more than this after asking is
+/// taken as it (the host sends it at once, and nothing after it on a still
+/// screen; one sent before the ask may still be on its way just after).
+const REFERENCE_SETTLE_US: u64 = 20_000;
 /// Two settled pictures this close are the same photo (the flick didn't
 /// move on): not counted.
 const SAME_DB: f64 = 40.0;
+/// The new photo is there, if soft (the last one against it is far below).
+const SHOWN_DB: f64 = 30.0;
 
 /// A trial: its name and `Tune` values.
 pub type Trial = (String, Vec<(u8, u32)>);
+/// A run: detailed pictures (made on the host, 2700x1800) or Windows'
+/// wallpapers, and its trials.
+pub type Plan = (bool, Vec<Trial>);
 
 /// What the viewer should do now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,15 +60,15 @@ pub enum Action {
 
 const LEFT_GUI: u8 = 0xE3;
 const LEFT_SHIFT: u8 = 0xE1;
-const LEFT_ALT: u8 = 0xE2;
 const KEY_R: u8 = 0x15;
 const ENTER: u8 = 0x28;
-const F4: u8 = 0x3D;
+const ESCAPE: u8 = 0x29;
 const RIGHT: u8 = 0x4F;
 const LEFT: u8 = 0x50;
 /// What's typed into Run: forward slashes and `%public%` because their keys
 /// are the same on US and UK layouts (`\` and `:` aren't, or need more).
 const OPEN: &str = "%public%/glass/photos/p01.jpg";
+const OPEN_DETAIL: &str = "%public%/glass/photos-detail/p01.jpg";
 
 /// A character's HID key and whether it needs Shift (the few `OPEN` uses).
 fn hid_of(c: char) -> Option<(u8, bool)> {
@@ -72,6 +79,7 @@ fn hid_of(c: char) -> Option<(u8, bool)> {
         '%' => (0x22, true),
         '/' => (0x38, false),
         '.' => (0x37, false),
+        '-' => (0x2D, false),
         _ => return None,
     })
 }
@@ -87,6 +95,9 @@ struct Image {
     scored: bool,
     /// Sharp this long after the flick; `None`: never.
     sharp_after: Option<u64>,
+    /// The photo first there (soft or not) this long after the flick: the
+    /// host's own viewer's share of the wait is up to here.
+    shown_after: Option<u64>,
     /// The last picture before the reference, against it (dB).
     last_db: f64,
     /// No reference came, or the photo didn't change: not counted.
@@ -101,11 +112,15 @@ pub struct PhotoTest {
     started: bool,
     crop: Option<(usize, usize, usize, usize)>,
     last_reference: Option<Vec<u8>>,
+    /// `GLASS_PHOTO_DUMP` (a folder): each reference's whole picture saved
+    /// as a PGM, to see what the host showed.
+    dump: Option<std::path::PathBuf>,
+    detail: bool,
 }
 
 impl PhotoTest {
     /// `trials`: (name, `Tune` values) each; none runs the defaults once.
-    pub fn new(trials: Vec<Trial>) -> Self {
+    pub fn new((detail, trials): Plan) -> Self {
         let trials = if trials.is_empty() {
             vec![("defaults".to_string(), Vec::new())]
         } else {
@@ -119,13 +134,21 @@ impl PhotoTest {
             started: false,
             crop: None,
             last_reference: None,
+            dump: std::env::var_os("GLASS_PHOTO_DUMP").map(Into::into),
+            detail,
         }
     }
 
     fn plan(&mut self, t0: u64) {
         let mut s: Vec<(u64, Action)> = Vec::new();
-        s.push((t0, Action::Tune(TUNE_PHOTOS, 1)));
-        let mut t = t0 + 2_500_000;
+        s.push((
+            t0,
+            Action::Tune(TUNE_PHOTOS, if self.detail { 2 } else { 1 }),
+        ));
+        // Detailed pictures are drawn on the host the first time (kept
+        // after): all of them must be there before the viewer lists the
+        // folder.
+        let mut t = t0 + if self.detail { 12_000_000 } else { 2_500_000 };
         for a in [
             Action::Key(LEFT_GUI, true),
             Action::Key(KEY_R, true),
@@ -136,7 +159,7 @@ impl PhotoTest {
             t += 30_000;
         }
         t += 800_000; // the Run box opening
-        for c in OPEN.chars() {
+        for c in (if self.detail { OPEN_DETAIL } else { OPEN }).chars() {
             let Some((hid, shift)) = hid_of(c) else {
                 continue;
             };
@@ -177,21 +200,16 @@ impl PhotoTest {
                     reference: None,
                     scored: false,
                     sharp_after: None,
+                    shown_after: None,
                     last_db: 0.0,
                     skipped: None,
                 });
                 t += IMAGE_US;
             }
         }
-        for a in [
-            Action::Key(LEFT_ALT, true),
-            Action::Key(F4, true),
-            Action::Key(F4, false),
-            Action::Key(LEFT_ALT, false),
-        ] {
-            s.push((t, a));
-            t += 30_000;
-        }
+        s.push((t, Action::Key(ESCAPE, true)));
+        s.push((t + 30_000, Action::Key(ESCAPE, false)));
+        t += 60_000;
         self.end_at = t + 1_000_000;
         s.sort_by_key(|x| x.0);
         self.script = s.into();
@@ -249,6 +267,14 @@ impl PhotoTest {
             crop.extend_from_slice(&luma[y * width + cx..y * width + cx + cw]);
         }
         if now >= img.ref_at + REFERENCE_SETTLE_US {
+            {
+                if let Some(d) = &self.dump {
+                    let n = img.key_at / 1000;
+                    let mut f = format!("P5 {width} {height} 255\n").into_bytes();
+                    f.extend_from_slice(&luma[..width * height]);
+                    let _ = std::fs::write(d.join(format!("ref-{n}.pgm")), f);
+                }
+            }
             img.reference = Some(crop);
         } else if now < img.ref_at {
             img.frames.push((now - img.key_at, crop));
@@ -277,6 +303,10 @@ impl PhotoTest {
                     .iter()
                     .find(|(_, f)| psnr(f, &reference) >= SHARP_DB)
                     .map(|(t, _)| *t);
+                img.shown_after = frames
+                    .iter()
+                    .find(|(_, f)| psnr(f, &reference) >= SHOWN_DB)
+                    .map(|(t, _)| *t);
                 img.last_db = frames.last().map_or(0.0, |(_, f)| psnr(f, &reference));
             }
             self.last_reference = Some(reference);
@@ -302,6 +332,25 @@ impl PhotoTest {
                 .filter(|m| m.sharp_after.is_none())
                 .map(|m| m.last_db)
                 .collect();
+            let mut shown: Vec<u64> = counted.iter().filter_map(|m| m.shown_after).collect();
+            shown.sort_unstable();
+            let mut gap: Vec<u64> = counted
+                .iter()
+                .filter_map(|m| Some(m.sharp_after? - m.shown_after?))
+                .collect();
+            gap.sort_unstable();
+            let p50 = |v: &[u64]| {
+                v.get(v.len() / 2)
+                    .map_or("-".into(), |x| (x / 1000).to_string())
+            };
+            let worst = |v: &[u64]| v.last().map_or("-".into(), |x| (x / 1000).to_string());
+            let split = format!(
+                " | there (soft or not) p50 {} ms, worst {}; then sharp p50 {} ms more, worst {}",
+                p50(&shown),
+                worst(&shown),
+                p50(&gap),
+                worst(&gap)
+            );
             let skipped: Vec<&str> = imgs.iter().filter_map(|m| m.skipped).collect();
             let timing = if times.is_empty() {
                 String::new()
@@ -324,7 +373,7 @@ impl PhotoTest {
                 format!(" | not counted {}: {}", skipped.len(), skipped[0])
             };
             out.push_str(&format!(
-                "  {name:<22} {} of {} sharp{timing} | never sharp {}{soft}{skip}\n",
+                "  {name:<22} {} of {} sharp{timing}{split} | never sharp {}{soft}{skip}\n",
                 times.len(),
                 counted.len(),
                 never.len()
@@ -371,7 +420,7 @@ mod tests {
     /// and closes the viewer; it never runs ahead of the clock.
     #[test]
     fn script_runs_in_order() {
-        let mut t = PhotoTest::new(Vec::new());
+        let mut t = PhotoTest::new((false, Vec::new()));
         let first = t.step(1_000);
         assert_eq!(first, vec![Action::Tune(TUNE_PHOTOS, 1)]);
         let mut all = first;
@@ -386,7 +435,7 @@ mod tests {
             .count();
         assert_eq!(refs, IMAGES);
         assert!(all.contains(&Action::Key(RIGHT, true)));
-        assert!(all.contains(&Action::Key(F4, true)));
+        assert!(all.contains(&Action::Key(ESCAPE, true)));
         // Every key that goes down comes up.
         for a in &all {
             if let Action::Key(k, true) = a {
@@ -399,7 +448,7 @@ mod tests {
     #[test]
     fn scores_against_the_reference() {
         let (w, h) = (64, 32);
-        let mut t = PhotoTest::new(vec![("a".into(), vec![])]);
+        let mut t = PhotoTest::new((false, vec![("a".into(), vec![])]));
         let mut now = 0;
         t.step(now);
         let imgs: Vec<(u64, u64, u64)> = t

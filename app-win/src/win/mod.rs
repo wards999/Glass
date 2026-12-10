@@ -35,6 +35,7 @@ mod nvenc;
     clippy::all
 )]
 mod nvenc_sys;
+mod photos;
 mod pipe;
 mod play;
 mod present;
@@ -792,48 +793,6 @@ use glass_core::protocol::{
 /// The photo test's reference (ADR 0042): near-lossless, so what was shown
 /// before it can be scored against it.
 const REFERENCE_QP: u32 = 8;
-
-/// The photo test (ADR 0042): a few of Windows' own wallpaper photos copied
-/// to `%PUBLIC%\Glass\photos\p01.jpg` ..., where the viewer opens them
-/// (readable by every user, whichever account the host runs as).
-fn prepare_photos() {
-    let Ok(public) = std::env::var("PUBLIC") else {
-        return;
-    };
-    let dir = std::path::PathBuf::from(public)
-        .join("Glass")
-        .join("photos");
-    let _ = std::fs::create_dir_all(&dir);
-    let web =
-        std::path::PathBuf::from(std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into()))
-            .join("Web");
-    let mut found: Vec<(std::path::PathBuf, u64)> = Vec::new();
-    let mut stack = vec![(web, 0)];
-    while let Some((d, depth)) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&d) else {
-            continue;
-        };
-        for e in rd.flatten() {
-            let p = e.path();
-            let name = p.to_string_lossy().to_lowercase();
-            if p.is_dir() {
-                // The 4K folder holds one photo at many sizes.
-                if depth < 4 && !name.ends_with("\\4k") {
-                    stack.push((p, depth + 1));
-                }
-            } else if name.ends_with(".jpg") {
-                let size = e.metadata().map(|m| m.len()).unwrap_or(0);
-                if size >= 150_000 && !found.iter().any(|f| f.1 == size) {
-                    found.push((p, size));
-                }
-            }
-        }
-    }
-    found.sort();
-    for (i, (p, _)) in found.iter().take(8).enumerate() {
-        let _ = std::fs::copy(p, dir.join(format!("p{:02}.jpg", i + 1)));
-    }
-}
 
 /// What a host session's capture, encoding and input talk to: the viewer's
 /// connection itself (the in-app host), or the broker over a pipe (the
@@ -2046,9 +2005,9 @@ fn run_session<V: ViewerLink>(
         let first_sharp_after =
             tuned(session, TUNE_FIRST_SHARP_MS, FIRST_SHARP_AFTER_US / 1000) * 1000;
         if trials {
-            if session.tuned(TUNE_PHOTOS) == Some(1) && !photos_made {
+            if let Some(kind) = session.tuned(TUNE_PHOTOS).filter(|_| !photos_made) {
                 photos_made = true;
-                std::thread::spawn(prepare_photos);
+                std::thread::spawn(move || photos::prepare(kind));
             }
             let asked = session.tuned(TUNE_REFERENCE);
             if asked.is_some() && asked != reference_seen && enc.has_last() && session.streaming() {

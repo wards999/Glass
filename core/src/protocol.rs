@@ -117,8 +117,9 @@ pub const TUNE_FIRST_SHARP_MS: u8 = 16;
 /// are scored against. Not a setting.
 pub const TUNE_REFERENCE: u8 = 17;
 /// The photo test: 1 copies a few of Windows' wallpaper photos into
-/// `%PUBLIC%\Glass\photos` (p01.jpg ...), for the viewer to open. Not a
-/// setting.
+/// `%PUBLIC%\Glass\photos` (p01.jpg ...); 2 draws 8 detailed 2700x1800
+/// JPEGs into `%PUBLIC%\Glass\photos-detail` (once; kept). For the viewer
+/// to open. Not a setting.
 pub const TUNE_PHOTOS: u8 = 18;
 /// Keys are below this.
 pub const TUNE_KEYS: u8 = 19;

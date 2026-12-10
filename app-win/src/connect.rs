@@ -97,7 +97,8 @@ pub fn connect(args: &[String]) -> Res<()> {
             "--wait-out-pauses" => opts.wifi_pauses = 1,
             "--compare-pauses" => opts.wifi_pauses = 2,
             "--scorecard" => opts.scorecard = true,
-            "--photos" => opts.photos = Some(Vec::new()),
+            "--photos" => opts.photos = Some((true, Vec::new())),
+            "--photos-wallpapers" => opts.photos = Some((false, Vec::new())),
             "--try" => trials = parse_trials(val()?)?,
             "--no-clipboard" => opts.clipboard = false,
             "--hook-shortcuts" => opts.hook_shortcuts = true,
@@ -190,7 +191,7 @@ pub fn connect(args: &[String]) -> Res<()> {
         // The photo test (ADR 0042): every trial in one session, on the
         // host's real screen.
         prep.hello.caps |= glass_core::protocol::CAP_TRIALS;
-        *p = trials.iter().map(|t| (trial_name(t), t.clone())).collect();
+        p.1 = trials.iter().map(|t| (trial_name(t), t.clone())).collect();
         trials.clear();
     }
     if auto_res {

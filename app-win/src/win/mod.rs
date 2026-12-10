@@ -1090,8 +1090,19 @@ pub fn host_with(args: &[String], ui: HostUi) -> Res<()> {
         }
     }
 
+    let mut mon_now = mon.clone();
     while !stop.load(Ordering::Relaxed) {
-        let mut cap = capture::Capture::start(&gpu, mon, a.desktops)?;
+        // Found afresh by name each time: a session with the virtual display
+        // rearranges the screens, and the old handle no longer captures
+        // (10 Dec: sharing then stopped after every session from the Mac).
+        if let Some(m) = capture::monitors()
+            .ok()
+            .and_then(|v| v.into_iter().find(|m| m.name == mon_now.name))
+        {
+            mon_now = m;
+        }
+        let mon = &mon_now;
+        let mut cap = capture_again(&gpu, mon, a.desktops)?;
         let (w, h) = cap.size();
         let info = StreamInfo {
             codec: CODEC_HEVC,

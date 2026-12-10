@@ -568,9 +568,38 @@
 #define GLASS_TUNE_NACK_WAIT 14
 
 /**
+ * A still picture's quality frame comes only after changes worth this
+ * many KB of video since the last (default 100: a clock ticking or a
+ * pointer blinking doesn't earn one). The photo test's question: JPEGView
+ * redraws a photo with finer resizing a moment after showing it, a change
+ * that may cost less (2026-12-10: some photos never sharpened on QUIETPC).
+ */
+#define GLASS_TUNE_REFINE_MIN_KB 15
+
+/**
+ * A frame after the screen was still this long (ms, default 250) starts a
+ * new picture: sent sharp at once.
+ */
+#define GLASS_TUNE_FIRST_SHARP_MS 16
+
+/**
+ * The photo test (ADR 0042): a new value asks for the last picture again
+ * at once, near-lossless (QP 8), as the reference the pictures before it
+ * are scored against. Not a setting.
+ */
+#define GLASS_TUNE_REFERENCE 17
+
+/**
+ * The photo test: 1 copies a few of Windows' wallpaper photos into
+ * `%PUBLIC%\Glass\photos` (p01.jpg ...), for the viewer to open. Not a
+ * setting.
+ */
+#define GLASS_TUNE_PHOTOS 18
+
+/**
  * Keys are below this.
  */
-#define GLASS_TUNE_KEYS 15
+#define GLASS_TUNE_KEYS 19
 
 /**
  * Default TCP control port; the host's UDP media socket uses the same number.
@@ -670,6 +699,13 @@
  * `TestReply` and closes.
  */
 #define GLASS_CAP_TEST 32
+
+/**
+ * A trial on the real screen (ADR 0042, the photo test): the host
+ * streams its screen as usual and honours `Tune` values, as in a
+ * scorecard session. Hosts that don't know it ignore it.
+ */
+#define GLASS_CAP_TRIALS 64
 
 /**
  * `TestRequest::flags` bits.

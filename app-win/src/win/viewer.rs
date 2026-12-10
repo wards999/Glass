@@ -90,6 +90,9 @@ pub struct Options {
     /// A scorecard session (ADR 0033): the host streams its test scene, this
     /// viewer scores it and ends the session when the scene is over.
     pub scorecard: bool,
+    /// The photo test (ADR 0042, `--photos`): its trials (name, `Tune`
+    /// values); the session ends when it's done.
+    pub photos: Option<Vec<glass_core::phototest::Trial>>,
     /// With the sound off here, the host plays it on its own speakers
     /// (Settings; off: silent on both machines).
     pub sound_on_host: bool,
@@ -288,6 +291,8 @@ struct Shared {
     keys_sent: AtomicU32,
     /// Scoring the host's test scene (ADR 0033).
     scorecard: bool,
+    /// The photo test's trials (ADR 0042).
+    photos: Option<Vec<glass_core::phototest::Trial>>,
     /// This screen's refresh (Hz), and the Rate menu's cap (0: none).
     screen_hz: u32,
     frame_cap: AtomicU32,
@@ -622,6 +627,7 @@ pub fn run(client: Client, prep: Prepared, opts: Options, banner: &str) -> Res<(
         hook: opts.hook_shortcuts,
         game_mouse: AtomicBool::new(opts.game_mouse),
         scorecard: opts.scorecard,
+        photos: opts.photos.clone(),
         screen_hz: hello.refresh_hz as u32,
         frame_cap: AtomicU32::new(0),
         variable_refresh: opts.variable_refresh,
@@ -1348,6 +1354,9 @@ fn render_loop(
         }
     };
     let mut sc: Option<Scorecard> = None;
+    let mut photos = sh.photos.clone().map(glass_core::phototest::PhotoTest::new);
+    // It starts once the picture is coming.
+    let photos_from = clock::now_us() + 3_000_000;
     let mut staging: Option<(ID3D11Texture2D, D3D11_TEXTURE2D_DESC)> = None;
     let mut luma: Vec<u8> = Vec::new();
     let sc_deadline = clock::now_us() + 20_000_000;
@@ -1390,6 +1399,24 @@ fn render_loop(
                     print!("{text}");
                     r.scorecard = Some(text);
                     sh.end("scorecard done");
+                    break;
+                }
+            }
+        }
+        if let Some(p) = photos.as_mut() {
+            let now = clock::now_us();
+            if now >= photos_from {
+                for a in p.step(now) {
+                    match a {
+                        glass_core::phototest::Action::Key(k, down) => c.input_key(k, down),
+                        glass_core::phototest::Action::Tune(k, v) => c.send_tune(k, v),
+                    }
+                }
+                if p.finished(now) {
+                    let text = p.report();
+                    print!("{text}");
+                    r.scorecard = Some(text);
+                    sh.end("photo test done");
                     break;
                 }
             }
@@ -1467,6 +1494,13 @@ fn render_loop(
                         Ok(Some(pic)) => {
                             errors_in_row = 0;
                             no_picture = 0;
+                            if let Some(p) =
+                                photos.as_mut().filter(|p| p.wants_picture(clock::now_us()))
+                            {
+                                if let Ok(w) = read_luma(device, &pic, &mut staging, &mut luma) {
+                                    p.picture(clock::now_us(), &luma, w as usize);
+                                }
+                            }
                             if let Some(s) = sc.as_mut().filter(|s| s.wants_picture(capture)) {
                                 if let Ok(w) = read_luma(device, &pic, &mut staging, &mut luma) {
                                     if w == s.scene.width {

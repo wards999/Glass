@@ -1,0 +1,41 @@
+# 0042: The photo test
+
+Date: 2026-12-10. Status: accepted (the user: "can you automate it with
+sample images?").
+
+## Context
+
+Photos viewed on QUIETPC (in JPEGView, its default viewer) sharpened about
+a quarter of a second late, and some never did, while the scorecard
+(ADR 0033) passed: 6 of 6 sharp, p50 97 ms. The scorecard swaps still test
+cards; real viewers draw a photo in steps (JPEGView shows a quick version,
+then redraws it with finer resizing), and one guess is that the redraw
+costs less than the 100 KB of changes a quality frame waits for. Each
+guess cost a build, and the user found that too slow.
+
+## Decision
+
+- `glass connect HOST --photos [--try "minkb=100,20 sharpafter=250,120"]`
+  (Windows viewer, Windows host): one session on the host's real screen.
+  The viewer copies nothing and opens nothing itself: it asks the host to
+  copy a few of Windows' wallpaper photos into `%PUBLIC%\Glass\photos`
+  (`Tune` 18), opens the first with Win+R in the host's default image
+  viewer, then flicks with the arrow keys, 6 a trial, each held 2.8 s.
+- Scoring: 2 s after each flick the viewer asks for the last picture again
+  near-lossless (QP 8, `Tune` 17), and scores the pictures before it
+  against that (a centre crop of the luma): time to 45 dB, or never.
+- `Hello` cap 64 (`CAP_TRIALS`): `Tune` values count on the real screen,
+  as in a scorecard session. New trial keys: 15 `minkb` (the quality
+  frame's threshold, default 100 KB), 16 `sharpafter` (the stillness that
+  makes a frame a new picture, sent sharp at once, default 250 ms).
+- Trials change in the same session as they go (the host reads `Tune`
+  values live), so a run of several needs no reconnects and no builds.
+
+## Limits
+
+- Windows hosts only so far; the Mac host ignores the keys (the report
+  says no reference came).
+- It measures what the viewer decodes, not what reaches its screen (the
+  scorecard's present timing covers that).
+- Typing assumes a layout where `%`, `/` and letters sit where they do on
+  US and UK keyboards.

@@ -72,6 +72,7 @@ pub fn connect(args: &[String]) -> Res<()> {
         variable_refresh: false,
         pace: false,
         scorecard: false,
+        photos: None,
         sound_on_host: false,
         game_mouse: false,
         sound_steady: false,
@@ -96,6 +97,7 @@ pub fn connect(args: &[String]) -> Res<()> {
             "--wait-out-pauses" => opts.wifi_pauses = 1,
             "--compare-pauses" => opts.wifi_pauses = 2,
             "--scorecard" => opts.scorecard = true,
+            "--photos" => opts.photos = Some(Vec::new()),
             "--try" => trials = parse_trials(val()?)?,
             "--no-clipboard" => opts.clipboard = false,
             "--hook-shortcuts" => opts.hook_shortcuts = true,
@@ -183,6 +185,13 @@ pub fn connect(args: &[String]) -> Res<()> {
     let mut prep = viewer::prepare(mode, opts.full_colour)?;
     if opts.scorecard {
         prep.hello.caps |= glass_core::protocol::CAP_SCORECARD;
+    }
+    if let Some(p) = opts.photos.as_mut() {
+        // The photo test (ADR 0042): every trial in one session, on the
+        // host's real screen.
+        prep.hello.caps |= glass_core::protocol::CAP_TRIALS;
+        *p = trials.iter().map(|t| (trial_name(t), t.clone())).collect();
+        trials.clear();
     }
     if auto_res {
         prep.hello.caps |= glass_core::protocol::CAP_AUTO_RES;
@@ -349,9 +358,9 @@ pub fn debug_keys(args: &[String]) -> Res<()> {
 /// (`TUNE_*` key, value) lists; at most 6.
 fn parse_trials(spec: &str) -> Res<Vec<Vec<(u8, u32)>>> {
     use glass_core::protocol::{
-        TUNE_FILE_CUT, TUNE_LOAD_PCT, TUNE_NACK_WAIT, TUNE_PACE, TUNE_REFINE_AFTER_INPUT_MS,
-        TUNE_REFINE_AFTER_MS, TUNE_REFINE_PASSES, TUNE_SCALE, TUNE_SOUND_LOW, TUNE_SOUND_PRIO,
-        TUNE_SOUND_TAP, TUNE_STILL_QP, TUNE_YIELD,
+        TUNE_FILE_CUT, TUNE_FIRST_SHARP_MS, TUNE_LOAD_PCT, TUNE_NACK_WAIT, TUNE_PACE,
+        TUNE_REFINE_AFTER_INPUT_MS, TUNE_REFINE_AFTER_MS, TUNE_REFINE_MIN_KB, TUNE_REFINE_PASSES,
+        TUNE_SCALE, TUNE_SOUND_LOW, TUNE_SOUND_PRIO, TUNE_SOUND_TAP, TUNE_STILL_QP, TUNE_YIELD,
     };
     let mut combos: Vec<Vec<(u8, u32)>> = vec![Vec::new()];
     for part in spec.split_whitespace() {
@@ -372,9 +381,11 @@ fn parse_trials(spec: &str) -> Res<Vec<Vec<(u8, u32)>>> {
             "soundprio" => TUNE_SOUND_PRIO,
             "scale" => TUNE_SCALE,
             "nackwait" => TUNE_NACK_WAIT,
+            "minkb" => TUNE_REFINE_MIN_KB,
+            "sharpafter" => TUNE_FIRST_SHARP_MS,
             _ => {
                 return Err(format!(
-                "--try: {k}: use qp, wait, input, load, pace, passes, yield, filecut, soundlow, soundtap, soundprio, scale or nackwait"
+                "--try: {k}: use qp, wait, input, load, pace, passes, yield, filecut, soundlow, soundtap, soundprio, scale, nackwait, minkb or sharpafter"
             )
                 .into())
             }
@@ -406,9 +417,9 @@ fn parse_trials(spec: &str) -> Res<Vec<Vec<(u8, u32)>>> {
 
 fn trial_name(c: &[(u8, u32)]) -> String {
     use glass_core::protocol::{
-        TUNE_FILE_CUT, TUNE_LOAD_PCT, TUNE_NACK_WAIT, TUNE_PACE, TUNE_REFINE_AFTER_INPUT_MS,
-        TUNE_REFINE_AFTER_MS, TUNE_REFINE_PASSES, TUNE_SCALE, TUNE_SOUND_LOW, TUNE_SOUND_PRIO,
-        TUNE_SOUND_TAP, TUNE_STILL_QP, TUNE_YIELD,
+        TUNE_FILE_CUT, TUNE_FIRST_SHARP_MS, TUNE_LOAD_PCT, TUNE_NACK_WAIT, TUNE_PACE,
+        TUNE_REFINE_AFTER_INPUT_MS, TUNE_REFINE_AFTER_MS, TUNE_REFINE_MIN_KB, TUNE_REFINE_PASSES,
+        TUNE_SCALE, TUNE_SOUND_LOW, TUNE_SOUND_PRIO, TUNE_SOUND_TAP, TUNE_STILL_QP, TUNE_YIELD,
     };
     c.iter()
         .map(|&(k, v)| {
@@ -426,6 +437,8 @@ fn trial_name(c: &[(u8, u32)]) -> String {
                 TUNE_SOUND_PRIO => "soundprio",
                 TUNE_SCALE => "scale",
                 TUNE_NACK_WAIT => "nackwait",
+                TUNE_REFINE_MIN_KB => "minkb",
+                TUNE_FIRST_SHARP_MS => "sharpafter",
                 _ => "?",
             };
             format!("{n}={v}")

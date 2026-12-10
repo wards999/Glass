@@ -22,6 +22,7 @@ pub mod packet;
 pub mod pairing;
 pub mod pause_ab;
 pub mod phaselock;
+pub mod phototest;
 pub mod protocol;
 pub mod qos;
 pub mod ratecontrol;

@@ -1030,6 +1030,7 @@ fn connect_worker(
                     variable_refresh: false,
                     pace: false,
                     scorecard: false,
+                    photos: None,
                     sound_on_host: false,
                     // On: it only acts while a game holds the pointer (8 Dec).
                     game_mouse: true,

@@ -103,8 +103,25 @@ pub const TUNE_SOUND_PRIO: u8 = 13;
 /// before, the default): `Reassembler::set_wait_out_pauses`. Viewer-side
 /// only (also a Settings switch); hosts ignore it.
 pub const TUNE_NACK_WAIT: u8 = 14;
+/// A still picture's quality frame comes only after changes worth this
+/// many KB of video since the last (default 100: a clock ticking or a
+/// pointer blinking doesn't earn one). The photo test's question: JPEGView
+/// redraws a photo with finer resizing a moment after showing it, a change
+/// that may cost less (2026-12-10: some photos never sharpened on QUIETPC).
+pub const TUNE_REFINE_MIN_KB: u8 = 15;
+/// A frame after the screen was still this long (ms, default 250) starts a
+/// new picture: sent sharp at once.
+pub const TUNE_FIRST_SHARP_MS: u8 = 16;
+/// The photo test (ADR 0042): a new value asks for the last picture again
+/// at once, near-lossless (QP 8), as the reference the pictures before it
+/// are scored against. Not a setting.
+pub const TUNE_REFERENCE: u8 = 17;
+/// The photo test: 1 copies a few of Windows' wallpaper photos into
+/// `%PUBLIC%\Glass\photos` (p01.jpg ...), for the viewer to open. Not a
+/// setting.
+pub const TUNE_PHOTOS: u8 = 18;
 /// Keys are below this.
-pub const TUNE_KEYS: u8 = 15;
+pub const TUNE_KEYS: u8 = 19;
 
 /// Default TCP control port; the host's UDP media socket uses the same number.
 pub const DEFAULT_PORT: u16 = 47800;
@@ -393,6 +410,10 @@ pub const CAP_AUTO_RES: u8 = 16;
 /// Not a session (v23, ADR 0038): a `TestRequest` follows; the host answers
 /// `TestReply` and closes.
 pub const CAP_TEST: u8 = 32;
+/// A trial on the real screen (ADR 0042, the photo test): the host
+/// streams its screen as usual and honours `Tune` values, as in a
+/// scorecard session. Hosts that don't know it ignore it.
+pub const CAP_TRIALS: u8 = 64;
 
 /// `TestRequest::flags` bits.
 /// A scorecard session (ends by itself after about 35 s).

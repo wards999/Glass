@@ -1,0 +1,426 @@
+//! The photo test (ADR 0042): how quickly photos sharpen in the host's own
+//! image viewer, the way someone flicking through pictures sees it, with
+//! the sharpening rules' trial values compared in one run.
+//!
+//! The scorecard (ADR 0033) streams a test scene the viewer knows, so it
+//! can score every picture against the original. A real app's picture isn't
+//! known to the viewer, so here the host is asked, once each photo has
+//! settled, for a near-lossless copy of what's on its screen (`Tune`
+//! [`TUNE_REFERENCE`]): every picture shown before it is scored against that.
+//!
+//! The run, driven from the viewer with ordinary input:
+//! - the host copies a few of Windows' own wallpaper photos into
+//!   `%PUBLIC%\Glass\photos` ([`TUNE_PHOTOS`]);
+//! - Win+R, `%public%/glass/photos/p01.jpg`, Enter: the first opens in the
+//!   host's default image viewer;
+//! - for each trial: its values, then [`IMAGES`] flicks with the arrow keys
+//!   (three on, three back, so it never runs off the end of the folder),
+//!   each held [`IMAGE_US`];
+//! - Alt+F4 closes the viewer.
+//!
+//! Hosts that don't know the keys ignore them; the report then says no
+//! reference came.
+
+use crate::protocol::{TUNE_PHOTOS, TUNE_REFERENCE};
+/// "Visually lossless" (SPEC §0), here against the near-lossless copy.
+use crate::scorecard::SHARP_DB;
+use std::collections::VecDeque;
+
+/// Flicks a trial.
+const IMAGES: usize = 6;
+/// Each photo is held this long...
+const IMAGE_US: u64 = 2_800_000;
+/// ...the reference is asked for this long after the flick...
+const REFERENCE_AFTER_US: u64 = 2_000_000;
+/// ...and the first picture this long after asking is taken as it (the
+/// pictures in between are neither: one may still be on its way).
+const REFERENCE_SETTLE_US: u64 = 250_000;
+/// Two settled pictures this close are the same photo (the flick didn't
+/// move on): not counted.
+const SAME_DB: f64 = 40.0;
+
+/// A trial: its name and `Tune` values.
+pub type Trial = (String, Vec<(u8, u32)>);
+
+/// What the viewer should do now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Action {
+    /// A HID key, down or up.
+    Key(u8, bool),
+    /// A `Tune` to the host.
+    Tune(u8, u32),
+}
+
+const LEFT_GUI: u8 = 0xE3;
+const LEFT_SHIFT: u8 = 0xE1;
+const LEFT_ALT: u8 = 0xE2;
+const KEY_R: u8 = 0x15;
+const ENTER: u8 = 0x28;
+const F4: u8 = 0x3D;
+const RIGHT: u8 = 0x4F;
+const LEFT: u8 = 0x50;
+/// What's typed into Run: forward slashes and `%public%` because their keys
+/// are the same on US and UK layouts (`\` and `:` aren't, or need more).
+const OPEN: &str = "%public%/glass/photos/p01.jpg";
+
+/// A character's HID key and whether it needs Shift (the few `OPEN` uses).
+fn hid_of(c: char) -> Option<(u8, bool)> {
+    Some(match c {
+        'a'..='z' => (0x04 + (c as u8 - b'a'), false),
+        '1'..='9' => (0x1E + (c as u8 - b'1'), false),
+        '0' => (0x27, false),
+        '%' => (0x22, true),
+        '/' => (0x38, false),
+        '.' => (0x37, false),
+        _ => return None,
+    })
+}
+
+struct Image {
+    trial: usize,
+    key_at: u64,
+    ref_at: u64,
+    end_at: u64,
+    /// (µs after the flick, centre crop of the luma).
+    frames: Vec<(u64, Vec<u8>)>,
+    reference: Option<Vec<u8>>,
+    scored: bool,
+    /// Sharp this long after the flick; `None`: never.
+    sharp_after: Option<u64>,
+    /// The last picture before the reference, against it (dB).
+    last_db: f64,
+    /// No reference came, or the photo didn't change: not counted.
+    skipped: Option<&'static str>,
+}
+
+pub struct PhotoTest {
+    trials: Vec<Trial>,
+    script: VecDeque<(u64, Action)>,
+    images: Vec<Image>,
+    end_at: u64,
+    started: bool,
+    crop: Option<(usize, usize, usize, usize)>,
+    last_reference: Option<Vec<u8>>,
+}
+
+impl PhotoTest {
+    /// `trials`: (name, `Tune` values) each; none runs the defaults once.
+    pub fn new(trials: Vec<Trial>) -> Self {
+        let trials = if trials.is_empty() {
+            vec![("defaults".to_string(), Vec::new())]
+        } else {
+            trials
+        };
+        Self {
+            trials,
+            script: VecDeque::new(),
+            images: Vec::new(),
+            end_at: u64::MAX,
+            started: false,
+            crop: None,
+            last_reference: None,
+        }
+    }
+
+    fn plan(&mut self, t0: u64) {
+        let mut s: Vec<(u64, Action)> = Vec::new();
+        s.push((t0, Action::Tune(TUNE_PHOTOS, 1)));
+        let mut t = t0 + 2_500_000;
+        for a in [
+            Action::Key(LEFT_GUI, true),
+            Action::Key(KEY_R, true),
+            Action::Key(KEY_R, false),
+            Action::Key(LEFT_GUI, false),
+        ] {
+            s.push((t, a));
+            t += 30_000;
+        }
+        t += 800_000; // the Run box opening
+        for c in OPEN.chars() {
+            let Some((hid, shift)) = hid_of(c) else {
+                continue;
+            };
+            if shift {
+                s.push((t, Action::Key(LEFT_SHIFT, true)));
+            }
+            s.push((t + 5_000, Action::Key(hid, true)));
+            s.push((t + 20_000, Action::Key(hid, false)));
+            if shift {
+                s.push((t + 25_000, Action::Key(LEFT_SHIFT, false)));
+            }
+            t += 40_000;
+        }
+        s.push((t, Action::Key(ENTER, true)));
+        s.push((t + 20_000, Action::Key(ENTER, false)));
+        t += 4_000_000; // the viewer opening
+        let mut reference = 0u32;
+        for (i, (_, values)) in self.trials.iter().enumerate() {
+            for &(k, v) in values {
+                s.push((t, Action::Tune(k, v)));
+            }
+            t += 500_000;
+            for n in 0..IMAGES {
+                let key = if n < IMAGES / 2 { RIGHT } else { LEFT };
+                s.push((t, Action::Key(key, true)));
+                s.push((t + 30_000, Action::Key(key, false)));
+                reference += 1;
+                s.push((
+                    t + REFERENCE_AFTER_US,
+                    Action::Tune(TUNE_REFERENCE, reference),
+                ));
+                self.images.push(Image {
+                    trial: i,
+                    key_at: t,
+                    ref_at: t + REFERENCE_AFTER_US,
+                    end_at: t + IMAGE_US,
+                    frames: Vec::new(),
+                    reference: None,
+                    scored: false,
+                    sharp_after: None,
+                    last_db: 0.0,
+                    skipped: None,
+                });
+                t += IMAGE_US;
+            }
+        }
+        for a in [
+            Action::Key(LEFT_ALT, true),
+            Action::Key(F4, true),
+            Action::Key(F4, false),
+            Action::Key(LEFT_ALT, false),
+        ] {
+            s.push((t, a));
+            t += 30_000;
+        }
+        self.end_at = t + 1_000_000;
+        s.sort_by_key(|x| x.0);
+        self.script = s.into();
+    }
+
+    /// Call often (every few ms): what to do now. The run starts on the
+    /// first call.
+    pub fn step(&mut self, now: u64) -> Vec<Action> {
+        if !self.started {
+            self.started = true;
+            self.plan(now);
+        }
+        let mut out = Vec::new();
+        while self.script.front().is_some_and(|x| x.0 <= now) {
+            out.push(self.script.pop_front().unwrap().1);
+        }
+        self.score_due(now);
+        out
+    }
+
+    pub fn finished(&self, now: u64) -> bool {
+        self.started && now >= self.end_at
+    }
+
+    /// A decoded picture is wanted (copying one back from the GPU costs).
+    pub fn wants_picture(&self, now: u64) -> bool {
+        self.images
+            .iter()
+            .any(|i| !i.scored && now >= i.key_at && now < i.end_at)
+    }
+
+    /// A decoded picture's luma (`width` bytes a row) at `now`.
+    pub fn picture(&mut self, now: u64, luma: &[u8], width: usize) {
+        if width == 0 || luma.len() < width {
+            return;
+        }
+        let height = luma.len() / width;
+        let (cx, cy, cw, ch) = *self.crop.get_or_insert_with(|| {
+            let cw = (width / 2).min(768);
+            let ch = (height / 2).min(432);
+            ((width - cw) / 2, (height - ch) / 2, cw, ch)
+        });
+        if cx + cw > width || cy + ch > height {
+            return; // another size since: not comparable
+        }
+        let Some(img) = self
+            .images
+            .iter_mut()
+            .find(|i| !i.scored && now >= i.key_at && now < i.end_at)
+        else {
+            return;
+        };
+        let mut crop = Vec::with_capacity(cw * ch);
+        for y in cy..cy + ch {
+            crop.extend_from_slice(&luma[y * width + cx..y * width + cx + cw]);
+        }
+        if now >= img.ref_at + REFERENCE_SETTLE_US {
+            img.reference = Some(crop);
+        } else if now < img.ref_at {
+            img.frames.push((now - img.key_at, crop));
+        }
+    }
+
+    fn score_due(&mut self, now: u64) {
+        for img in self.images.iter_mut() {
+            if img.scored || now < img.end_at {
+                continue;
+            }
+            img.scored = true;
+            let frames = std::mem::take(&mut img.frames);
+            let Some(reference) = img.reference.take() else {
+                img.skipped = Some("no reference came");
+                continue;
+            };
+            let unchanged = self
+                .last_reference
+                .as_ref()
+                .is_some_and(|prev| psnr(prev, &reference) > SAME_DB);
+            if unchanged {
+                img.skipped = Some("the photo didn't change");
+            } else {
+                img.sharp_after = frames
+                    .iter()
+                    .find(|(_, f)| psnr(f, &reference) >= SHARP_DB)
+                    .map(|(t, _)| *t);
+                img.last_db = frames.last().map_or(0.0, |(_, f)| psnr(f, &reference));
+            }
+            self.last_reference = Some(reference);
+        }
+    }
+
+    /// The results, a line a trial.
+    pub fn report(&self) -> String {
+        let mut out = format!(
+            "photos (ADR 0042): {IMAGES} flicks a setting in the host's own image viewer; sharp = {SHARP_DB:.0} dB against a near-lossless copy of the settled photo\n"
+        );
+        for (i, (name, _)) in self.trials.iter().enumerate() {
+            let imgs: Vec<&Image> = self
+                .images
+                .iter()
+                .filter(|m| m.trial == i && m.scored)
+                .collect();
+            let counted: Vec<&&Image> = imgs.iter().filter(|m| m.skipped.is_none()).collect();
+            let mut times: Vec<u64> = counted.iter().filter_map(|m| m.sharp_after).collect();
+            times.sort_unstable();
+            let never: Vec<f64> = counted
+                .iter()
+                .filter(|m| m.sharp_after.is_none())
+                .map(|m| m.last_db)
+                .collect();
+            let skipped: Vec<&str> = imgs.iter().filter_map(|m| m.skipped).collect();
+            let timing = if times.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    ", after p50 {} ms, worst {} ms",
+                    times[times.len() / 2] / 1000,
+                    times[times.len() - 1] / 1000
+                )
+            };
+            let soft = if never.is_empty() {
+                String::new()
+            } else {
+                let worst = never.iter().cloned().fold(f64::INFINITY, f64::min);
+                format!(" (left at {worst:.1} dB or better)")
+            };
+            let skip = if skipped.is_empty() {
+                String::new()
+            } else {
+                format!(" | not counted {}: {}", skipped.len(), skipped[0])
+            };
+            out.push_str(&format!(
+                "  {name:<22} {} of {} sharp{timing} | never sharp {}{soft}{skip}\n",
+                times.len(),
+                counted.len(),
+                never.len()
+            ));
+        }
+        out
+    }
+}
+
+/// PSNR (dB) of two same-size luma crops; 99 if identical.
+fn psnr(a: &[u8], b: &[u8]) -> f64 {
+    let n = a.len().min(b.len());
+    if n == 0 {
+        return 0.0;
+    }
+    let sum: u64 = a[..n]
+        .iter()
+        .zip(&b[..n])
+        .map(|(&x, &y)| {
+            let d = x as i64 - y as i64;
+            (d * d) as u64
+        })
+        .sum();
+    if sum == 0 {
+        return 99.0;
+    }
+    10.0 * (255.0f64 * 255.0 / (sum as f64 / n as f64)).log10()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn picture(w: usize, h: usize, seed: u8, noise: u8) -> Vec<u8> {
+        (0..w * h)
+            .map(|i| {
+                let base = ((i * 7 + seed as usize * 31) % 200) as u8 + 20;
+                base.wrapping_add(if i % 3 == 0 { noise } else { 0 })
+            })
+            .collect()
+    }
+
+    /// The script opens the photo, flicks, asks for a reference each time,
+    /// and closes the viewer; it never runs ahead of the clock.
+    #[test]
+    fn script_runs_in_order() {
+        let mut t = PhotoTest::new(Vec::new());
+        let first = t.step(1_000);
+        assert_eq!(first, vec![Action::Tune(TUNE_PHOTOS, 1)]);
+        let mut all = first;
+        let mut now = 1_000;
+        while !t.finished(now) {
+            now += 10_000;
+            all.extend(t.step(now));
+        }
+        let refs = all
+            .iter()
+            .filter(|a| matches!(a, Action::Tune(k, _) if *k == TUNE_REFERENCE))
+            .count();
+        assert_eq!(refs, IMAGES);
+        assert!(all.contains(&Action::Key(RIGHT, true)));
+        assert!(all.contains(&Action::Key(F4, true)));
+        // Every key that goes down comes up.
+        for a in &all {
+            if let Action::Key(k, true) = a {
+                assert!(all.contains(&Action::Key(*k, false)), "{k:#x}");
+            }
+        }
+    }
+
+    /// A photo that sharpens is timed; one that stays soft is "never".
+    #[test]
+    fn scores_against_the_reference() {
+        let (w, h) = (64, 32);
+        let mut t = PhotoTest::new(vec![("a".into(), vec![])]);
+        let mut now = 0;
+        t.step(now);
+        let imgs: Vec<(u64, u64, u64)> = t
+            .images
+            .iter()
+            .map(|i| (i.key_at, i.ref_at, i.end_at))
+            .collect();
+        for (n, &(key, ref_at, end)) in imgs.iter().enumerate() {
+            let sharp = picture(w, h, n as u8, 0);
+            let soft = picture(w, h, n as u8, 9);
+            // Soft at first; sharp 300 ms in, except the second photo.
+            t.picture(key + 50_000, &soft, w);
+            if n != 1 {
+                t.picture(key + 300_000, &sharp, w);
+            }
+            t.picture(ref_at + REFERENCE_SETTLE_US + 10_000, &sharp, w);
+            now = end;
+            t.step(now);
+        }
+        let r = t.report();
+        assert!(r.contains("5 of 6 sharp, after p50 300 ms"), "{r}");
+        assert!(r.contains("never sharp 1"), "{r}");
+    }
+}

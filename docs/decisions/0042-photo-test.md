@@ -92,3 +92,15 @@ guess cost a build, and the user found that too slow.
   Home, End) don't hold the quality frame back, typing still does
   (`InputAction::is_typing`). Detailed photos on QUIETPC: 2/6 -> 6/6
   sharp, p50 458 -> 331 ms.
+
+## Update (m5-test137): the photo's own frame sharp (trial)
+
+- With m5-test136 every detailed photo on QUIETPC ended sharp, but the
+  timeline still showed it coarse (~27 dB) for ~120 ms first. A flick's
+  first change is JPEGView's title; the first-sharp rule (the frame after
+  a still spell goes sharp) spends itself on that, and the photo, 20-40
+  ms later, waits for the refine. Trial `sharpbig` (KB): within 200 ms of
+  that first change, the first frame at least this big gets its quality
+  frame right behind it. Off by default. Here (this PC as its own host,
+  whose viewer changes the photo first) it changed nothing, as expected:
+  sharp p50 177 -> 171 ms.

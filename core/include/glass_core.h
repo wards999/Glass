@@ -632,9 +632,18 @@
 #define GLASS_TUNE_FILE_RTT 20
 
 /**
+ * A new picture's own frame sharp (trial, m5-test137; KB, 0 = off): within
+ * 200 ms of the first change after a still spell, the first frame this big
+ * gets its quality frame right behind it. The first change is often small
+ * (an image viewer's title), so the first-sharp rule spent itself on that
+ * and the photo came coarse, sharpened ~120 ms later (QUIETPC, m5-test136).
+ */
+#define GLASS_TUNE_SHARP_BIG_KB 21
+
+/**
  * Keys are below this.
  */
-#define GLASS_TUNE_KEYS 21
+#define GLASS_TUNE_KEYS 22
 
 /**
  * Default TCP control port; the host's UDP media socket uses the same number.

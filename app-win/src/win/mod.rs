@@ -392,6 +392,9 @@ const REFINE_MIN_CHANGE: usize = 100_000;
 /// first frame came coarse (27 dB) and under the total, and was never
 /// sharpened; QUIETPC's photo test at 10 KB: 6/6 sharp.
 const REFINE_BIG_FRAME: usize = 10_000;
+/// The `TUNE_SHARP_BIG_KB` trial: how long after the first change after a
+/// still spell a big frame still counts as the new picture.
+const SHARP_BIG_WINDOW_US: u64 = 200_000;
 /// ...one high-quality keyframe of the last picture (m5-test22: three
 /// passes at the normal per-frame budget never sharpened photos)...
 const REFINE_PASSES: u32 = 1;
@@ -792,7 +795,7 @@ pub fn broker_cli(args: &[String]) -> Res<()> {
 
 use glass_core::protocol::{
     TUNE_FIRST_SHARP_MS, TUNE_LOAD_PCT, TUNE_PHOTOS, TUNE_REFERENCE, TUNE_REFINE_AFTER_INPUT_MS,
-    TUNE_REFINE_AFTER_MS, TUNE_REFINE_MIN_KB, TUNE_STILL_QP,
+    TUNE_REFINE_AFTER_MS, TUNE_REFINE_MIN_KB, TUNE_SHARP_BIG_KB, TUNE_STILL_QP,
 };
 
 /// The photo test's reference (ADR 0042): near-lossless, so what was shown
@@ -1976,6 +1979,10 @@ fn run_session<V: ViewerLink>(
     // What the changes since the last one cost: a clock ticking or a pointer
     // blinking (a few KB) doesn't need a sharp copy; a photo opening does.
     let mut changed_bytes = 0usize;
+    // The sharp-big trial: until when a big frame is the new picture, and
+    // whether it has had its quality frame.
+    let mut big_window_until = 0u64;
+    let mut big_sent = false;
     // The photo test (ADR 0042): the last reference asked for, photos made.
     let mut reference_seen: Option<u32> = None;
     let mut photos_made = false;
@@ -2008,6 +2015,7 @@ fn run_session<V: ViewerLink>(
         // Trial values (the scorecard and the photo test), as they come.
         let min_change =
             tuned(session, TUNE_REFINE_MIN_KB, REFINE_MIN_CHANGE as u64 / 1000) as usize * 1000;
+        let sharp_big = tuned(session, TUNE_SHARP_BIG_KB, 0) as usize * 1000;
         let first_sharp_after =
             tuned(session, TUNE_FIRST_SHARP_MS, FIRST_SHARP_AFTER_US / 1000) * 1000;
         if trials {
@@ -2347,6 +2355,7 @@ fn run_session<V: ViewerLink>(
             let idr = std::mem::take(&mut pending_idr);
             let input_seq = session.input_seq();
             sent_sharp = false;
+            let mut frame_bytes = 0usize;
             let enc_at = clock::now_us();
             enc.encode(&tex, arrival as i64, idr, |data, key, _| {
                 // Real changes count. A keyframe the viewer asked for isn't
@@ -2354,6 +2363,7 @@ fn run_session<V: ViewerLink>(
                 // it earns a new one (m5-test46).
                 if !key {
                     changed_bytes += data.len();
+                    frame_bytes += data.len();
                     if data.len() >= REFINE_BIG_FRAME {
                         changed_bytes = changed_bytes.max(min_change);
                     }
@@ -2373,7 +2383,20 @@ fn run_session<V: ViewerLink>(
             // picture before on the viewer in 4 of 6 changes, m5-test49's
             // first try, though the stream decoded right elsewhere; the
             // quality frame's own path has been reliable throughout.)
-            if std::mem::take(&mut first_sharp) && enc.has_last() {
+            let was_first = std::mem::take(&mut first_sharp);
+            if was_first {
+                big_window_until = arrival + SHARP_BIG_WINDOW_US;
+                big_sent = false;
+            }
+            let big = sharp_big > 0
+                && !was_first
+                && !big_sent
+                && arrival < big_window_until
+                && frame_bytes >= sharp_big;
+            if big {
+                big_sent = true;
+            }
+            if (was_first || big) && enc.has_last() {
                 let qp = tuned(
                     session,
                     TUNE_STILL_QP,

@@ -58,3 +58,15 @@ guess cost a build, and the user found that too slow.
   reference itself). The report also gives when the photo was first there
   (30 dB), and how much later it was sharp.
 - `GLASS_PHOTO_DUMP=<folder>` saves each reference as a PGM.
+
+## Update (m5-test133): the user's own photos, sent automatically
+
+- `--photos-own FOLDER` (a folder on the viewer, 4-8 pictures: jpg, png,
+  webp ...): the viewer copies them as p01.<ext> ... and sends them at the
+  start through the session's file copy, as a paste would; the host keeps
+  them in `%PUBLIC%\Glass\mine` (emptied at the start of each trials
+  session) and the run opens p01 once they're all there. Nothing to copy
+  by hand. A host before m5-test133 doesn't take them: the viewer gives up
+  after a minute.
+- In a trials session (`CAP_TRIALS`) file messages stay with the session's
+  link, as in a scorecard session: the host's clipboard isn't involved.

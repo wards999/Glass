@@ -1356,7 +1356,15 @@ fn render_loop(
     let mut sc: Option<Scorecard> = None;
     let mut photos = sh.photos.clone().map(glass_core::phototest::PhotoTest::new);
     // It starts once the picture is coming.
-    let photos_from = clock::now_us() + 3_000_000;
+    let mut photos_from = clock::now_us() + 3_000_000;
+    // The viewer's own photos go to the host first (the session's file
+    // copy); the test starts once they're there (a host before m5-test133
+    // doesn't take them: given up on after a minute).
+    let mut uploading: Option<u64> = None;
+    if let Some((glass_core::phototest::Source::Own(files), _)) = &sh.photos {
+        c.send_files(files.clone());
+        uploading = Some(clock::now_us());
+    }
     let mut staging: Option<(ID3D11Texture2D, D3D11_TEXTURE2D_DESC)> = None;
     let mut luma: Vec<u8> = Vec::new();
     let sc_deadline = clock::now_us() + 20_000_000;
@@ -1401,6 +1409,24 @@ fn render_loop(
                     sh.end("scorecard done");
                     break;
                 }
+            }
+        }
+        if let (Some(since), Some(_)) = (uploading, photos.as_ref()) {
+            let now = clock::now_us();
+            let pr = c.clip_progress();
+            if pr.out_total > 0 && pr.out_done >= pr.out_total {
+                println!(
+                    "photos: {} MB sent to the host in {:.1} s",
+                    pr.out_total / 1_000_000,
+                    (now - since) as f64 / 1e6
+                );
+                uploading = None;
+                photos_from = now + 1_000_000;
+            } else if now - since > 60_000_000 {
+                sh.end("the host didn't take the photos (it needs m5-test133 or later)");
+                break;
+            } else {
+                photos_from = u64::MAX;
             }
         }
         if let Some(p) = photos.as_mut() {

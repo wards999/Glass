@@ -33,6 +33,7 @@ use crate::win::viewer::{self, Options};
 use glass_core::identity::{default_dir, fingerprint_short};
 use glass_core::keymap::PcModifierRule;
 use glass_core::net::{pair_begin, Client, ConnectError};
+use glass_core::phototest::Source;
 use glass_core::protocol::DEFAULT_PORT;
 use std::error::Error;
 use std::io::{BufRead, Write};
@@ -97,8 +98,15 @@ pub fn connect(args: &[String]) -> Res<()> {
             "--wait-out-pauses" => opts.wifi_pauses = 1,
             "--compare-pauses" => opts.wifi_pauses = 2,
             "--scorecard" => opts.scorecard = true,
-            "--photos" => opts.photos = Some((true, Vec::new())),
-            "--photos-wallpapers" => opts.photos = Some((false, Vec::new())),
+            "--photos" => opts.photos = Some((Source::Detail, Vec::new())),
+            "--photos-wallpapers" => opts.photos = Some((Source::Wallpapers, Vec::new())),
+            "--photos-own" => {
+                // A folder on this PC: its pictures are sent to the host.
+                let f = val()?.clone();
+                let files = glass_core::phototest::own_photos(std::path::Path::new(&f))
+                    .map_err(|e| format!("--photos-own {f}: {e}"))?;
+                opts.photos = Some((Source::Own(files), Vec::new()))
+            }
             "--try" => trials = parse_trials(val()?)?,
             "--no-clipboard" => opts.clipboard = false,
             "--hook-shortcuts" => opts.hook_shortcuts = true,

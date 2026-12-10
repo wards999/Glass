@@ -621,6 +621,9 @@ struct HostShared {
     /// A scorecard session (ADR 0033): file messages stay with this link
     /// (no app clipboard), for the file part.
     scorecard: bool,
+    /// A trials session (the photo test, ADR 0042): the same, for the
+    /// viewer's photos.
+    trials: bool,
     /// Clipboard and files, both ways (M5c).
     clip: Arc<crate::clipboard::ClipLink>,
     /// The viewer's packet loss, parts per million (M4: sizes the FEC).
@@ -1040,6 +1043,7 @@ impl HostListener {
             pace_period_ns: AtomicU32::new(0),
             pace_shift_us: std::sync::atomic::AtomicI32::new(0),
             scorecard: viewer.caps & crate::protocol::CAP_SCORECARD != 0,
+            trials: viewer.caps & crate::protocol::CAP_TRIALS != 0,
             clip: Arc::new(crate::clipboard::ClipLink::new(Some(frame_writer(
                 ch.writer.clone(),
             )))),
@@ -1060,6 +1064,8 @@ impl HostListener {
         });
         if shared.scorecard {
             crate::scorecard::host_take_test_files(Arc::downgrade(&shared.clip));
+        } else if shared.trials {
+            crate::phototest::host_take_photos(Arc::downgrade(&shared.clip));
         }
         let mut threads = Vec::new();
         let tx = Arc::new(Mutex::new(VideoTx {
@@ -1227,7 +1233,8 @@ impl HostListener {
                         | Message::FileRequest(_)
                         | Message::FileRate(_) => {
                             let relay = lock(&sh.clip_relay);
-                            if let Some(to) = relay.as_ref().filter(|_| !sh.scorecard) {
+                            if let Some(to) = relay.as_ref().filter(|_| !sh.scorecard && !sh.trials)
+                            {
                                 let mut f = Vec::new();
                                 if crate::clipboard::encode_message(&m, &mut f) {
                                     to(&f);

@@ -45,9 +45,110 @@ const SHOWN_DB: f64 = 30.0;
 
 /// A trial: its name and `Tune` values.
 pub type Trial = (String, Vec<(u8, u32)>);
-/// A run: detailed pictures (made on the host, 2700x1800) or Windows'
-/// wallpapers, and its trials.
-pub type Plan = (bool, Vec<Trial>);
+/// Which pictures.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Source {
+    /// Windows' wallpapers, copied on the host (`Tune` 18 = 1).
+    Wallpapers,
+    /// Detailed 2700x1800 JPEGs drawn on the host (`Tune` 18 = 2).
+    Detail,
+    /// Photos from a folder on the viewer, sent to the host at the start
+    /// (the session's file copy, as a paste would) as p01.<ext> ...: these
+    /// copies, made on the viewer in a temporary folder.
+    Own(Vec<std::path::PathBuf>),
+}
+
+/// A run: its pictures and trials.
+pub type Plan = (Source, Vec<Trial>);
+
+/// The viewer: copies of up to 8 pictures from `folder` (by name), named
+/// p01.<ext> ... in a new temporary folder, ready to send.
+pub fn own_photos(folder: &std::path::Path) -> std::io::Result<Vec<std::path::PathBuf>> {
+    let mut found: Vec<std::path::PathBuf> = std::fs::read_dir(folder)?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.extension().is_some_and(|x| {
+                let x = x.to_string_lossy().to_lowercase();
+                [
+                    "jpg", "jpeg", "png", "webp", "bmp", "tif", "tiff", "gif", "heic",
+                ]
+                .contains(&x.as_str())
+            })
+        })
+        .collect();
+    found.sort();
+    found.truncate(8);
+    if found.len() < 4 {
+        return Err(std::io::Error::other(format!(
+            "{} has {} pictures; the test flicks 3 on and 3 back, so it needs 4 or more",
+            folder.display(),
+            found.len()
+        )));
+    }
+    let dir = std::env::temp_dir().join(format!("glass-photos-{}", crate::clock::now_us()));
+    std::fs::create_dir_all(&dir)?;
+    let mut out = Vec::new();
+    for (i, p) in found.iter().enumerate() {
+        let ext = p.extension().unwrap().to_string_lossy().to_lowercase();
+        let to = dir.join(format!("p{:02}.{ext}", i + 1));
+        std::fs::copy(p, &to)?;
+        out.push(to);
+    }
+    Ok(out)
+}
+
+/// Where the host keeps the viewer's photos: `%PUBLIC%\Glass\mine` (any
+/// user can read it, whichever account the host runs as).
+fn mine_dir() -> std::path::PathBuf {
+    match std::env::var_os("PUBLIC") {
+        Some(p) => std::path::PathBuf::from(p).join("Glass").join("mine"),
+        None => std::env::temp_dir().join("glass-mine"),
+    }
+}
+
+/// Files in `dir`'s folders, moved up into it.
+fn lift_files(dir: &std::path::Path) {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for sub in rd.flatten().map(|e| e.path()).filter(|p| p.is_dir()) {
+        if let Ok(files) = std::fs::read_dir(&sub) {
+            for f in files.flatten() {
+                let _ = std::fs::rename(f.path(), dir.join(f.file_name()));
+            }
+        }
+        let _ = std::fs::remove_dir_all(&sub);
+    }
+}
+
+/// Host, in a trials session (`CAP_TRIALS`): take the photos the viewer
+/// sends into [`mine_dir`] (emptied first: only this run's), and keep
+/// them. Ends with the session (or after 15 minutes).
+pub fn host_take_photos(clip: std::sync::Weak<crate::clipboard::ClipLink>) {
+    let _ = std::thread::Builder::new()
+        .name("glass-photos-take".into())
+        .spawn(move || {
+            let until = crate::clock::now_us() + 900_000_000;
+            let dir = mine_dir();
+            let _ = std::fs::remove_dir_all(&dir);
+            let _ = std::fs::create_dir_all(&dir);
+            if let Some(c) = clip.upgrade() {
+                c.set_file_dir(Some(dir.clone()));
+            }
+            while crate::clock::now_us() < until {
+                let Some(c) = clip.upgrade() else { break };
+                if let Some(o) = c.take_offer() {
+                    let _ = c.fetch_wait(o.id, std::time::Duration::from_secs(180));
+                    // A paste lands in a folder of its own: up into `dir`,
+                    // where the viewer opens p01.
+                    lift_files(&dir);
+                }
+                drop(c);
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        });
+}
 
 /// What the viewer should do now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,6 +181,7 @@ fn hid_of(c: char) -> Option<(u8, bool)> {
         '/' => (0x38, false),
         '.' => (0x37, false),
         '-' => (0x2D, false),
+        '_' => (0x2D, true),
         _ => return None,
     })
 }
@@ -115,12 +217,12 @@ pub struct PhotoTest {
     /// `GLASS_PHOTO_DUMP` (a folder): each reference's whole picture saved
     /// as a PGM, to see what the host showed.
     dump: Option<std::path::PathBuf>,
-    detail: bool,
+    source: Source,
 }
 
 impl PhotoTest {
     /// `trials`: (name, `Tune` values) each; none runs the defaults once.
-    pub fn new((detail, trials): Plan) -> Self {
+    pub fn new((source, trials): Plan) -> Self {
         let trials = if trials.is_empty() {
             vec![("defaults".to_string(), Vec::new())]
         } else {
@@ -135,20 +237,37 @@ impl PhotoTest {
             crop: None,
             last_reference: None,
             dump: std::env::var_os("GLASS_PHOTO_DUMP").map(Into::into),
-            detail,
+            source,
         }
     }
 
     fn plan(&mut self, t0: u64) {
         let mut s: Vec<(u64, Action)> = Vec::new();
-        s.push((
-            t0,
-            Action::Tune(TUNE_PHOTOS, if self.detail { 2 } else { 1 }),
-        ));
+        let open = match &self.source {
+            Source::Wallpapers => OPEN.to_string(),
+            Source::Detail => OPEN_DETAIL.to_string(),
+            Source::Own(files) => format!(
+                "%public%/glass/mine/{}",
+                files
+                    .first()
+                    .and_then(|f| f.file_name())
+                    .map_or("p01.jpg".into(), |n| n.to_string_lossy().to_lowercase())
+            ),
+        };
+        match self.source {
+            Source::Wallpapers => s.push((t0, Action::Tune(TUNE_PHOTOS, 1))),
+            Source::Detail => s.push((t0, Action::Tune(TUNE_PHOTOS, 2))),
+            Source::Own(_) => {}
+        }
         // Detailed pictures are drawn on the host the first time (kept
         // after): all of them must be there before the viewer lists the
         // folder.
-        let mut t = t0 + if self.detail { 12_000_000 } else { 2_500_000 };
+        let mut t = t0
+            + if self.source == Source::Detail {
+                12_000_000
+            } else {
+                2_500_000
+            };
         for a in [
             Action::Key(LEFT_GUI, true),
             Action::Key(KEY_R, true),
@@ -159,7 +278,7 @@ impl PhotoTest {
             t += 30_000;
         }
         t += 800_000; // the Run box opening
-        for c in (if self.detail { OPEN_DETAIL } else { OPEN }).chars() {
+        for c in open.chars() {
             let Some((hid, shift)) = hid_of(c) else {
                 continue;
             };
@@ -420,7 +539,7 @@ mod tests {
     /// and closes the viewer; it never runs ahead of the clock.
     #[test]
     fn script_runs_in_order() {
-        let mut t = PhotoTest::new((false, Vec::new()));
+        let mut t = PhotoTest::new((Source::Wallpapers, Vec::new()));
         let first = t.step(1_000);
         assert_eq!(first, vec![Action::Tune(TUNE_PHOTOS, 1)]);
         let mut all = first;
@@ -448,7 +567,7 @@ mod tests {
     #[test]
     fn scores_against_the_reference() {
         let (w, h) = (64, 32);
-        let mut t = PhotoTest::new((false, vec![("a".into(), vec![])]));
+        let mut t = PhotoTest::new((Source::Wallpapers, vec![("a".into(), vec![])]));
         let mut now = 0;
         t.step(now);
         let imgs: Vec<(u64, u64, u64)> = t

@@ -1,5 +1,6 @@
-"""Draws the Glass icon (2026-12-06: two glass screens on violet to
-cyan; design/icon/glass-icon-256.png is the preview) and
+"""Draws the Glass icon (2026-12-10, "Spark": two overlapping screens on
+burnt orange, lit where they meet; design/icon/glass-icon-256.png is the
+preview) and
 writes app-win/packaging/glass.ico and app-mac/packaging/Glass.icns.
 
 No image libraries needed: numpy rasterises the few shapes the design uses
@@ -25,35 +26,34 @@ def hexrgb(h):
 
 PANE = (112, 112, 800, 800, 180)
 
-# The design (2026-12-06, "something cool"; the pointer of the first try
-# was confusing): two glass screens on a violet to cyan pane, one machine
-# seeing another. Each is a white frame round a frosted, see-through pane;
-# the one behind shows through the front one, which has two shines. Small
-# sizes (<= 32 px) draw just the front screen, with a thicker frame.
-VIOLET = '#6D28D9'
-CYAN = '#06B6D4'
+# The design (2026-12-10, "Spark"; the user found the violet-cyan two
+# screens boring and chose this from a round of ideas): two screens
+# overlapping on a deep burnt-orange pane, one machine meeting another, and
+# only where they meet is lit white. Flat colours, so it stays clear small.
+# Small sizes (<= 32 px) draw the same, larger.
+TILE = '#9A3412'
+BACK_COL = '#EA580C'
+FRONT_COL = '#FB923C'
 WHITE = '#FFFFFF'
 
-BACK = (186, 230, 470, 320, 44)
-BACK_GLASS = (220, 264, 402, 252, 18)
-FRONT = (368, 432, 470, 320, 44)
-FRONT_GLASS = (402, 466, 402, 252, 18)
+BACK = (207, 260, 411, 304, 50)
+FRONT = (407, 460, 411, 304, 50)
+BACK_S = (189, 242, 446, 340, 62)
+FRONT_S = (389, 442, 446, 340, 62)
 
 FULL = [
     # (kind, geometry, colour, opacity, clip: False, True (the pane) or a rounded rect)
-    ('grad', PANE, (VIOLET, CYAN), 1.0, False),
-    ('rrect', BACK_GLASS, WHITE, 0.12, False),
-    ('ring', (BACK, BACK_GLASS), WHITE, 0.55, False),
-    ('rrect', FRONT_GLASS, WHITE, 0.18, False),
-    ('poly', [(402, 640), (578, 466), (668, 466), (402, 718)], WHITE, 0.30, FRONT_GLASS),
-    ('poly', [(462, 718), (716, 466), (752, 466), (500, 718)], WHITE, 0.20, FRONT_GLASS),
-    ('ring', (FRONT, FRONT_GLASS), WHITE, 1.0, False),
+    ('rrect', PANE, TILE, 1.0, False),
+    ('rrect', BACK, BACK_COL, 1.0, False),
+    ('rrect', FRONT, FRONT_COL, 1.0, False),
+    ('rrect', FRONT, WHITE, 1.0, BACK),  # where they meet
 ]
 
 SMALL = [
-    ('grad', PANE, (VIOLET, CYAN), 1.0, False),
-    ('rrect', (282, 352, 460, 290, 16), WHITE, 0.22, False),
-    ('ring', ((214, 284, 596, 426, 56), (282, 352, 460, 290, 16)), WHITE, 1.0, False),
+    ('rrect', PANE, TILE, 1.0, False),
+    ('rrect', BACK_S, BACK_COL, 1.0, False),
+    ('rrect', FRONT_S, FRONT_COL, 1.0, False),
+    ('rrect', FRONT_S, WHITE, 1.0, BACK_S),
 ]
 
 

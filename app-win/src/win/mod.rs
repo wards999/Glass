@@ -373,8 +373,8 @@ impl Drop for FineTimer {
 /// correction; 100 ms for SPEC's 150 ms, then 60: the scorecard's timeline
 /// showed sharp frames made at +101-118 ms, shown at 128-189 ms)...
 const REFINE_AFTER_US: u64 = 60_000;
-/// ...and this long after the last input (keys, clicks, scrolls; a pointer
-/// move alone isn't): while someone types, each keystroke's frame mustn't
+/// ...and this long after the last typing key (`InputAction::is_typing`;
+/// clicks, scrolls and navigation keys don't hold it): while someone types, each keystroke's frame mustn't
 /// wait behind a big one (m5-test40's scorecard: at 100 ms, input every
 /// 100 ms let quality frames in between; the Mac's p99 rose to 147-279 ms)...
 const REFINE_AFTER_INPUT_US: u64 = 300_000;
@@ -385,8 +385,13 @@ const REFINE_AFTER_INPUT_US: u64 = 300_000;
 /// (scrolling, animation) keep the budget; m5-test27's floor on every frame
 /// made scrolling stall.
 const FIRST_SHARP_AFTER_US: u64 = 250_000;
-/// ...after changes worth it (bytes of real changes since the last one)...
+/// ...after changes worth it (bytes of real changes since the last one: a
+/// clock ticking or a caret blinking doesn't earn one)...
 const REFINE_MIN_CHANGE: usize = 100_000;
+/// ...or one frame this big (m5-test135): on a busy link a detailed photo's
+/// first frame came coarse (27 dB) and under the total, and was never
+/// sharpened; QUIETPC's photo test at 10 KB: 6/6 sharp.
+const REFINE_BIG_FRAME: usize = 10_000;
 /// ...one high-quality keyframe of the last picture (m5-test22: three
 /// passes at the normal per-frame budget never sharpened photos)...
 const REFINE_PASSES: u32 = 1;
@@ -2349,6 +2354,9 @@ fn run_session<V: ViewerLink>(
                 // it earns a new one (m5-test46).
                 if !key {
                     changed_bytes += data.len();
+                    if data.len() >= REFINE_BIG_FRAME {
+                        changed_bytes = changed_bytes.max(min_change);
+                    }
                 } else if idr {
                     changed_bytes = changed_bytes.max(min_change);
                 }
@@ -2455,6 +2463,9 @@ fn run_session<V: ViewerLink>(
                 // ~450 ms).
                 if !key {
                     changed_bytes += data.len();
+                    if data.len() >= REFINE_BIG_FRAME {
+                        changed_bytes = changed_bytes.max(min_change);
+                    }
                 }
                 run.on_packet(session, now, input_seq, data, key)
             })?;

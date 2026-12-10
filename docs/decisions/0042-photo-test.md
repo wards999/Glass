@@ -81,3 +81,14 @@ guess cost a build, and the user found that too slow.
   4 and 6 gave 6/6 sharp, the default 2 gave 3/6. Each rateticks value
   starts from no limit so trials don't inherit each other's limit.
 - The photo test keeps the viewer's clipboard out (as the scorecard does).
+
+## Update (m5-test135): defaults from the photo test
+
+- `GLASS_PHOTO_DUMP` also writes timeline.txt: every frame of every flick
+  with its time and dB against the reference. It showed three causes, each
+  now changed by default: a single frame of 10 KB or more earns a quality
+  frame (`REFINE_BIG_FRAME`; the 100 KB total stays); rate control backs
+  off after 4 ticks over, not 2; navigation keys (arrows, Page Up/Down,
+  Home, End) don't hold the quality frame back, typing still does
+  (`InputAction::is_typing`). Detailed photos on QUIETPC: 2/6 -> 6/6
+  sharp, p50 458 -> 331 ms.

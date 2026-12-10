@@ -419,6 +419,18 @@ pub enum InputAction {
     },
 }
 
+impl InputAction {
+    /// A key that types: the host holds a still picture's quality frame
+    /// back for a moment after one, so each keystroke's frame doesn't wait
+    /// behind a big one. Arrows, Page Up/Down, Home and End move to new
+    /// content, as a click or a wheel step does: they don't hold it
+    /// (m5-test135: flicking through photos, sharp p50 444 -> 331 ms).
+    pub fn is_typing(&self) -> bool {
+        matches!(self, InputAction::Key { hid, .. }
+            if !matches!(hid, 0x4A | 0x4B | 0x4D | 0x4E | 0x4F..=0x52))
+    }
+}
+
 /// Host-side counters.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[repr(C)]
@@ -619,6 +631,17 @@ impl InputApplier {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn navigation_keys_dont_count_as_typing() {
+        let key = |hid| InputAction::Key { hid, down: true };
+        assert!(key(0x04).is_typing()); // a
+        assert!(key(0x2A).is_typing()); // backspace
+        for hid in [0x4A, 0x4B, 0x4D, 0x4E, 0x4F, 0x50, 0x51, 0x52] {
+            assert!(!key(hid).is_typing(), "{hid:#x}");
+        }
+        assert!(!InputAction::Scroll { dy: 1, dx: 0 }.is_typing());
+    }
     use crate::keymap::{HID_LCTRL, HID_LSHIFT};
 
     fn round_trip(s: &mut InputSender, now: u64) -> InputPacket {

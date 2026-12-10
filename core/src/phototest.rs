@@ -415,6 +415,27 @@ impl PhotoTest {
                 .last_reference
                 .as_ref()
                 .is_some_and(|prev| psnr(prev, &reference) > SAME_DB);
+            if let Some(d) = &self.dump {
+                use std::io::Write;
+                if let Ok(mut f) = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(d.join("timeline.txt"))
+                {
+                    let line: Vec<String> = frames
+                        .iter()
+                        .map(|(t, f)| format!("{}:{:.1}", t / 1000, psnr(f, &reference)))
+                        .collect();
+                    let _ = writeln!(
+                        f,
+                        "trial {} key {} n {}: {}",
+                        img.trial,
+                        img.key_at / 1000,
+                        frames.len(),
+                        line.join(" ")
+                    );
+                }
+            }
             if unchanged {
                 img.skipped = Some("the photo didn't change");
             } else {

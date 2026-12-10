@@ -83,7 +83,7 @@ fn read_broker(mut rx: File, st: Arc<FromBroker>) {
                 }
             }
             Some(ToHelper::Input(a)) => {
-                if matches!(a, glass_core::input::InputAction::Key { .. }) {
+                if a.is_typing() {
                     st.last_key_us
                         .store(glass_core::clock::now_us(), Ordering::Relaxed);
                 }

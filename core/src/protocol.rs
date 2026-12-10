@@ -108,6 +108,7 @@ pub const TUNE_NACK_WAIT: u8 = 14;
 /// pointer blinking doesn't earn one). The photo test's question: JPEGView
 /// redraws a photo with finer resizing a moment after showing it, a change
 /// that may cost less (2026-12-10: some photos never sharpened on QUIETPC).
+/// Since m5-test135 one frame of 10 KB or more also earns one.
 pub const TUNE_REFINE_MIN_KB: u8 = 15;
 /// A frame after the screen was still this long (ms, default 250) starts a
 /// new picture: sent sharp at once.
@@ -122,7 +123,8 @@ pub const TUNE_REFERENCE: u8 = 17;
 /// to open. Not a setting.
 pub const TUNE_PHOTOS: u8 = 18;
 /// The viewer's rate control (trial, m5-test134): ticks (100 ms each) the
-/// first-packet time must stay high before it backs off (default 2). A big
+/// first-packet time must stay high before it backs off (default 4 since
+/// m5-test135, 2 before). A big
 /// photo's own frame queues the ones after it for a moment; on QUIETPC
 /// (2026-12-10) that read as congestion, the limit fell to 24-41 Mbps and
 /// detailed photos stopped at 41 dB. The viewer's own setting: hosts

@@ -1290,7 +1290,7 @@ impl HostListener {
         let keys_at = shared.clone();
         let mut sink = on_input;
         let mut on_input: InputSink = Box::new(move |a| {
-            if matches!(a, InputAction::Key { .. }) {
+            if a.is_typing() {
                 keys_at
                     .last_key_us
                     .store(clock::now_us(), Ordering::Relaxed);

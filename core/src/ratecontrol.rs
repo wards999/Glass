@@ -24,6 +24,11 @@ pub const TICK_US: u64 = 100_000;
 pub const CONGESTED_US: u32 = 15_000;
 /// This far over: hold (µs).
 pub const WORRIED_US: u32 = 6_000;
+/// Ticks in a row over [`CONGESTED_US`] that count as congestion (2 until
+/// m5-test135). A big photo's own frame queues the next ones for a tick or
+/// two: at 2, QUIETPC's detailed photos backed off once a flick and the
+/// limit made the still picture coarse (41 dB); at 4, none, all sharp.
+const CONGESTED_TICKS: u32 = 4;
 /// After backing off, no ramp-up for this long (µs).
 pub const HOLD_US: u64 = 500_000;
 /// A limit the stream isn't using still rises after this long calm (µs)...
@@ -73,7 +78,7 @@ pub struct VideoRateControl {
     pub backoffs: u32,
     pub lowest_bps: u32,
     /// Ticks over [`CONGESTED_US`] in a row that count as congestion
-    /// (0: 2). A trial (`TUNE_RATE_TICKS`).
+    /// (0: [`CONGESTED_TICKS`]). A trial (`TUNE_RATE_TICKS`).
     pub need_ticks: u32,
 }
 
@@ -104,7 +109,7 @@ impl VideoRateControl {
         // spike while a still picture trickles out is Wi-Fi jitter, and
         // backing off then only spoils the next picture (QUIETPC, m5-test21:
         // 10 backoffs to the 8 Mbps floor on a wired PC and a clean 6 GHz
-        // link, photos blocky). And a rise must last two ticks (200 ms).
+        // link, photos blocky). And a rise must last [`CONGESTED_TICKS`] ticks.
         let busy = received_bps >= self.target.unwrap_or(BUSY_NO_LIMIT_BPS) * 0.5;
         self.congested_ticks = if over > CONGESTED_US {
             self.congested_ticks + 1
@@ -113,7 +118,7 @@ impl VideoRateControl {
         };
         // Not again within the hold: the queue it saw needs a moment to drain.
         let need = if self.need_ticks == 0 {
-            2
+            CONGESTED_TICKS
         } else {
             self.need_ticks
         };
@@ -287,13 +292,20 @@ mod tests {
     fn an_unused_limit_still_goes_once_calm() {
         let mut c = VideoRateControl::default();
         run(&mut c, 0, 50, |_| 3_000, |_, _| 45e6, |_| 0);
-        run(&mut c, 50, 2, |_| 30_000, |_, _| 24e6, |_| 0);
+        run(
+            &mut c,
+            50,
+            CONGESTED_TICKS as u64,
+            |_| 30_000,
+            |_, _| 24e6,
+            |_| 0,
+        );
         assert_eq!(c.limit(), 20_400_000);
         // 7 Mbps used: not "used", but calm. Nothing for the first 3 s...
-        run(&mut c, 51, 30, |_| 3_000, |_, _| 7e6, |_| 0);
+        run(&mut c, 54, 30, |_| 3_000, |_, _| 7e6, |_| 0);
         assert!(c.limit() <= 21_500_000, "{}", c.limit());
         // ...then 5 % every 0.5 s: no limit within about 30 s more.
-        run(&mut c, 81, 300, |_| 3_000, |_, _| 7e6, |_| 0);
+        run(&mut c, 84, 300, |_| 3_000, |_, _| 7e6, |_| 0);
         assert_eq!(c.limit(), 0);
     }
 
@@ -341,14 +353,22 @@ mod tests {
         assert_eq!(rc.backoffs, 1);
     }
 
-    /// A lone tick over isn't congestion; two are.
+    /// A few ticks over aren't congestion (a big frame's own queue);
+    /// [`CONGESTED_TICKS`] are.
     #[test]
     fn one_tick_over_is_not_enough() {
         let mut c = VideoRateControl::default();
         run(&mut c, 0, 20, |_| 3_000, |_, _| 45e6, |_| 0);
-        run(&mut c, 20, 1, |_| 30_000, |_, _| 45e6, |_| 0);
+        run(
+            &mut c,
+            20,
+            CONGESTED_TICKS as u64 - 1,
+            |_| 30_000,
+            |_, _| 45e6,
+            |_| 0,
+        );
         assert_eq!(c.limit(), 0);
-        run(&mut c, 21, 1, |_| 30_000, |_, _| 45e6, |_| 0);
+        run(&mut c, 23, 1, |_| 30_000, |_, _| 45e6, |_| 0);
         assert_eq!(c.limit(), 38_250_000);
     }
 
@@ -357,13 +377,27 @@ mod tests {
     fn backs_off_from_the_limit() {
         let mut c = VideoRateControl::default();
         run(&mut c, 0, 20, |_| 3_000, |_, _| 45e6, |_| 0);
-        run(&mut c, 20, 2, |_| 30_000, |_, _| 40e6, |_| 0);
+        run(
+            &mut c,
+            20,
+            CONGESTED_TICKS as u64,
+            |_| 30_000,
+            |_, _| 40e6,
+            |_| 0,
+        );
         assert_eq!(c.limit(), 34_000_000);
         // Busy at 25 Mbps (over half the limit): 85 % of the limit, not
         // of 25.
-        run(&mut c, 22, 10, |_| 3_000, |_, _| 25e6, |_| 0);
+        run(&mut c, 24, 10, |_| 3_000, |_, _| 25e6, |_| 0);
         let before = c.limit() as f64;
-        run(&mut c, 40, 2, |_| 40_000, |_, _| 25e6, |_| 0);
+        run(
+            &mut c,
+            40,
+            CONGESTED_TICKS as u64,
+            |_| 40_000,
+            |_, _| 25e6,
+            |_| 0,
+        );
         assert!(
             (c.limit() as f64 - before * 0.85).abs() <= 2.0,
             "{} {before}",
@@ -385,9 +419,16 @@ mod tests {
     fn the_same_limit_is_resent_each_second() {
         let mut c = VideoRateControl::default();
         run(&mut c, 0, 10, |_| 3_000, |_, _| 45e6, |_| 0);
-        run(&mut c, 10, 2, |_| 30_000, |_, _| 30e6, |_| 0);
+        run(
+            &mut c,
+            10,
+            CONGESTED_TICKS as u64,
+            |_| 30_000,
+            |_, _| 30e6,
+            |_| 0,
+        );
         // Held by a worried delay: no change, but a resend every second.
-        let sent = run(&mut c, 11, 30, |_| 7_000 + 3_000, |_, _| 25e6, |_| 0);
+        let sent = run(&mut c, 14, 30, |_| 7_000 + 3_000, |_, _| 25e6, |_| 0);
         assert!((2..=4).contains(&sent.len()), "{sent:?}");
         assert!(sent.iter().all(|&b| b == 25_500_000), "{sent:?}");
     }

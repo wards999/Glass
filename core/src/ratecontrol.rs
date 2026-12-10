@@ -72,6 +72,9 @@ pub struct VideoRateControl {
     last_sent_at: u64,
     pub backoffs: u32,
     pub lowest_bps: u32,
+    /// Ticks over [`CONGESTED_US`] in a row that count as congestion
+    /// (0: 2). A trial (`TUNE_RATE_TICKS`).
+    pub need_ticks: u32,
 }
 
 impl VideoRateControl {
@@ -109,7 +112,12 @@ impl VideoRateControl {
             0
         };
         // Not again within the hold: the queue it saw needs a moment to drain.
-        if busy && now_us >= self.hold_until && (lost || self.congested_ticks >= 2) {
+        let need = if self.need_ticks == 0 {
+            2
+        } else {
+            self.need_ticks
+        };
+        if busy && now_us >= self.hold_until && (lost || self.congested_ticks >= need) {
             // From the limit itself, not from what happened to arrive.
             let t = match self.target {
                 Some(t) => t * 0.85,
@@ -304,6 +312,33 @@ mod tests {
         );
         assert!(sent.is_empty(), "{sent:?}");
         assert_eq!((c.limit(), c.backoffs), (0, 0));
+    }
+
+    /// The rateticks trial: a big photo's own queue (300 ms over) is let
+    /// through at 4 ticks; a lasting rise still backs off.
+    #[test]
+    fn rateticks_lets_a_photo_burst_through() {
+        let mut rc = VideoRateControl {
+            need_ticks: 4,
+            ..Default::default()
+        };
+        let mut t = 0;
+        let mut step = |rc: &mut VideoRateControl, d: u32| {
+            t += TICK_US;
+            rc.tick(t, Some(d), 0, 150e6);
+        };
+        for _ in 0..10 {
+            step(&mut rc, 2_000);
+        }
+        for _ in 0..3 {
+            step(&mut rc, 40_000);
+        }
+        step(&mut rc, 2_000);
+        assert_eq!(rc.backoffs, 0);
+        for _ in 0..4 {
+            step(&mut rc, 40_000);
+        }
+        assert_eq!(rc.backoffs, 1);
     }
 
     /// A lone tick over isn't congestion; two are.

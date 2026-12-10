@@ -3190,6 +3190,18 @@ fn spawn_control(
                 let bps = st.bytes.saturating_sub(vrate_bytes) as f64 * 8.0 / dt;
                 vrate_bytes = st.bytes;
                 let delay = (n > 0).then(|| (sum / n as u64).min(u32::MAX as u64) as u32);
+                // A rateticks trial starts from no limit, so the one before
+                // doesn't carry over.
+                let need = sh.trials[crate::protocol::TUNE_RATE_TICKS as usize]
+                    .load(Ordering::Relaxed)
+                    .saturating_sub(1);
+                if need != video_rate.need_ticks {
+                    let mut fresh = crate::ratecontrol::VideoRateControl::default();
+                    (fresh.need_ticks, fresh.backoffs, fresh.lowest_bps) =
+                        (need, video_rate.backoffs, video_rate.lowest_bps);
+                    video_rate = fresh;
+                    ok &= send_control(&out, Control::VideoRate { bits_per_s: 0 }).is_ok();
+                }
                 if let Some(limit) = video_rate.tick(now, delay, st.frames_lost + st.late, bps) {
                     ok &= send_control(&out, Control::VideoRate { bits_per_s: limit }).is_ok();
                 }

@@ -598,9 +598,19 @@
 #define GLASS_TUNE_PHOTOS 18
 
 /**
+ * The viewer's rate control (trial, m5-test134): ticks (100 ms each) the
+ * first-packet time must stay high before it backs off (default 2). A big
+ * photo's own frame queues the ones after it for a moment; on QUIETPC
+ * (2026-12-10) that read as congestion, the limit fell to 24-41 Mbps and
+ * detailed photos stopped at 41 dB. The viewer's own setting: hosts
+ * ignore it.
+ */
+#define GLASS_TUNE_RATE_TICKS 19
+
+/**
  * Keys are below this.
  */
-#define GLASS_TUNE_KEYS 19
+#define GLASS_TUNE_KEYS 20
 
 /**
  * Default TCP control port; the host's UDP media socket uses the same number.

@@ -70,3 +70,14 @@ guess cost a build, and the user found that too slow.
   after a minute.
 - In a trials session (`CAP_TRIALS`) file messages stay with the session's
   link, as in a scorecard session: the host's clipboard isn't involved.
+
+## Update (m5-test134): what the detailed photos found
+
+- Detailed photos stopped at 41 dB because the viewer's rate control backed
+  off on each photo's own burst (no loss; the frames after the big one
+  queue behind it for a tick or two), and a limit makes the host's still
+  picture coarser. Trial `rateticks` (`TUNE_RATE_TICKS`, the viewer's own:
+  hosts ignore it) sets how many 100 ms ticks the delay must stay high;
+  4 and 6 gave 6/6 sharp, the default 2 gave 3/6. Each rateticks value
+  starts from no limit so trials don't inherit each other's limit.
+- The photo test keeps the viewer's clipboard out (as the scorecard does).

@@ -186,7 +186,7 @@ pub fn connect(args: &[String]) -> Res<()> {
     let modes_file = default_dir().unwrap_or_default().join("view-modes.txt");
     // --view wins; otherwise the view last used with this host.
     let mode = view.unwrap_or_else(|| saved_mode(&modes_file, &addr));
-    if opts.scorecard {
+    if opts.scorecard || opts.photos.is_some() {
         // The file part goes through the session's own clipboard link;
         // this PC's clipboard stays out of it.
         opts.clipboard = false;
@@ -368,8 +368,9 @@ pub fn debug_keys(args: &[String]) -> Res<()> {
 fn parse_trials(spec: &str) -> Res<Vec<Vec<(u8, u32)>>> {
     use glass_core::protocol::{
         TUNE_FILE_CUT, TUNE_FIRST_SHARP_MS, TUNE_LOAD_PCT, TUNE_NACK_WAIT, TUNE_PACE,
-        TUNE_REFINE_AFTER_INPUT_MS, TUNE_REFINE_AFTER_MS, TUNE_REFINE_MIN_KB, TUNE_REFINE_PASSES,
-        TUNE_SCALE, TUNE_SOUND_LOW, TUNE_SOUND_PRIO, TUNE_SOUND_TAP, TUNE_STILL_QP, TUNE_YIELD,
+        TUNE_RATE_TICKS, TUNE_REFINE_AFTER_INPUT_MS, TUNE_REFINE_AFTER_MS, TUNE_REFINE_MIN_KB,
+        TUNE_REFINE_PASSES, TUNE_SCALE, TUNE_SOUND_LOW, TUNE_SOUND_PRIO, TUNE_SOUND_TAP,
+        TUNE_STILL_QP, TUNE_YIELD,
     };
     let mut combos: Vec<Vec<(u8, u32)>> = vec![Vec::new()];
     for part in spec.split_whitespace() {
@@ -392,9 +393,10 @@ fn parse_trials(spec: &str) -> Res<Vec<Vec<(u8, u32)>>> {
             "nackwait" => TUNE_NACK_WAIT,
             "minkb" => TUNE_REFINE_MIN_KB,
             "sharpafter" => TUNE_FIRST_SHARP_MS,
+            "rateticks" => TUNE_RATE_TICKS,
             _ => {
                 return Err(format!(
-                "--try: {k}: use qp, wait, input, load, pace, passes, yield, filecut, soundlow, soundtap, soundprio, scale, nackwait, minkb or sharpafter"
+                "--try: {k}: use qp, wait, input, load, pace, passes, yield, filecut, soundlow, soundtap, soundprio, scale, nackwait, minkb, sharpafter or rateticks"
             )
                 .into())
             }
@@ -427,8 +429,9 @@ fn parse_trials(spec: &str) -> Res<Vec<Vec<(u8, u32)>>> {
 fn trial_name(c: &[(u8, u32)]) -> String {
     use glass_core::protocol::{
         TUNE_FILE_CUT, TUNE_FIRST_SHARP_MS, TUNE_LOAD_PCT, TUNE_NACK_WAIT, TUNE_PACE,
-        TUNE_REFINE_AFTER_INPUT_MS, TUNE_REFINE_AFTER_MS, TUNE_REFINE_MIN_KB, TUNE_REFINE_PASSES,
-        TUNE_SCALE, TUNE_SOUND_LOW, TUNE_SOUND_PRIO, TUNE_SOUND_TAP, TUNE_STILL_QP, TUNE_YIELD,
+        TUNE_RATE_TICKS, TUNE_REFINE_AFTER_INPUT_MS, TUNE_REFINE_AFTER_MS, TUNE_REFINE_MIN_KB,
+        TUNE_REFINE_PASSES, TUNE_SCALE, TUNE_SOUND_LOW, TUNE_SOUND_PRIO, TUNE_SOUND_TAP,
+        TUNE_STILL_QP, TUNE_YIELD,
     };
     c.iter()
         .map(|&(k, v)| {
@@ -448,6 +451,7 @@ fn trial_name(c: &[(u8, u32)]) -> String {
                 TUNE_NACK_WAIT => "nackwait",
                 TUNE_REFINE_MIN_KB => "minkb",
                 TUNE_FIRST_SHARP_MS => "sharpafter",
+                TUNE_RATE_TICKS => "rateticks",
                 _ => "?",
             };
             format!("{n}={v}")

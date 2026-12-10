@@ -121,8 +121,15 @@ pub const TUNE_REFERENCE: u8 = 17;
 /// JPEGs into `%PUBLIC%\Glass\photos-detail` (once; kept). For the viewer
 /// to open. Not a setting.
 pub const TUNE_PHOTOS: u8 = 18;
+/// The viewer's rate control (trial, m5-test134): ticks (100 ms each) the
+/// first-packet time must stay high before it backs off (default 2). A big
+/// photo's own frame queues the ones after it for a moment; on QUIETPC
+/// (2026-12-10) that read as congestion, the limit fell to 24-41 Mbps and
+/// detailed photos stopped at 41 dB. The viewer's own setting: hosts
+/// ignore it.
+pub const TUNE_RATE_TICKS: u8 = 19;
 /// Keys are below this.
-pub const TUNE_KEYS: u8 = 19;
+pub const TUNE_KEYS: u8 = 20;
 
 /// Default TCP control port; the host's UDP media socket uses the same number.
 pub const DEFAULT_PORT: u16 = 47800;

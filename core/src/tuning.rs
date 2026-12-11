@@ -31,6 +31,7 @@ pub const NAMES: &[(&str, u8)] = &[
     ("filertt", TUNE_FILE_RTT),
     ("sharpbig", TUNE_SHARP_BIG_KB),
     ("videowait", TUNE_VIDEO_WAIT_MS),
+    ("gpuawake", TUNE_GPU_AWAKE),
 ];
 
 pub fn key(name: &str) -> Option<u8> {

@@ -311,7 +311,9 @@ impl PhotoTest {
         s.push((t, Action::Key(ENTER, true)));
         s.push((t + 20_000, Action::Key(ENTER, false)));
         let page = self.source == Source::Page;
-        t += if page { 6_000_000 } else { 4_000_000 }; // the viewer opening
+        // The viewer opening; Edge from cold takes longer (m5-test140's
+        // first run: the keys came before it was ready).
+        t += if page { 15_000_000 } else { 4_000_000 };
         let mut reference = 0u32;
         for (i, (_, values)) in self.trials.iter().enumerate() {
             for &(k, v) in values {

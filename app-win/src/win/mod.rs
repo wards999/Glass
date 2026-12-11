@@ -802,8 +802,9 @@ pub fn broker_cli(args: &[String]) -> Res<()> {
 }
 
 use glass_core::protocol::{
-    TUNE_FIRST_SHARP_MS, TUNE_LOAD_PCT, TUNE_PHOTOS, TUNE_REFERENCE, TUNE_REFINE_AFTER_INPUT_MS,
-    TUNE_REFINE_AFTER_MS, TUNE_REFINE_MIN_KB, TUNE_SHARP_BIG_KB, TUNE_STILL_QP, TUNE_VIDEO_WAIT_MS,
+    TUNE_FIRST_SHARP_MS, TUNE_GPU_AWAKE, TUNE_LOAD_PCT, TUNE_PHOTOS, TUNE_REFERENCE,
+    TUNE_REFINE_AFTER_INPUT_MS, TUNE_REFINE_AFTER_MS, TUNE_REFINE_MIN_KB, TUNE_SHARP_BIG_KB,
+    TUNE_STILL_QP, TUNE_VIDEO_WAIT_MS,
 };
 
 /// The photo test's reference (ADR 0042): near-lossless, so what was shown
@@ -1995,6 +1996,8 @@ fn run_session<V: ViewerLink>(
     // The photo test (ADR 0042): the last reference asked for, photos made.
     let mut reference_seen: Option<u32> = None;
     let mut photos_made = false;
+    // The `TUNE_GPU_AWAKE` setting's worker, at its level.
+    let mut awake: Option<gpuclock::Awake> = None;
     run.send_hz = send_hz;
     run.full_hz = full_hz;
     // 1 ms timer resolution for the session: Windows' default is 15.6 ms,
@@ -2028,6 +2031,10 @@ fn run_session<V: ViewerLink>(
             tuned(session, TUNE_SHARP_BIG_KB, SHARP_BIG_FRAME as u64 / 1000) as usize * 1000;
         let first_sharp_after =
             tuned(session, TUNE_FIRST_SHARP_MS, FIRST_SHARP_AFTER_US / 1000) * 1000;
+        let awake_level = tuned(session, TUNE_GPU_AWAKE, 0) as u32;
+        if awake.as_ref().map_or(0, |a| a.level) != awake_level {
+            awake = (awake_level > 0).then(|| gpuclock::Awake::start(awake_level));
+        }
         if trials {
             if let Some(kind) = session.tuned(TUNE_PHOTOS).filter(|_| !photos_made) {
                 photos_made = true;

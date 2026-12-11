@@ -158,8 +158,14 @@ pub const TUNE_VIDEO_WAIT_MS: u8 = 22;
 /// (Windows' loopback, the device's clock) rather than the silence clock.
 /// Not a setting.
 pub const TUNE_TEST_SOUND: u8 = 23;
+/// GPU keep-awake (setting, m5-test141; 0 = off, the default): while a
+/// session runs, the host gives its encoding GPU this many 16 MB texture
+/// copies every 4 ms, so it stays at working clocks between changes.
+/// QUIETPC's RTX 2060 idled at 300 MHz (P8) and each scroll in Edge
+/// started on a sleeping GPU. The Windows host only.
+pub const TUNE_GPU_AWAKE: u8 = 24;
 /// Keys are below this.
-pub const TUNE_KEYS: u8 = 24;
+pub const TUNE_KEYS: u8 = 25;
 
 /// Default TCP control port; the host's UDP media socket uses the same number.
 pub const DEFAULT_PORT: u16 = 47800;

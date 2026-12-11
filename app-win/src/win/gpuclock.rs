@@ -158,3 +158,76 @@ impl Drop for Sampler {
         self.stop.store(true, Ordering::Relaxed);
     }
 }
+
+/// The `TUNE_GPU_AWAKE` trial (m5-test141): while a session runs, a little
+/// steady work on the encoding GPU (its own D3D11 device, off the encode
+/// path), so it stays at working clocks between changes. QUIETPC's RTX
+/// 2060 (no monitor) sat at 300 MHz / P8 through still moments: each
+/// scroll then started on a sleeping GPU (Edge's first frames 60-90 ms
+/// apart). `level`: 16 MB texture copies every 4 ms. No driver or Windows
+/// setting is changed; it stops with the session.
+pub struct Awake {
+    stop: Arc<AtomicBool>,
+    pub level: u32,
+}
+
+impl Awake {
+    pub fn start(level: u32) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let s = stop.clone();
+        let _ = std::thread::Builder::new()
+            .name("glass-gpu-awake".into())
+            .spawn(move || {
+                let _ = awake_loop(level, &s);
+            });
+        Self { stop, level }
+    }
+}
+
+impl Drop for Awake {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+fn awake_loop(level: u32, stop: &AtomicBool) -> Result<(), Box<dyn std::error::Error>> {
+    use windows::Win32::Graphics::Direct3D11::*;
+    use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
+    let gpu = super::d3d::Gpu::new_nvidia()?;
+    let desc = D3D11_TEXTURE2D_DESC {
+        Width: 2048,
+        Height: 2048,
+        MipLevels: 1,
+        ArraySize: 1,
+        Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
+        Usage: D3D11_USAGE_DEFAULT,
+        BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32,
+        CPUAccessFlags: 0,
+        MiscFlags: 0,
+    };
+    let (mut a, mut b) = (None, None);
+    // SAFETY: this thread's own device and context.
+    unsafe {
+        gpu.device.CreateTexture2D(&desc, None, Some(&mut a))?;
+        gpu.device.CreateTexture2D(&desc, None, Some(&mut b))?;
+        let (a, b) = (a.ok_or("no texture")?, b.ok_or("no texture")?);
+        let ctx = gpu.device.GetImmediateContext()?;
+        let _timer = super::FineTimer::new();
+        while !stop.load(Ordering::Relaxed) {
+            for i in 0..level.min(64) {
+                if i % 2 == 0 {
+                    ctx.CopyResource(&b, &a);
+                } else {
+                    ctx.CopyResource(&a, &b);
+                }
+            }
+            ctx.Flush();
+            std::thread::sleep(Duration::from_millis(4));
+        }
+    }
+    Ok(())
+}

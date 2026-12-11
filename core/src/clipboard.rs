@@ -356,6 +356,10 @@ pub struct RateControl {
     /// Files first (`TUNE_FILE_FIRST`): set while only a download moves;
     /// the picture's signals then don't slow it.
     pub files_first: bool,
+    /// ...and while only an upload moves (m5-test153): the picture's
+    /// signals don't slow it either, but the round trip still does (input
+    /// goes the same way as the upload).
+    pub files_first_up: bool,
     rate: f64,
     base_rtt: u32,
     base_rtt_since: u64,
@@ -371,6 +375,7 @@ impl Default for RateControl {
             keep: FILE_KEEP,
             rtt_slack_us: RTT_SLACK_US,
             files_first: false,
+            files_first_up: false,
             rate: FILE_RATE as f64,
             base_rtt: u32::MAX,
             base_rtt_since: 0,
@@ -416,14 +421,22 @@ impl RateControl {
             over(avg, FRAME_SLACK_US),
             over(hi, FRAME_SPIKE_US),
         ];
-        let worse = !self.files_first && why.iter().any(|&w| w);
+        let why = if self.files_first {
+            [false; 4]
+        } else if self.files_first_up {
+            [false, why[1], false, false]
+        } else {
+            why
+        };
+        let worse = why.iter().any(|&w| w);
+        let picture_ignored = self.files_first || self.files_first_up;
         self.last_bad = bad;
         if worse {
             let i = why.iter().position(|&w| w).unwrap_or(0);
             self.halved[i] += 1;
             // The picture slowing a little: cut by the trial's share.
             self.rate *= if i == 1 || i == 2 { self.keep } else { 0.5 };
-        } else if moving && (self.files_first || !over(avg, FRAME_WARN_US)) {
+        } else if moving && (picture_ignored || !over(avg, FRAME_WARN_US)) {
             self.rate *= 1.3;
         } else if !moving {
             self.rate += (FILE_RATE as f64 - self.rate) * 0.1;
@@ -500,6 +513,15 @@ pub struct ClipProgress {
     pub halved_rtt: u32,
     pub halved_slower: u32,
     pub halved_spike: u32,
+    /// Where a copy's time went (µs, m5-test153): the sender blocked
+    /// writing to the session (the link or the other side not taking it),
+    /// the sender waiting for its pace, and the receiver writing to disk
+    /// (on the session's reader thread). With [`Self::in_span_us`], the
+    /// receiver's first to last piece.
+    pub send_blocked_us: u64,
+    pub send_paced_us: u64,
+    pub disk_us: u64,
+    pub in_span_us: u64,
 }
 
 impl ClipProgress {
@@ -530,7 +552,38 @@ impl ClipProgress {
             self.halved_rtt,
             self.halved_slower,
             self.halved_spike,
-        ))
+        )
+        .chars()
+        .chain(self.time_line().chars())
+        .collect())
+    }
+
+    /// " | sending: blocked 12.3 s, paced 4.5 s | receiving: 1700 MB over
+    /// 360.0 s (4.7 MB/s), disk 3.2 s" (the parts that moved).
+    fn time_line(&self) -> String {
+        let s = |us: u64| us as f64 / 1e6;
+        let mut t = String::new();
+        if self.bytes_out > 0 {
+            t += &format!(
+                " | sending: blocked {:.1} s, paced {:.1} s",
+                s(self.send_blocked_us),
+                s(self.send_paced_us)
+            );
+        }
+        if self.bytes_in > 0 {
+            let span = s(self.in_span_us);
+            let rate = if span > 0.0 {
+                self.bytes_in as f64 / 1e6 / span
+            } else {
+                0.0
+            };
+            t += &format!(
+                " | receiving: {:.1} MB over {span:.1} s ({rate:.1} MB/s), disk {:.1} s",
+                self.bytes_in as f64 / 1e6,
+                s(self.disk_us)
+            );
+        }
+        t
     }
 }
 
@@ -607,6 +660,12 @@ struct Counts {
     rate_at: AtomicU64,
     rate_area: AtomicU64,
     halved: [AtomicU32; 4],
+    send_blocked_us: AtomicU64,
+    send_paced_us: AtomicU64,
+    disk_us: AtomicU64,
+    /// The receiver's first and latest piece (µs since the clock's start).
+    in_first_us: AtomicU64,
+    in_last_us: AtomicU64,
 }
 
 /// Clipboard state for one session, both ways.
@@ -800,6 +859,12 @@ impl ClipLink {
         p.in_total > 0 && p.in_done < p.in_total && !(p.out_total > 0 && p.out_done < p.out_total)
     }
 
+    /// Only a copy from this side is going.
+    pub fn only_outgoing(&self) -> bool {
+        let p = self.progress();
+        p.out_total > 0 && p.out_done < p.out_total && !(p.in_total > 0 && p.in_done < p.in_total)
+    }
+
     pub fn moving(&self) -> bool {
         let p = self.progress();
         (p.in_total > 0 && p.in_done < p.in_total) || (p.out_total > 0 && p.out_done < p.out_total)
@@ -866,6 +931,10 @@ impl ClipLink {
             halved_rtt: c(&n.halved[1]),
             halved_slower: c(&n.halved[2]),
             halved_spike: c(&n.halved[3]),
+            send_blocked_us: l(&n.send_blocked_us),
+            send_paced_us: l(&n.send_paced_us),
+            disk_us: l(&n.disk_us),
+            in_span_us: l(&n.in_last_us).saturating_sub(l(&n.in_first_us)),
         }
     }
 
@@ -1019,9 +1088,13 @@ impl ClipLink {
                             offset,
                             data: &buf[..want],
                         };
+                        let t0 = Instant::now();
                         if d.encode(frame) && !self.write(frame) {
                             return false;
                         }
+                        self.n
+                            .send_blocked_us
+                            .fetch_add(t0.elapsed().as_micros() as u64, Ordering::Relaxed);
                         offset += want as u64;
                         sent += want as u64;
                         self.n.out_done.store(sent, Ordering::Relaxed);
@@ -1030,6 +1103,9 @@ impl ClipLink {
                         due += Duration::from_micros(want as u64 * 1_000_000 / rate);
                         let now = Instant::now();
                         if due > now {
+                            self.n
+                                .send_paced_us
+                                .fetch_add((due - now).as_micros() as u64, Ordering::Relaxed);
                             std::thread::sleep(due - now);
                         } else if now - due > Duration::from_millis(20) {
                             due = now; // fell behind: no burst to catch up
@@ -1260,12 +1336,22 @@ impl ClipLink {
                 Err(_) => return false,
             }
         }
+        let t0 = Instant::now();
         if i.open
             .as_mut()
             .is_some_and(|f| f.write_all(d.data).is_err())
         {
             return false;
         }
+        self.n
+            .disk_us
+            .fetch_add(t0.elapsed().as_micros() as u64, Ordering::Relaxed);
+        let now = crate::clock::now_us().max(1);
+        let _ = self
+            .n
+            .in_first_us
+            .compare_exchange(0, now, Ordering::Relaxed, Ordering::Relaxed);
+        self.n.in_last_us.store(now, Ordering::Relaxed);
         i.written += d.data.len() as u64;
         self.n
             .in_done
@@ -1476,6 +1562,20 @@ mod tests {
         }
         assert_eq!(v, FILE_RATE_MAX);
         assert_eq!(f.halved, [0; 4]);
+        // An upload: the picture doesn't slow it, the round trip does.
+        let mut u = RateControl {
+            files_first_up: true,
+            ..RateControl::default()
+        };
+        tick(&mut u, 1, 3_000, calm, true);
+        // (Within the 10 s the round trip's baseline lasts.)
+        for i in 0..20 {
+            v = tick(&mut u, 2 + i, 3_000, Some((7_000, 40_000, 90_000)), true);
+        }
+        assert_eq!(v, FILE_RATE_MAX);
+        let h = tick(&mut u, 50, 300_000, calm, true);
+        assert!(h < FILE_RATE_MAX, "{h}");
+        assert_eq!(u.halved, [0, 1, 0, 0]);
     }
 
     #[test]

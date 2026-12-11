@@ -3265,10 +3265,13 @@ fn spawn_control(
                 };
                 // On by default since m5-test151 (QUIETPC: downloads 18.9 ->
                 // 27.3 MB/s, typing while copying within target); 0 off.
-                file_rate.files_first = sh.trials[crate::protocol::TUNE_FILE_FIRST as usize]
+                let first = sh.trials[crate::protocol::TUNE_FILE_FIRST as usize]
                     .load(Ordering::Relaxed)
-                    != 1
-                    && sh.clip.only_incoming();
+                    != 1;
+                file_rate.files_first = first && sh.clip.only_incoming();
+                // Uploads too since m5-test153 (a 1.7 GB copy to QUIETPC:
+                // 5.1 MB/s, halved 765 times, 443 for frames slower).
+                file_rate.files_first_up = first && sh.clip.only_outgoing();
                 let r = file_rate.tick(
                     now,
                     st.frames_lost + st.late,

@@ -1976,6 +1976,17 @@ typedef struct {
   uint32_t halved_rtt;
   uint32_t halved_slower;
   uint32_t halved_spike;
+  /**
+   * Where a copy's time went (µs, m5-test153): the sender blocked
+   * writing to the session (the link or the other side not taking it),
+   * the sender waiting for its pace, and the receiver writing to disk
+   * (on the session's reader thread). With [`Self::in_span_us`], the
+   * receiver's first to last piece.
+   */
+  uint64_t send_blocked_us;
+  uint64_t send_paced_us;
+  uint64_t disk_us;
+  uint64_t in_span_us;
 } GLASS_ClipProgress;
 
 /**

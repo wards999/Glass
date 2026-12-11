@@ -223,6 +223,11 @@ impl Drop for Sampler {
 /// stayed awake for good, its screen changing ~6 times a second in small
 /// ways (a caret, a clock).
 pub const AUTO_LEVEL: u32 = 12;
+/// m5-test145: with the capture's changed rectangles, a frame counts as use
+/// when it changes at least this many thousandths of the screen (0.5 %,
+/// ~134x134 px at 2560x1440): not a caret or a tray icon, but a small
+/// video or a scroll. [`AUTO_BIG_FRAME`] is the rule only without them.
+pub const AUTO_AREA_PERMILLE: u32 = 5;
 pub const AUTO_IDLE_US: u64 = 30_000_000;
 /// Encoded bytes of a frame that counts as use: a scroll, a video or a
 /// new window, not a caret or a clock.

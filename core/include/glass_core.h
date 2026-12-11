@@ -708,9 +708,16 @@
 #define GLASS_TUNE_AWAKE_BIG_KB 30
 
 /**
+ * GPU keep-awake (m5-test145, the host's): a frame changing at least this
+ * many thousandths of the screen counts as use (default 5; 0: by encoded
+ * size instead, `TUNE_AWAKE_BIG_KB`). See `screenchange`.
+ */
+#define GLASS_TUNE_AWAKE_AREA 31
+
+/**
  * Keys are below this.
  */
-#define GLASS_TUNE_KEYS 31
+#define GLASS_TUNE_KEYS 32
 
 /**
  * Default TCP control port; the host's UDP media socket uses the same number.

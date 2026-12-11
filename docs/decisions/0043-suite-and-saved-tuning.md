@@ -69,3 +69,12 @@ tick), `rateclimb` (climb back fast while the screen is still) and
 `sharpsend` (full-quality sharp copies when they'd arrive in time). All
 unset by default: the suite finds their values, and a value becomes a
 default only once it is no worse anywhere.
+
+Update (m5-test145). On QUIETPC the automatic keep-awake never idled: the
+screen changed ~8 times a second with no input, in frames over the 20 KB
+rule, and the results couldn't say where. The host now reads Desktop
+Duplication's changed rectangles: its results report how often, how much
+and where the screen changes, and "in use" is a frame changing 0.5 % of
+the screen or more (`awakearea`), so a caret or tray icon doesn't keep the
+card awake but video, scrolling and games do. The browser test uses the
+host's default browser (the user's is Brave), not Edge.

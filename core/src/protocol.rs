@@ -184,8 +184,12 @@ pub const TUNE_AWAKE_LEVEL: u8 = 28;
 pub const TUNE_AWAKE_IDLE_S: u8 = 29;
 /// ... and the KB of a frame that counts as use (default 20).
 pub const TUNE_AWAKE_BIG_KB: u8 = 30;
+/// GPU keep-awake (m5-test145, the host's): a frame changing at least this
+/// many thousandths of the screen counts as use (default 5; 0: by encoded
+/// size instead, `TUNE_AWAKE_BIG_KB`). See `screenchange`.
+pub const TUNE_AWAKE_AREA: u8 = 31;
 /// Keys are below this.
-pub const TUNE_KEYS: u8 = 31;
+pub const TUNE_KEYS: u8 = 32;
 
 /// Default TCP control port; the host's UDP media socket uses the same number.
 pub const DEFAULT_PORT: u16 = 47800;

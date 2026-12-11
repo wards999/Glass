@@ -192,6 +192,15 @@ impl Capture {
         }
     }
 
+    /// The last frame's changed area, where the capture reports it (Desktop
+    /// Duplication; m5-test145).
+    pub fn last_change(&self) -> Option<glass_core::screenchange::Change> {
+        match self {
+            Capture::Dda(c) => c.change,
+            _ => None,
+        }
+    }
+
     /// Desktop switches seen (lock screen, UAC), for the report.
     pub fn desktop_switches(&self) -> u64 {
         match self {

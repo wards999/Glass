@@ -592,7 +592,7 @@ pub fn suite(args: &[String]) -> Res<()> {
     let browser = if wants("browser") {
         let mut e = vec!["--browser".to_string()];
         e.extend(try_args());
-        run("browser test (Edge)", e)
+        run("browser test (default browser)", e)
     } else {
         String::new()
     };

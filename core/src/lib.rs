@@ -31,6 +31,7 @@ pub mod replay;
 pub mod resladder;
 pub mod results;
 pub mod scorecard;
+pub mod screenchange;
 pub mod seal;
 pub mod spikes;
 pub mod stats;

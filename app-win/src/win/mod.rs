@@ -483,6 +483,8 @@ struct HostRun {
     chroma444: bool,
     send: StatRing, // packetise + send_to for one frame
     size: StatRing, // bytes per frame
+    /// Where the screen changed (m5-test145).
+    changes: glass_core::screenchange::ChangeStats,
     intervals: IntervalTracker,
     idrs: u32,
     idle_idrs: u32,
@@ -636,6 +638,7 @@ impl HostRun {
             chroma444: false,
             send: StatRing::new(),
             size: StatRing::new(),
+            changes: Default::default(),
             intervals: IntervalTracker::default(),
             idrs: 0,
             idle_idrs: 0,
@@ -802,9 +805,10 @@ pub fn broker_cli(args: &[String]) -> Res<()> {
 }
 
 use glass_core::protocol::{
-    TUNE_AWAKE_BIG_KB, TUNE_AWAKE_IDLE_S, TUNE_AWAKE_LEVEL, TUNE_FIRST_SHARP_MS, TUNE_GPU_AWAKE,
-    TUNE_LOAD_PCT, TUNE_PHOTOS, TUNE_REFERENCE, TUNE_REFINE_AFTER_INPUT_MS, TUNE_REFINE_AFTER_MS,
-    TUNE_REFINE_MIN_KB, TUNE_SHARP_BIG_KB, TUNE_SHARP_SEND_MS, TUNE_STILL_QP, TUNE_VIDEO_WAIT_MS,
+    TUNE_AWAKE_AREA, TUNE_AWAKE_BIG_KB, TUNE_AWAKE_IDLE_S, TUNE_AWAKE_LEVEL, TUNE_FIRST_SHARP_MS,
+    TUNE_GPU_AWAKE, TUNE_LOAD_PCT, TUNE_PHOTOS, TUNE_REFERENCE, TUNE_REFINE_AFTER_INPUT_MS,
+    TUNE_REFINE_AFTER_MS, TUNE_REFINE_MIN_KB, TUNE_SHARP_BIG_KB, TUNE_SHARP_SEND_MS, TUNE_STILL_QP,
+    TUNE_VIDEO_WAIT_MS,
 };
 
 /// The photo test's reference (ADR 0042): near-lossless, so what was shown
@@ -2367,6 +2371,23 @@ fn run_session<V: ViewerLink>(
             }
             wrong_size_since = 0;
             got = true;
+            // The GPU keep-awake: a frame that changed enough of the screen
+            // is use (m5-test145); without changed rectangles, by encoded
+            // size below.
+            let change = cap.last_change();
+            let area_rule = change.map(|c| {
+                run.changes.note(&c, frame.size);
+                let permille = session
+                    .tuned(TUNE_AWAKE_AREA)
+                    .unwrap_or(gpuclock::AUTO_AREA_PERMILLE);
+                (permille > 0)
+                    .then(|| glass_core::screenchange::counts_as_use(&c, frame.size, permille))
+            });
+            let area_rule = area_rule.flatten();
+            if area_rule == Some(true) {
+                last_active_us = arrival;
+                run.changes.used += 1;
+            }
             arrivals[arrival_i % arrivals.len()] = arrival;
             arrival_i += 1;
             run.intervals.tick(arrival);
@@ -2410,7 +2431,7 @@ fn run_session<V: ViewerLink>(
             let awake_big = session
                 .tuned(TUNE_AWAKE_BIG_KB)
                 .map_or(gpuclock::AUTO_BIG_FRAME, |kb| kb as usize * 1000);
-            if frame_bytes >= awake_big {
+            if area_rule.is_none() && frame_bytes >= awake_big {
                 last_active_us = arrival;
             }
             if let Some((gpu, nv)) = enc.split() {
@@ -2794,6 +2815,9 @@ fn host_report<V: ViewerLink>(
         fmt_line("capture interval", &run.intervals.intervals.summary())
     );
     let _ = writeln!(r, "{}", size_line(&run.size.summary()));
+    if let Some(l) = run.changes.line(secs) {
+        let _ = writeln!(r, "{l}");
+    }
     if clip_here {
         if let Some(s) = session.clip_session() {
             let _ = writeln!(

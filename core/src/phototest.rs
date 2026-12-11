@@ -53,7 +53,7 @@ pub enum Source {
     /// Detailed 2700x1800 JPEGs drawn on the host (`Tune` 18 = 2).
     Detail,
     /// The browser test (m5-test140): a long page of text and the detailed
-    /// photos in Edge (`Tune` 18 = 3), paged with Page Down and Page Up.
+    /// photos in the default browser (Edge until m5-test145) (`Tune` 18 = 3), paged with Page Down and Page Up.
     Page,
     /// Photos from a folder on the viewer, sent to the host at the start
     /// (the session's file copy, as a paste would) as p01.<ext> ...: these
@@ -173,7 +173,12 @@ const LEFT: u8 = 0x50;
 /// are the same on US and UK layouts (`\` and `:` aren't, or need more).
 const OPEN: &str = "%public%/glass/photos/p01.jpg";
 const OPEN_DETAIL: &str = "%public%/glass/photos-detail/p01.jpg";
-const OPEN_PAGE: &str = "msedge --start-maximized --no-first-run %public%/glass/page/index.html";
+/// The page in the host's default browser (m5-test145; Edge before): the
+/// user's is Brave, and a browser test should measure the one they use.
+/// The Run box opens a file with its default app, as the photos do.
+const OPEN_PAGE: &str = "%public%/glass/page/index.html";
+/// Win+Up after it opens: maximised, as `--start-maximized` did for Edge.
+const UP: u8 = 0x52;
 const PAGE_DOWN: u8 = 0x4E;
 const PAGE_UP: u8 = 0x4B;
 const LEFT_CTRL: u8 = 0xE0;
@@ -314,6 +319,18 @@ impl PhotoTest {
         // The viewer opening; Edge from cold takes longer (m5-test140's
         // first run: the keys came before it was ready).
         t += if page { 15_000_000 } else { 4_000_000 };
+        if page {
+            for a in [
+                Action::Key(LEFT_GUI, true),
+                Action::Key(UP, true),
+                Action::Key(UP, false),
+                Action::Key(LEFT_GUI, false),
+            ] {
+                s.push((t, a));
+                t += 30_000;
+            }
+            t += 1_000_000;
+        }
         let mut reference = 0u32;
         for (i, (_, values)) in self.trials.iter().enumerate() {
             for &(k, v) in values {
@@ -497,7 +514,7 @@ impl PhotoTest {
         let page = self.source == Source::Page;
         let mut out = if page {
             format!(
-                "browser (m5-test140): {IMAGES} Page Down/Up a setting in Edge (text and photos); sharp = {SHARP_DB:.0} dB against a near-lossless copy of the settled page; scroll = the longest wait for a new picture in the first {} ms\n",
+                "browser (m5-test140): {IMAGES} Page Down/Up a setting in the host's default browser (Edge until m5-test145; text and photos); sharp = {SHARP_DB:.0} dB against a near-lossless copy of the settled page; scroll = the longest wait for a new picture in the first {} ms\n",
                 SCROLL_US / 1000
             )
         } else {

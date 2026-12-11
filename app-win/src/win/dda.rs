@@ -8,6 +8,7 @@
 
 use super::{d3d::Gpu, desktop, Res};
 use windows::core::Interface;
+use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Direct3D11::{
     ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D, D3D11_BIND_RENDER_TARGET,
     D3D11_BIND_SHADER_RESOURCE, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT,
@@ -15,7 +16,7 @@ use windows::Win32::Graphics::Direct3D11::{
 use windows::Win32::Graphics::Dxgi::{
     CreateDXGIFactory1, IDXGIDevice, IDXGIFactory1, IDXGIOutput, IDXGIOutput1,
     IDXGIOutputDuplication, IDXGIResource, DXGI_ERROR_ACCESS_LOST, DXGI_ERROR_WAIT_TIMEOUT,
-    DXGI_OUTDUPL_FRAME_INFO,
+    DXGI_OUTDUPL_FRAME_INFO, DXGI_OUTDUPL_MOVE_RECT,
 };
 use windows::Win32::Graphics::Gdi::HMONITOR;
 
@@ -30,6 +31,11 @@ pub struct Dda {
     next_timeout_ms: u32,
     /// Times Windows switched desktops (lock screen, UAC) during the session.
     pub switches: u64,
+    /// The last frame's changed rectangles (m5-test145), and buffers for
+    /// them (grown when a frame needs more, not per frame).
+    pub change: Option<glass_core::screenchange::Change>,
+    dirty: Vec<RECT>,
+    moves: Vec<DXGI_OUTDUPL_MOVE_RECT>,
 }
 
 /// The outputs (screens) of `device`'s GPU as they are now. Not through the
@@ -103,6 +109,9 @@ impl Dda {
             size,
             next_timeout_ms: 0,
             switches: 0,
+            change: None,
+            dirty: Vec::new(),
+            moves: Vec::new(),
         })
     }
 
@@ -162,6 +171,7 @@ impl Dda {
                 return Ok(None); // only the pointer moved
             }
             let Some(res) = res else { return Ok(None) };
+            self.change = changed(dup, &info, &mut self.dirty, &mut self.moves);
             let tex: ID3D11Texture2D = res.cast()?;
             let mut desc = D3D11_TEXTURE2D_DESC::default();
             unsafe { tex.GetDesc(&mut desc) };
@@ -195,4 +205,56 @@ impl Dda {
         }
         out
     }
+}
+
+/// The frame's changed area from its move and dirty rectangles (`None` if
+/// Windows gave none).
+fn changed(
+    dup: &IDXGIOutputDuplication,
+    info: &DXGI_OUTDUPL_FRAME_INFO,
+    dirty: &mut Vec<RECT>,
+    moves: &mut Vec<DXGI_OUTDUPL_MOVE_RECT>,
+) -> Option<glass_core::screenchange::Change> {
+    use glass_core::screenchange::{Change, Rect};
+    let size = info.TotalMetadataBufferSize as usize;
+    if size == 0 {
+        return None;
+    }
+    // Room for the whole metadata as either kind (grows rarely).
+    let want_d = size / std::mem::size_of::<RECT>() + 1;
+    if dirty.len() < want_d {
+        dirty.resize(want_d, RECT::default());
+    }
+    let want_m = size / std::mem::size_of::<DXGI_OUTDUPL_MOVE_RECT>() + 1;
+    if moves.len() < want_m {
+        moves.resize(want_m, DXGI_OUTDUPL_MOVE_RECT::default());
+    }
+    let mut c = Change::default();
+    let mut got = 0u32;
+    let mb = (moves.len() * std::mem::size_of::<DXGI_OUTDUPL_MOVE_RECT>()) as u32;
+    if unsafe { dup.GetFrameMoveRects(mb, moves.as_mut_ptr(), &mut got) }.is_ok() {
+        let n = got as usize / std::mem::size_of::<DXGI_OUTDUPL_MOVE_RECT>();
+        for m in &moves[..n.min(moves.len())] {
+            let d = m.DestinationRect;
+            c.add(Rect {
+                l: d.left,
+                t: d.top,
+                r: d.right,
+                b: d.bottom,
+            });
+        }
+    }
+    let db = (dirty.len() * std::mem::size_of::<RECT>()) as u32;
+    if unsafe { dup.GetFrameDirtyRects(db, dirty.as_mut_ptr(), &mut got) }.is_ok() {
+        let n = got as usize / std::mem::size_of::<RECT>();
+        for d in &dirty[..n.min(dirty.len())] {
+            c.add(Rect {
+                l: d.left,
+                t: d.top,
+                r: d.right,
+                b: d.bottom,
+            });
+        }
+    }
+    Some(c)
 }

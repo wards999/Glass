@@ -392,9 +392,13 @@ const REFINE_MIN_CHANGE: usize = 100_000;
 /// first frame came coarse (27 dB) and under the total, and was never
 /// sharpened; QUIETPC's photo test at 10 KB: 6/6 sharp.
 const REFINE_BIG_FRAME: usize = 10_000;
-/// The `TUNE_SHARP_BIG_KB` trial: how long after the first change after a
-/// still spell a big frame still counts as the new picture.
+/// A new picture's own frame sharp: within this long of the first change
+/// after a still spell, the first frame of [`SHARP_BIG_FRAME`] or more gets
+/// its quality frame right behind it (`TUNE_SHARP_BIG_KB`; default since
+/// m5-test138). QUIETPC, JPEGView: the photo coarse for 104-134 ms before,
+/// 48-60 ms with it; scrolling unchanged (13.3 / 13.4 late per 1000).
 const SHARP_BIG_WINDOW_US: u64 = 200_000;
+const SHARP_BIG_FRAME: usize = 10_000;
 /// ...one high-quality keyframe of the last picture (m5-test22: three
 /// passes at the normal per-frame budget never sharpened photos)...
 const REFINE_PASSES: u32 = 1;
@@ -2015,7 +2019,8 @@ fn run_session<V: ViewerLink>(
         // Trial values (the scorecard and the photo test), as they come.
         let min_change =
             tuned(session, TUNE_REFINE_MIN_KB, REFINE_MIN_CHANGE as u64 / 1000) as usize * 1000;
-        let sharp_big = tuned(session, TUNE_SHARP_BIG_KB, 0) as usize * 1000;
+        let sharp_big =
+            tuned(session, TUNE_SHARP_BIG_KB, SHARP_BIG_FRAME as u64 / 1000) as usize * 1000;
         let first_sharp_after =
             tuned(session, TUNE_FIRST_SHARP_MS, FIRST_SHARP_AFTER_US / 1000) * 1000;
         if trials {

@@ -138,7 +138,8 @@ pub const TUNE_RATE_TICKS: u8 = 19;
 /// went at 4.7 MB/s, 530 of 626 halvings for the round trip. The viewer's
 /// own setting: hosts ignore it.
 pub const TUNE_FILE_RTT: u8 = 20;
-/// A new picture's own frame sharp (trial, m5-test137; KB, 0 = off): within
+/// A new picture's own frame sharp (m5-test137; KB, 0 = off, default 10
+/// since m5-test138): within
 /// 200 ms of the first change after a still spell, the first frame this big
 /// gets its quality frame right behind it. The first change is often small
 /// (an image viewer's title), so the first-sharp rule spent itself on that

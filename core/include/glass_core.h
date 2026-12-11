@@ -632,7 +632,8 @@
 #define GLASS_TUNE_FILE_RTT 20
 
 /**
- * A new picture's own frame sharp (trial, m5-test137; KB, 0 = off): within
+ * A new picture's own frame sharp (m5-test137; KB, 0 = off, default 10
+ * since m5-test138): within
  * 200 ms of the first change after a still spell, the first frame this big
  * gets its quality frame right behind it. The first change is often small
  * (an image viewer's title), so the first-sharp rule spent itself on that

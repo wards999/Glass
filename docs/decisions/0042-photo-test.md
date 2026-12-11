@@ -104,3 +104,7 @@ guess cost a build, and the user found that too slow.
   frame right behind it. Off by default. Here (this PC as its own host,
   whose viewer changes the photo first) it changed nothing, as expected:
   sharp p50 177 -> 171 ms.
+- On QUIETPC (m5-test137): the coarse frame on screen 104-134 ms off,
+  48-60 ms at 10 KB; scrolling unchanged. Default 10 KB since m5-test138.
+  The rest is the quality frame's own encode and ~2 MB on the link;
+  not sending the coarse frame at all would break the reference chain.

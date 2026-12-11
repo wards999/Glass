@@ -725,7 +725,8 @@
 #define GLASS_TUNE_STILL_AREA 32
 
 /**
- * Files first (m5-test150, the viewer's; 1 on, unset or 0 off): while a
+ * Files first (m5-test150, the viewer's; 0 off; on by default since
+ * m5-test151): while a
  * copy comes to this side, the picture slowing (frames slower, late or
  * lost, the round trip) doesn't slow it; TCP's own pacing does. The file
  * and the picture share the host's sending queue, so the picture's signals

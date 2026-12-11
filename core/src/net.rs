@@ -3263,9 +3263,11 @@ fn spawn_control(
                     1 => u32::MAX,
                     ms => (ms - 1).saturating_mul(1000),
                 };
+                // On by default since m5-test151 (QUIETPC: downloads 18.9 ->
+                // 27.3 MB/s, typing while copying within target); 0 off.
                 file_rate.files_first = sh.trials[crate::protocol::TUNE_FILE_FIRST as usize]
                     .load(Ordering::Relaxed)
-                    > 1
+                    != 1
                     && sh.clip.only_incoming();
                 let r = file_rate.tick(
                     now,

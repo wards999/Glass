@@ -410,7 +410,10 @@ pub fn run(
             // Bit 7: the capture thread's "Pro Audio" class (`TUNE_SOUND_PRIO`,
             // on unless a trial says 0), which the helper applies.
             let prio = session.tuned(glass_core::protocol::TUNE_SOUND_PRIO) != Some(0);
-            let m = sound_out.mode() | if prio { super::sound::PRIO_BIT } else { 0 };
+            let tone = session.tuned(glass_core::protocol::TUNE_TEST_SOUND) == Some(1);
+            let m = sound_out.mode()
+                | if prio { super::sound::PRIO_BIT } else { 0 }
+                | if tone { super::sound::TONE_BIT } else { 0 };
             let now = clock::now_us();
             // Again every second while it isn't plain "to the viewer" (with
             // the priority bit, always): a helper that joins late, or starts

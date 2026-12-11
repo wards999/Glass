@@ -604,8 +604,9 @@
 /**
  * The photo test: 1 copies a few of Windows' wallpaper photos into
  * `%PUBLIC%\Glass\photos` (p01.jpg ...); 2 draws 8 detailed 2700x1800
- * JPEGs into `%PUBLIC%\Glass\photos-detail` (once; kept). For the viewer
- * to open. Not a setting.
+ * JPEGs into `%PUBLIC%\Glass\photos-detail` (once; kept); 3 also writes
+ * the browser test's page, `%PUBLIC%\Glass\page\index.html` (text and
+ * those photos; m5-test140). For the viewer to open. Not a setting.
  */
 #define GLASS_TUNE_PHOTOS 18
 
@@ -652,9 +653,17 @@
 #define GLASS_TUNE_VIDEO_WAIT_MS 22
 
 /**
+ * The scorecard's test sound (m5-test140): 1 plays a tone on the host's
+ * output for the session, so its sound goes the way a video's does
+ * (Windows' loopback, the device's clock) rather than the silence clock.
+ * Not a setting.
+ */
+#define GLASS_TUNE_TEST_SOUND 23
+
+/**
  * Keys are below this.
  */
-#define GLASS_TUNE_KEYS 23
+#define GLASS_TUNE_KEYS 24
 
 /**
  * Default TCP control port; the host's UDP media socket uses the same number.

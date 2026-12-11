@@ -61,6 +61,8 @@ pub fn connect(args: &[String]) -> Res<()> {
     let (mut addr, mut pin, mut seconds, mut log) = (None, None, None, None);
     let mut view: Option<u8> = None;
     let mut trials: Vec<Vec<(u8, u32)>> = Vec::new();
+    // `--set`: values for this session only (the suite's scorecards).
+    let mut set: Vec<(u8, u32)> = Vec::new();
     let mut auto_res = false;
     let mut opts = Options {
         windowed: false,
@@ -100,6 +102,7 @@ pub fn connect(args: &[String]) -> Res<()> {
             "--scorecard" => opts.scorecard = true,
             "--photos" => opts.photos = Some((Source::Detail, Vec::new())),
             "--photos-wallpapers" => opts.photos = Some((Source::Wallpapers, Vec::new())),
+            "--browser" => opts.photos = Some((Source::Page, Vec::new())),
             "--photos-own" => {
                 // A folder on this PC: its pictures are sent to the host.
                 let f = val()?.clone();
@@ -108,6 +111,9 @@ pub fn connect(args: &[String]) -> Res<()> {
                 opts.photos = Some((Source::Own(files), Vec::new()))
             }
             "--try" => trials = parse_trials(val()?)?,
+            "--set" => {
+                set = glass_core::tuning::parse(val()?).map_err(|e| format!("--set: {e}"))?
+            }
             "--no-clipboard" => opts.clipboard = false,
             "--hook-shortcuts" => opts.hook_shortcuts = true,
             "--vrr" => opts.variable_refresh = true,
@@ -269,6 +275,9 @@ pub fn connect(args: &[String]) -> Res<()> {
     if !trials.is_empty() {
         return run_trials(&device, &host, port, mode, &opts, client, prep, &trials);
     }
+    for &(k, v) in &set {
+        client.send_tune(k, v);
+    }
     // Like the Glass window: when the connection drops without the host
     // ending it, reconnect for up to 15 s and carry on in the same view.
     let (mut next, mut report, mut last_mode) = (Some((client, prep)), String::new(), mode);
@@ -366,44 +375,21 @@ pub fn debug_keys(args: &[String]) -> Res<()> {
 /// `--try "qp=14,16 wait=60,100"`: every combination of the values, as
 /// (`TUNE_*` key, value) lists; at most 6.
 fn parse_trials(spec: &str) -> Res<Vec<Vec<(u8, u32)>>> {
-    use glass_core::protocol::{
-        TUNE_FILE_CUT, TUNE_FILE_RTT, TUNE_FIRST_SHARP_MS, TUNE_LOAD_PCT, TUNE_NACK_WAIT,
-        TUNE_PACE, TUNE_RATE_TICKS, TUNE_REFINE_AFTER_INPUT_MS, TUNE_REFINE_AFTER_MS,
-        TUNE_REFINE_MIN_KB, TUNE_REFINE_PASSES, TUNE_SCALE, TUNE_SHARP_BIG_KB, TUNE_SOUND_LOW,
-        TUNE_SOUND_PRIO, TUNE_SOUND_TAP, TUNE_STILL_QP, TUNE_VIDEO_WAIT_MS, TUNE_YIELD,
-    };
     let mut combos: Vec<Vec<(u8, u32)>> = vec![Vec::new()];
     for part in spec.split_whitespace() {
         let (k, vs) = part
             .split_once('=')
             .ok_or_else(|| format!("--try: {part}: use key=v1,v2"))?;
-        let key = match k {
-            "qp" => TUNE_STILL_QP,
-            "wait" => TUNE_REFINE_AFTER_MS,
-            "input" => TUNE_REFINE_AFTER_INPUT_MS,
-            "load" => TUNE_LOAD_PCT,
-            "pace" => TUNE_PACE,
-            "passes" => TUNE_REFINE_PASSES,
-            "yield" => TUNE_YIELD,
-            "filecut" => TUNE_FILE_CUT,
-            "soundlow" => TUNE_SOUND_LOW,
-            "soundtap" => TUNE_SOUND_TAP,
-            "soundprio" => TUNE_SOUND_PRIO,
-            "scale" => TUNE_SCALE,
-            "nackwait" => TUNE_NACK_WAIT,
-            "minkb" => TUNE_REFINE_MIN_KB,
-            "sharpafter" => TUNE_FIRST_SHARP_MS,
-            "rateticks" => TUNE_RATE_TICKS,
-            "filertt" => TUNE_FILE_RTT,
-            "sharpbig" => TUNE_SHARP_BIG_KB,
-            "videowait" => TUNE_VIDEO_WAIT_MS,
-            _ => {
-                return Err(format!(
-                "--try: {k}: use qp, wait, input, load, pace, passes, yield, filecut, soundlow, soundtap, soundprio, scale, nackwait, minkb, sharpafter, rateticks, filertt, sharpbig or videowait"
+        let key = glass_core::tuning::key(k).ok_or_else(|| {
+            format!(
+                "--try: {k}: use one of {}",
+                glass_core::tuning::NAMES
+                    .iter()
+                    .map(|n| n.0)
+                    .collect::<Vec<_>>()
+                    .join(", ")
             )
-                .into())
-            }
-        };
+        })?;
         let values: Vec<u32> = vs
             .split(',')
             .map(|v| v.trim().parse::<u32>())
@@ -430,40 +416,7 @@ fn parse_trials(spec: &str) -> Res<Vec<Vec<(u8, u32)>>> {
 }
 
 fn trial_name(c: &[(u8, u32)]) -> String {
-    use glass_core::protocol::{
-        TUNE_FILE_CUT, TUNE_FILE_RTT, TUNE_FIRST_SHARP_MS, TUNE_LOAD_PCT, TUNE_NACK_WAIT,
-        TUNE_PACE, TUNE_RATE_TICKS, TUNE_REFINE_AFTER_INPUT_MS, TUNE_REFINE_AFTER_MS,
-        TUNE_REFINE_MIN_KB, TUNE_REFINE_PASSES, TUNE_SCALE, TUNE_SHARP_BIG_KB, TUNE_SOUND_LOW,
-        TUNE_SOUND_PRIO, TUNE_SOUND_TAP, TUNE_STILL_QP, TUNE_VIDEO_WAIT_MS, TUNE_YIELD,
-    };
-    c.iter()
-        .map(|&(k, v)| {
-            let n = match k {
-                TUNE_STILL_QP => "qp",
-                TUNE_REFINE_AFTER_MS => "wait",
-                TUNE_REFINE_AFTER_INPUT_MS => "input",
-                TUNE_LOAD_PCT => "load",
-                TUNE_PACE => "pace",
-                TUNE_REFINE_PASSES => "passes",
-                TUNE_YIELD => "yield",
-                TUNE_FILE_CUT => "filecut",
-                TUNE_SOUND_LOW => "soundlow",
-                TUNE_SOUND_TAP => "soundtap",
-                TUNE_SOUND_PRIO => "soundprio",
-                TUNE_SCALE => "scale",
-                TUNE_NACK_WAIT => "nackwait",
-                TUNE_REFINE_MIN_KB => "minkb",
-                TUNE_FIRST_SHARP_MS => "sharpafter",
-                TUNE_RATE_TICKS => "rateticks",
-                TUNE_FILE_RTT => "filertt",
-                TUNE_SHARP_BIG_KB => "sharpbig",
-                TUNE_VIDEO_WAIT_MS => "videowait",
-                _ => "?",
-            };
-            format!("{n}={v}")
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
+    glass_core::tuning::describe(c)
 }
 
 /// One scorecard session per trial (a new connection each: the scene starts
@@ -534,9 +487,359 @@ fn run_trials(
     Ok(())
 }
 
+/// `glass-cli suite HOST [--try "k=v1,v2 ..."] [--colour 444|420]
+/// [--only scorecard,photos,browser]` (m5-test140): every workload for each
+/// setting, in one table, so a setting is kept only if nothing got worse.
+/// The scorecard (desktop text, scrolling, video, typing, files, sound),
+/// one session a setting; then the photo and browser tests, every setting
+/// in one session each. Each part runs as `glass-cli connect`.
+pub fn suite(args: &[String]) -> Res<()> {
+    let mut host: Option<String> = None;
+    let (mut spec, mut colour, mut only) = (String::new(), "444".to_string(), String::new());
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        let mut val = || {
+            it.next()
+                .cloned()
+                .ok_or_else(|| format!("{a} needs a value"))
+        };
+        match a.as_str() {
+            "--try" => spec = val()?,
+            "--colour" | "--color" => colour = val()?,
+            "--only" => only = val()?,
+            s if host.is_none() && !s.starts_with("--") => host = Some(s.to_string()),
+            s => return Err(format!("unknown argument {s}").into()),
+        }
+    }
+    let host = host.ok_or(
+        "usage: glass-cli suite HOST [--try \"k=v1,v2 ...\"] [--colour 444|420] [--only scorecard,photos,browser]",
+    )?;
+    let wants = |p: &str| only.is_empty() || only.split(',').any(|o| o.trim() == p);
+    let trials = if spec.is_empty() {
+        vec![Vec::new()]
+    } else {
+        parse_trials(&spec)?
+    };
+    let saved = glass_core::tuning::load();
+    let names: Vec<String> = trials
+        .iter()
+        .map(|t| {
+            if t.is_empty() {
+                "saved".to_string()
+            } else {
+                trial_name(t)
+            }
+        })
+        .collect();
+    println!(
+        "{}\nSuite against {host}: {} setting{} ({}), saved tuning: {}. It takes this PC's screen; leave {host} alone meanwhile.",
+        crate::banner(),
+        trials.len(),
+        if trials.len() == 1 { "" } else { "s" },
+        names.join(" | "),
+        if saved.is_empty() {
+            "none (the built-in values)".to_string()
+        } else {
+            glass_core::tuning::describe(&saved)
+        }
+    );
+    let exe = std::env::current_exe()?;
+    let mut raw = String::new();
+    let mut run = |what: &str, extra: Vec<String>| -> String {
+        println!("  {what} ...");
+        let mut a = vec![
+            "connect".to_string(),
+            host.clone(),
+            "--colour".into(),
+            colour.clone(),
+        ];
+        a.extend(extra);
+        let out = std::process::Command::new(&exe)
+            .args(&a)
+            .output()
+            .map(|o| {
+                String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr)
+            })
+            .unwrap_or_else(|e| format!("couldn't run it: {e}"));
+        raw.push_str(&format!("==== {what}: glass-cli {}\n{out}\n", a.join(" ")));
+        out
+    };
+    let mut cards: Vec<String> = Vec::new();
+    if wants("scorecard") {
+        for (t, name) in trials.iter().zip(&names) {
+            let mut extra = vec!["--scorecard".to_string()];
+            if !t.is_empty() {
+                extra.push("--set".into());
+                extra.push(glass_core::tuning::describe(t));
+            }
+            cards.push(run(&format!("scorecard, {name}"), extra));
+        }
+    }
+    let try_args = || -> Vec<String> {
+        if spec.is_empty() {
+            Vec::new()
+        } else {
+            vec!["--try".into(), spec.clone()]
+        }
+    };
+    let photos = if wants("photos") {
+        let mut e = vec!["--photos".to_string()];
+        e.extend(try_args());
+        run("photo test (JPEGView)", e)
+    } else {
+        String::new()
+    };
+    let browser = if wants("browser") {
+        let mut e = vec!["--browser".to_string()];
+        e.extend(try_args());
+        run("browser test (Edge)", e)
+    } else {
+        String::new()
+    };
+    let file = default_dir().unwrap_or_default().join(format!(
+        "suite-{}.txt",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs())
+    ));
+    let _ = std::fs::write(&file, &raw);
+    let table = suite_table(&names, &cards, &photos, &browser);
+    println!("\n{table}\n(each part's full results: {})", file.display());
+    Ok(())
+}
+
+/// The number after `marker` in `s` (its `n`th place).
+fn num_after(s: &str, marker: &str, n: usize) -> Option<f64> {
+    let rest = s.split(marker).nth(n + 1)?;
+    let t: String = rest
+        .trim_start()
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '.' || *c == '-' || *c == '+')
+        .collect();
+    t.parse().ok()
+}
+
+fn line_with<'a>(text: &'a str, start: &str) -> Option<&'a str> {
+    text.lines().find(|l| l.trim_start().starts_with(start))
+}
+
+/// A trial's line in the photo or browser report (`i`th trial).
+fn trial_line(text: &str, i: usize) -> Option<&str> {
+    let header = if text.contains("browser (m5-test140)") {
+        "browser ("
+    } else {
+        "photos ("
+    };
+    text.lines()
+        .skip_while(|l| !l.starts_with(header))
+        .skip(1)
+        .take_while(|l| l.starts_with("  "))
+        .nth(i)
+}
+
+/// One row: a label, each setting's cell and its number (for the
+/// comparison with the first), and whether lower is better and by how much
+/// a change counts.
+type Row = (&'static str, Vec<(String, Option<f64>)>, bool, f64);
+
+fn suite_table(names: &[String], cards: &[String], photos: &str, browser: &str) -> String {
+    let f = |v: Option<f64>| v.map_or("-".to_string(), |x| format!("{x}"));
+    let mut rows: Vec<Row> = Vec::new();
+    let mut card_row =
+        |label, lower: bool, tol: f64, get: &dyn Fn(&str) -> (String, Option<f64>)| {
+            if !cards.is_empty() {
+                rows.push((label, cards.iter().map(|c| get(c)).collect(), lower, tol));
+            }
+        };
+    card_row("text sharp p50/worst ms", true, 15.0, &|c| {
+        let l = line_with(c, "sharpness:").unwrap_or("");
+        let (p, w) = (num_after(l, "after p50 ", 0), num_after(l, "worst ", 0));
+        (format!("{}/{}", f(p), f(w)), w)
+    });
+    card_row("scrolling late /1000", true, 2.0, &|c| {
+        let v = line_with(c, "smoothness:").and_then(|l| num_after(l, "late (", 0));
+        (f(v), v)
+    });
+    card_row("video off beat /1000", true, 5.0, &|c| {
+        let v = line_with(c, "video:").and_then(|l| num_after(l, "off the beat (", 0));
+        (f(v), v)
+    });
+    card_row("video host encode max ms", true, 10.0, &|c| {
+        let v = line_with(c, "video:").and_then(|l| num_after(l, ", max ", 0));
+        (f(v), v)
+    });
+    card_row("typing p50/p99 ms", true, 5.0, &|c| {
+        let l = line_with(c, "delay: input").unwrap_or("");
+        let (p, q) = (num_after(l, "p50 ", 0), num_after(l, "p99 ", 0));
+        (format!("{}/{}", f(p), f(q)), q)
+    });
+    card_row("typing while copying p50/p99", true, 5.0, &|c| {
+        let l = line_with(c, "delay while copying:").unwrap_or("");
+        let (p, q) = (num_after(l, "p50 ", 0), num_after(l, "p99 ", 0));
+        (format!("{}/{}", f(p), f(q)), q)
+    });
+    card_row("files down/up MB/s", false, 3.0, &|c| {
+        let l = line_with(c, "file transfer:").unwrap_or("");
+        let (d, u) = (num_after(l, " s (", 0), num_after(l, " s (", 1));
+        (
+            format!("{}/{}", f(d), f(u)),
+            d.zip(u).map(|(a, b)| a.min(b)),
+        )
+    });
+    card_row("sound gaps/patched/skipped ms", true, 2.0, &|c| {
+        let l = line_with(c, "sound (M4b):").unwrap_or("");
+        let (g, p, s) = (
+            num_after(l, "| gaps ", 0),
+            num_after(l, "| concealed ", 0),
+            num_after(l, "skipped ", 0),
+        );
+        (
+            format!("{}/{}/{}", f(g), f(p), f(s)),
+            g.zip(p).map(|(a, b)| a + b + s.unwrap_or(0.0) / 10.0),
+        )
+    });
+    card_row("sound behind picture ms", true, 10.0, &|c| {
+        let v = line_with(c, "A/V (M4b):").and_then(|l| num_after(l, "sound ", 0));
+        (f(v), v.map(f64::abs))
+    });
+    for (label, text) in [("photos", photos), ("browser", browser)] {
+        if text.is_empty() {
+            continue;
+        }
+        let cell = |i: usize| -> (String, Option<f64>) {
+            let Some(l) = trial_line(text, i) else {
+                return ("not run".into(), None);
+            };
+            let sharp = l.split(" sharp").next().unwrap_or("").trim();
+            let sharp: String = sharp
+                .split_whitespace()
+                .rev()
+                .take(3)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect::<Vec<_>>()
+                .join(" ");
+            let (p, w) = (num_after(l, "after p50 ", 0), num_after(l, ", worst ", 0));
+            (format!("{sharp}, {}/{}", f(p), f(w)), w)
+        };
+        rows.push((
+            if label == "photos" {
+                "photos sharp, p50/worst ms"
+            } else {
+                "browser sharp, p50/worst ms"
+            },
+            (0..names.len()).map(cell).collect(),
+            true,
+            30.0,
+        ));
+        if label == "browser" {
+            rows.push((
+                "browser scroll gap worst ms",
+                (0..names.len())
+                    .map(|i| {
+                        let v = trial_line(text, i)
+                            .and_then(|l| l.split("scroll gap").nth(1))
+                            .and_then(|l| num_after(l, "worst ", 0));
+                        (f(v), v)
+                    })
+                    .collect(),
+                true,
+                15.0,
+            ));
+        }
+    }
+    let w0 = rows.iter().map(|r| r.0.len()).max().unwrap_or(10) + 2;
+    let wc = names
+        .iter()
+        .map(|n| n.len())
+        .chain(rows.iter().flat_map(|r| r.1.iter().map(|c| c.0.len() + 2)))
+        .max()
+        .unwrap_or(10)
+        + 2;
+    let mut out = format!("{:w0$}", "");
+    for n in names {
+        out.push_str(&format!("{n:wc$}"));
+    }
+    out.push('\n');
+    let mut worse = Vec::new();
+    for (label, cells, lower, tol) in &rows {
+        out.push_str(&format!("{label:w0$}"));
+        let base = cells.first().and_then(|c| c.1);
+        for (i, (text, v)) in cells.iter().enumerate() {
+            let bad = i > 0
+                && match (base, v) {
+                    (Some(b), Some(x)) => {
+                        if *lower {
+                            *x > b + tol
+                        } else {
+                            *x < b - tol
+                        }
+                    }
+                    (Some(_), None) => true,
+                    _ => false,
+                };
+            if bad {
+                worse.push(format!("{} on {label}", names[i]));
+            }
+            let t = if bad {
+                format!("{text} !")
+            } else {
+                text.clone()
+            };
+            out.push_str(&format!("{t:wc$}"));
+        }
+        out.push('\n');
+    }
+    if names.len() > 1 {
+        out.push_str(&if worse.is_empty() {
+            format!(
+                "Nothing worse than {} beyond the noise allowance.",
+                names[0]
+            )
+        } else {
+            format!("Worse than {} (!): {}.", names[0], worse.join("; "))
+        });
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::{parse_address, save_mode, saved_mode};
+
+    /// The suite reads each report's lines as they are printed.
+    #[test]
+    fn suite_table_reads_the_reports() {
+        let card = |late: &str| {
+            format!(
+                "  sharpness: 6 of 6 changes reached 45 dB, after p50 32 ms, worst 36 ms | first frame p50 47.1 dB PASS
+  smoothness: a new picture every 1 refresh (60 fps) while scrolling: 1 of 568 late ({late} per 1000; target <= 1) FAIL
+  video: 30 fps pan, every 15th frame late: 267 of ~266 pictures shown, 0 over 25 ms off the beat (0.0 per 1000; target <= 10, proposed) | capture -> screen p50 13.8 ms, p99 15.8 ms | host encode p50 4.9 ms, p99 7.8 ms, max 8.6 ms PASS
+  delay: input -> screen p50 14.3 ms, p99 16.1 ms, max 16.1 ms (n=41) PASS
+  delay while copying: input -> screen p50 14.5 ms, p99 16.5 ms, max 16.5 ms (n=44) PASS
+  file transfer: 100 MB to this side in 9.7 s (10.4 MB/s), to the host in 1.8 s (54.6 MB/s) FAIL
+  sound (M4b): 5202 frames played (7 rebuilt) | concealed 0 | gaps 3 | queued 45 ms, skipped 20 ms to catch up
+  A/V (M4b): sound 17 ms behind the picture on average
+"
+            )
+        };
+        let photos = "photos (ADR 0042): 6 flicks
+  videowait=0            6 of 6 sharp, after p50 220 ms, worst 274 ms | there (soft or not) p50 50 ms, worst 60 | never sharp 0
+  videowait=250          5 of 6 sharp, after p50 230 ms, worst 330 ms | there p50 50 ms, worst 60 | never sharp 1
+";
+        let names = vec!["videowait=0".to_string(), "videowait=250".to_string()];
+        let t = super::suite_table(&names, &[card("1.8"), card("9.0")], photos, "");
+        assert!(t.contains("32/36"), "{t}");
+        assert!(t.contains("14.3/16.1"), "{t}");
+        assert!(t.contains("10.4/54.6"), "{t}");
+        assert!(t.contains("3/0/20"), "{t}");
+        assert!(t.contains("8.6"), "{t}");
+        assert!(t.contains("6 of 6, 220/274"), "{t}");
+        assert!(t.contains("9 !"), "{t}");
+        assert!(t.contains("330 !"), "{t}");
+        assert!(t.contains("Worse than videowait=0"), "{t}");
+    }
 
     #[test]
     fn modes_are_remembered_per_address() {

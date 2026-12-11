@@ -586,6 +586,12 @@ pub fn run(client: Client, prep: Prepared, opts: Options, banner: &str) -> Res<(
     } = prep;
     let started = clock::now_us();
     let client_os = client.host_os();
+    // Saved tuning (`glass-cli tune`, m5-test140), under any trial's own.
+    glass_core::tuning::apply(&client);
+    if opts.scorecard {
+        // A tone on the host, so the sound part is a real one.
+        client.send_tune(glass_core::protocol::TUNE_TEST_SOUND, 1);
+    }
     if opts.sound_auto {
         client.set_audio_buffer(glass_core::audio::BUFFER_AUTO);
     } else {
@@ -618,9 +624,16 @@ pub fn run(client: Client, prep: Prepared, opts: Options, banner: &str) -> Res<(
         sound_on: AtomicBool::new(load_sound_pref().0),
         volume: AtomicU32::new(load_sound_pref().1),
         sound_on_host: opts.sound_on_host,
+        // The scorecard's test tone is measured, not heard (and over
+        // loopback this PC's output is what the host captures).
         gain: Arc::new(AtomicU32::new({
             let (on, vol) = load_sound_pref();
-            (if on { vol as f32 / 100.0 } else { 0.0 }).to_bits()
+            (if on && !opts.scorecard {
+                vol as f32 / 100.0
+            } else {
+                0.0
+            })
+            .to_bits()
         })),
         av: Mutex::new([0.0, 0.0, f64::MAX, f64::MIN, 0.0]),
         clipboard: opts.clipboard,

@@ -10,6 +10,18 @@ publishes a **prerelease** on the repo's Releases page with:
 The Mac doesn't need Rust or Xcode. First launch: right-click > Open, or
 System Settings > Privacy & Security > Open Anyway.
 
+## M5 test 140 (one suite; saved tuning)
+
+Nothing to do by hand: Claude runs the suite from QUIETPC22 against
+QUIETPC. Both PCs need m5-test140 (the scorecard's scene and test sound
+change at both ends).
+
+- `glass-cli suite quietpc --try "videowait=0,250"`: every workload for each
+  setting, one table (ADR 0043). Takes this PC's screen ~4-5 min a
+  setting; leave QUIETPC alone meanwhile (it opens JPEGView and Edge).
+- `glass-cli tune videowait=250`: keep a setting; `glass-cli tune` shows
+  what's kept, `--reset` clears it.
+
 ## M5 test 27 (photos sharp sooner; Full colour checked)
 As test 26: from QUIETPC22 view QUIETPC; photos in Fast and in Full colour.
 Photos should open noticeably sharper and finish sharpening within half a

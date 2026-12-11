@@ -256,6 +256,8 @@ fn usage() -> ! {
 usage:
   glass host [--monitor N] [--chroma 420|444] [--mbps M] [--port P] [--log FILE] [--ask]
   glass connect [HOST[:PORT]] [--pin PIN] [--windowed] [--keys pc|labelled] [--seconds S] [--log FILE] [--scorecard]
+  glass suite HOST [--try \"name=v1,v2 ...\"] [--colour 444|420] [--only scorecard,photos,browser]
+  glass tune [name=value ...] [name=-] [--reset]   (saved settings this viewer sends every session)
   glass devices
   glass forget NAME|FINGERPRINT
   glass probe HOST [--port P] [--pin PIN] [--seconds S] [--verify FILE.glsr] [--min-frames N]
@@ -410,6 +412,9 @@ pub fn cli_main() {
         Some("connect") => connect::connect(&args[1..]),
         Some("scorecard-history") => scorecard_history(&args[1..]),
         #[cfg(windows)]
+        Some("suite") => connect::suite(&args[1..]),
+        Some("tune") => tune(&args[1..]),
+        #[cfg(windows)]
         Some("list") => win::list(),
         #[cfg(windows)]
         Some("find") => find(),
@@ -429,6 +434,46 @@ pub fn cli_main() {
         eprintln!("error: {e}");
         std::process::exit(1);
     }
+}
+
+/// `glass-cli tune`: shows, sets (`name=value`; `name=-` drops one) or
+/// clears (`--reset`) the saved tuning this viewer sends every session
+/// (m5-test140): a better setting kept without a new build.
+fn tune(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    use glass_core::tuning;
+    let mut values = tuning::load();
+    if args.iter().any(|a| a == "--reset") {
+        values.clear();
+    } else {
+        let (drop, set): (Vec<&String>, Vec<&String>) =
+            args.iter().partition(|a| a.ends_with("=-"));
+        for d in drop {
+            let n = d.trim_end_matches("=-");
+            let k = tuning::key(n).ok_or_else(|| format!("{n}: not a setting"))?;
+            values.retain(|v| v.0 != k);
+        }
+        let joined: Vec<&str> = set.iter().map(|s| s.as_str()).collect();
+        for (k, v) in tuning::parse(&joined.join(" "))? {
+            values.retain(|x| x.0 != k);
+            values.push((k, v));
+        }
+    }
+    if !args.is_empty() {
+        tuning::save(&values)?;
+    }
+    println!(
+        "Saved tuning ({}): {}",
+        tuning::path().map_or("-".into(), |p| p.display().to_string()),
+        if values.is_empty() {
+            "none: the built-in values".to_string()
+        } else {
+            tuning::describe(&values)
+        }
+    );
+    if !args.is_empty() {
+        println!("Every session this viewer starts from now on uses it (a --try trial's own values win).");
+    }
+    Ok(())
 }
 
 #[cfg(windows)]

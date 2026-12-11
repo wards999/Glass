@@ -235,7 +235,8 @@ impl PcmRing {
         self.head.load(Ordering::Acquire) - self.tail.load(Ordering::Acquire)
     }
 
-    fn write(&self, data: &[f32]) -> usize {
+    /// The one writer: as much of `data` as fits (samples taken).
+    pub fn write(&self, data: &[f32]) -> usize {
         let cap = self.buf.len();
         let head = self.head.load(Ordering::Relaxed);
         let free = cap - (head - self.tail.load(Ordering::Acquire));

@@ -52,6 +52,9 @@ pub enum Source {
     Wallpapers,
     /// Detailed 2700x1800 JPEGs drawn on the host (`Tune` 18 = 2).
     Detail,
+    /// The browser test (m5-test140): a long page of text and the detailed
+    /// photos in Edge (`Tune` 18 = 3), paged with Page Down and Page Up.
+    Page,
     /// Photos from a folder on the viewer, sent to the host at the start
     /// (the session's file copy, as a paste would) as p01.<ext> ...: these
     /// copies, made on the viewer in a temporary folder.
@@ -170,6 +173,14 @@ const LEFT: u8 = 0x50;
 /// are the same on US and UK layouts (`\` and `:` aren't, or need more).
 const OPEN: &str = "%public%/glass/photos/p01.jpg";
 const OPEN_DETAIL: &str = "%public%/glass/photos-detail/p01.jpg";
+const OPEN_PAGE: &str = "msedge --start-maximized --no-first-run %public%/glass/page/index.html";
+const PAGE_DOWN: u8 = 0x4E;
+const PAGE_UP: u8 = 0x4B;
+const LEFT_CTRL: u8 = 0xE0;
+const KEY_W: u8 = 0x1A;
+/// The browser test's scroll: frames in this long after the key count
+/// towards its longest gap (Edge's smooth scroll takes ~150 ms).
+const SCROLL_US: u64 = 400_000;
 
 /// A character's HID key and whether it needs Shift (the few `OPEN` uses).
 fn hid_of(c: char) -> Option<(u8, bool)> {
@@ -182,6 +193,7 @@ fn hid_of(c: char) -> Option<(u8, bool)> {
         '.' => (0x37, false),
         '-' => (0x2D, false),
         '_' => (0x2D, true),
+        ' ' => (0x2C, false),
         _ => return None,
     })
 }
@@ -202,6 +214,8 @@ struct Image {
     shown_after: Option<u64>,
     /// The last picture before the reference, against it (dB).
     last_db: f64,
+    /// The longest wait for a new picture in the first [`SCROLL_US`] (µs).
+    scroll_gap: Option<u64>,
     /// No reference came, or the photo didn't change: not counted.
     skipped: Option<&'static str>,
 }
@@ -246,6 +260,7 @@ impl PhotoTest {
         let open = match &self.source {
             Source::Wallpapers => OPEN.to_string(),
             Source::Detail => OPEN_DETAIL.to_string(),
+            Source::Page => OPEN_PAGE.to_string(),
             Source::Own(files) => format!(
                 "%public%/glass/mine/{}",
                 files
@@ -257,13 +272,14 @@ impl PhotoTest {
         match self.source {
             Source::Wallpapers => s.push((t0, Action::Tune(TUNE_PHOTOS, 1))),
             Source::Detail => s.push((t0, Action::Tune(TUNE_PHOTOS, 2))),
+            Source::Page => s.push((t0, Action::Tune(TUNE_PHOTOS, 3))),
             Source::Own(_) => {}
         }
         // Detailed pictures are drawn on the host the first time (kept
         // after): all of them must be there before the viewer lists the
         // folder.
         let mut t = t0
-            + if self.source == Source::Detail {
+            + if matches!(self.source, Source::Detail | Source::Page) {
                 12_000_000
             } else {
                 2_500_000
@@ -294,7 +310,8 @@ impl PhotoTest {
         }
         s.push((t, Action::Key(ENTER, true)));
         s.push((t + 20_000, Action::Key(ENTER, false)));
-        t += 4_000_000; // the viewer opening
+        let page = self.source == Source::Page;
+        t += if page { 6_000_000 } else { 4_000_000 }; // the viewer opening
         let mut reference = 0u32;
         for (i, (_, values)) in self.trials.iter().enumerate() {
             for &(k, v) in values {
@@ -302,7 +319,12 @@ impl PhotoTest {
             }
             t += 500_000;
             for n in 0..IMAGES {
-                let key = if n < IMAGES / 2 { RIGHT } else { LEFT };
+                let key = match (page, n < IMAGES / 2) {
+                    (false, true) => RIGHT,
+                    (false, false) => LEFT,
+                    (true, true) => PAGE_DOWN,
+                    (true, false) => PAGE_UP,
+                };
                 s.push((t, Action::Key(key, true)));
                 s.push((t + 30_000, Action::Key(key, false)));
                 reference += 1;
@@ -321,14 +343,23 @@ impl PhotoTest {
                     sharp_after: None,
                     shown_after: None,
                     last_db: 0.0,
+                    scroll_gap: None,
                     skipped: None,
                 });
                 t += IMAGE_US;
             }
         }
-        s.push((t, Action::Key(ESCAPE, true)));
-        s.push((t + 30_000, Action::Key(ESCAPE, false)));
-        t += 60_000;
+        if page {
+            // Ctrl+W: the tab (Edge's window too if it's the only one).
+            s.push((t, Action::Key(LEFT_CTRL, true)));
+            s.push((t + 20_000, Action::Key(KEY_W, true)));
+            s.push((t + 40_000, Action::Key(KEY_W, false)));
+            s.push((t + 60_000, Action::Key(LEFT_CTRL, false)));
+        } else {
+            s.push((t, Action::Key(ESCAPE, true)));
+            s.push((t + 30_000, Action::Key(ESCAPE, false)));
+        }
+        t += 90_000;
         self.end_at = t + 1_000_000;
         s.sort_by_key(|x| x.0);
         self.script = s.into();
@@ -407,6 +438,12 @@ impl PhotoTest {
             }
             img.scored = true;
             let frames = std::mem::take(&mut img.frames);
+            let early: Vec<u64> = frames
+                .iter()
+                .map(|f| f.0)
+                .filter(|&t| t < SCROLL_US)
+                .collect();
+            img.scroll_gap = early.windows(2).map(|w| w[1] - w[0]).max();
             let Some(reference) = img.reference.take() else {
                 img.skipped = Some("no reference came");
                 continue;
@@ -455,9 +492,17 @@ impl PhotoTest {
 
     /// The results, a line a trial.
     pub fn report(&self) -> String {
-        let mut out = format!(
-            "photos (ADR 0042): {IMAGES} flicks a setting in the host's own image viewer; sharp = {SHARP_DB:.0} dB against a near-lossless copy of the settled photo\n"
-        );
+        let page = self.source == Source::Page;
+        let mut out = if page {
+            format!(
+                "browser (m5-test140): {IMAGES} Page Down/Up a setting in Edge (text and photos); sharp = {SHARP_DB:.0} dB against a near-lossless copy of the settled page; scroll = the longest wait for a new picture in the first {} ms\n",
+                SCROLL_US / 1000
+            )
+        } else {
+            format!(
+                "photos (ADR 0042): {IMAGES} flicks a setting in the host's own image viewer; sharp = {SHARP_DB:.0} dB against a near-lossless copy of the settled photo\n"
+            )
+        };
         for (i, (name, _)) in self.trials.iter().enumerate() {
             let imgs: Vec<&Image> = self
                 .images
@@ -491,6 +536,17 @@ impl PhotoTest {
                 p50(&gap),
                 worst(&gap)
             );
+            let mut gaps: Vec<u64> = counted.iter().filter_map(|m| m.scroll_gap).collect();
+            gaps.sort_unstable();
+            let scroll = if page {
+                format!(
+                    " | scroll gap p50 {} ms, worst {}",
+                    p50(&gaps),
+                    worst(&gaps)
+                )
+            } else {
+                String::new()
+            };
             let skipped: Vec<&str> = imgs.iter().filter_map(|m| m.skipped).collect();
             let timing = if times.is_empty() {
                 String::new()
@@ -513,7 +569,7 @@ impl PhotoTest {
                 format!(" | not counted {}: {}", skipped.len(), skipped[0])
             };
             out.push_str(&format!(
-                "  {name:<22} {} of {} sharp{timing}{split} | never sharp {}{soft}{skip}\n",
+                "  {name:<22} {} of {} sharp{timing}{split}{scroll} | never sharp {}{soft}{skip}\n",
                 times.len(),
                 counted.len(),
                 never.len()

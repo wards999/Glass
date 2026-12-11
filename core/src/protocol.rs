@@ -119,8 +119,9 @@ pub const TUNE_FIRST_SHARP_MS: u8 = 16;
 pub const TUNE_REFERENCE: u8 = 17;
 /// The photo test: 1 copies a few of Windows' wallpaper photos into
 /// `%PUBLIC%\Glass\photos` (p01.jpg ...); 2 draws 8 detailed 2700x1800
-/// JPEGs into `%PUBLIC%\Glass\photos-detail` (once; kept). For the viewer
-/// to open. Not a setting.
+/// JPEGs into `%PUBLIC%\Glass\photos-detail` (once; kept); 3 also writes
+/// the browser test's page, `%PUBLIC%\Glass\page\index.html` (text and
+/// those photos; m5-test140). For the viewer to open. Not a setting.
 pub const TUNE_PHOTOS: u8 = 18;
 /// The viewer's rate control (trial, m5-test134): ticks (100 ms each) the
 /// first-packet time must stay high before it backs off (default 4 since
@@ -152,8 +153,13 @@ pub const TUNE_SHARP_BIG_KB: u8 = 21;
 /// 2560x1440) held up the frames behind it (QUIETPC, YouTube: encode p99
 /// 34 ms, max 205; presents p99 79 ms).
 pub const TUNE_VIDEO_WAIT_MS: u8 = 22;
+/// The scorecard's test sound (m5-test140): 1 plays a tone on the host's
+/// output for the session, so its sound goes the way a video's does
+/// (Windows' loopback, the device's clock) rather than the silence clock.
+/// Not a setting.
+pub const TUNE_TEST_SOUND: u8 = 23;
 /// Keys are below this.
-pub const TUNE_KEYS: u8 = 23;
+pub const TUNE_KEYS: u8 = 24;
 
 /// Default TCP control port; the host's UDP media socket uses the same number.
 pub const DEFAULT_PORT: u16 = 47800;

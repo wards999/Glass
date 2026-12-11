@@ -2,6 +2,8 @@
 //! wallpapers (`Tune` 18 = 1), or detailed 2700x1800 JPEGs drawn here
 //! (= 2), as hard to compress as a detailed photo: ridged texture from
 //! 400 px down to 2 px, plus grain. Nothing is downloaded.
+//! With 3, also the browser test's page (m5-test140): text and those
+//! photos, `%PUBLIC%\Glass\page\index.html`.
 
 use std::path::{Path, PathBuf};
 
@@ -15,15 +17,114 @@ fn folder(detail: bool) -> Option<PathBuf> {
 }
 
 pub fn prepare(kind: u32) {
-    let Some(dir) = folder(kind == 2) else {
+    let Some(dir) = folder(kind >= 2) else {
         return;
     };
     let _ = std::fs::create_dir_all(&dir);
-    if kind == 2 {
+    if kind >= 2 {
         detailed(&dir);
     } else {
         wallpapers(&dir);
     }
+    if kind == 3 {
+        if let Some(page) = dir.parent().map(|d| d.join("page")) {
+            let _ = std::fs::create_dir_all(&page);
+            let _ = std::fs::write(page.join("index.html"), page_html());
+        }
+    }
+}
+
+/// A long article: headings, paragraphs of small text, and a detailed
+/// photo every screen or so, as a news or blog page. The same each time.
+fn page_html() -> String {
+    const WORDS: &[&str] = &[
+        "the",
+        "remote",
+        "screen",
+        "glass",
+        "picture",
+        "sharp",
+        "frame",
+        "moves",
+        "while",
+        "network",
+        "quietly",
+        "every",
+        "detail",
+        "text",
+        "should",
+        "stay",
+        "clear",
+        "and",
+        "smooth",
+        "scrolling",
+        "through",
+        "a",
+        "long",
+        "page",
+        "of",
+        "photos",
+        "with",
+        "small",
+        "letters",
+        "under",
+        "them",
+        "before",
+        "after",
+        "nothing",
+        "blurs",
+        "when",
+        "it",
+        "stops",
+        "colour",
+        "light",
+        "street",
+        "river",
+        "mountain",
+        "evening",
+        "window",
+    ];
+    let mut h = 0x9e37_79b9u32;
+    let mut word = || {
+        h ^= h << 13;
+        h ^= h >> 17;
+        h ^= h << 5;
+        WORDS[h as usize % WORDS.len()]
+    };
+    let mut out = String::from(
+        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Glass browser test</title>\
+         <style>body{margin:0 auto;max-width:1100px;padding:24px;font:15px/1.5 Segoe UI,Arial,sans-serif;\
+         color:#222;background:#fff}h2{font-size:22px;margin:28px 0 8px}img{width:100%;height:auto;\
+         display:block;margin:12px 0}p{margin:0 0 12px}.cap{font-size:12px;color:#666}</style>\
+         </head><body><h1>Glass browser test</h1>",
+    );
+    for section in 0..24u32 {
+        out.push_str(&format!(
+            "<h2>Section {} {} {}</h2>",
+            section + 1,
+            word(),
+            word()
+        ));
+        for _ in 0..3 {
+            out.push_str("<p>");
+            for i in 0..90 {
+                if i > 0 {
+                    out.push(' ');
+                }
+                out.push_str(word());
+            }
+            out.push_str(".</p>");
+        }
+        out.push_str(&format!(
+            "<img src=\"../photos-detail/p{:02}.jpg\"><p class=\"cap\">Photo {} of the {} {}.</p>",
+            section % COUNT + 1,
+            section + 1,
+            word(),
+            word()
+        ));
+    }
+    out.push_str("</body></html>");
+    out
 }
 
 fn wallpapers(dir: &Path) {

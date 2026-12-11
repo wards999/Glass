@@ -1839,17 +1839,15 @@ fn run_session<V: ViewerLink>(
     // Since when every frame captured has been another size (µs; 0 none).
     let mut wrong_size_since = 0u64;
     let mut ladder = glass_core::resladder::ResLadder::new(view.rung);
-    // A scorecard session's trial values (SPEC section 0, "Good enough"):
-    // one run compares several without a new build. Ignored otherwise.
+    // The viewer's values (SPEC section 0, "Good enough"): a trial's, or
+    // its saved tuning (m5-test140, any session), so a better setting is
+    // kept without a new build. Only a paired viewer sends them.
+    let tuned = |session: &V, key: u8, default: u64| -> u64 {
+        session.tuned(key).map_or(default, |v| v as u64)
+    };
+    // The test sessions' own asks (photos, references): theirs only.
     let trials =
         v.caps & (glass_core::protocol::CAP_SCORECARD | glass_core::protocol::CAP_TRIALS) != 0;
-    let tuned = |session: &V, key: u8, default: u64| -> u64 {
-        if trials {
-            session.tuned(key).map_or(default, |v| v as u64)
-        } else {
-            default
-        }
-    };
     if chroma444 != a.chroma444 || resized || session.announce_stream() {
         session.send_stream_change(info(chroma444))?;
     }

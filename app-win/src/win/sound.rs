@@ -17,7 +17,7 @@
 use glass_core::audio::FRAME_LEN;
 use glass_core::clock;
 use glass_core::net::AudioOut;
-use glass_core::protocol::{SOUND_MODE_HOST, SOUND_MODE_VIEWER, TUNE_SOUND_PRIO};
+use glass_core::protocol::{SOUND_MODE_HOST, SOUND_MODE_VIEWER, TUNE_SOUND_PRIO, TUNE_TEST_SOUND};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
@@ -61,6 +61,8 @@ pub struct SoundCounters {
 /// In the sound mode the service sends its helper: the capture thread's
 /// "Pro Audio" class (`TUNE_SOUND_PRIO`, the default) is on.
 pub const PRIO_BIT: u8 = 0x80;
+/// ... and the scorecard's test tone plays (`TUNE_TEST_SOUND`).
+pub const TONE_BIT: u8 = 0x40;
 
 /// Where the frames go: the session itself, or the service's pipe.
 pub trait Sink: Send + 'static {
@@ -77,6 +79,10 @@ pub trait Sink: Send + 'static {
     fn priority(&self) -> bool {
         false
     }
+    /// Play the scorecard's test tone on this PC's output meanwhile.
+    fn tone(&self) -> bool {
+        false
+    }
 }
 
 impl Sink for AudioOut {
@@ -91,6 +97,57 @@ impl Sink for AudioOut {
     }
     fn priority(&self) -> bool {
         self.tuned(TUNE_SOUND_PRIO) != Some(0)
+    }
+    fn tone(&self) -> bool {
+        self.tuned(TUNE_TEST_SOUND) == Some(1)
+    }
+}
+
+/// The scorecard's test tone (m5-test140): a quiet 440 Hz sine played on
+/// the default output, which the loopback capture then hears as it would a
+/// video's sound (the speakers are muted meanwhile, as for any session).
+struct Tone {
+    stop: Arc<AtomicBool>,
+    _player: super::play::Player,
+}
+
+impl Tone {
+    fn start() -> Self {
+        let ring = Arc::new(glass_core::audio::PcmRing::new(48_000));
+        let gain = Arc::new(std::sync::atomic::AtomicU32::new(1.0f32.to_bits()));
+        let player = super::play::Player::start(ring.clone(), gain, false);
+        let stop = Arc::new(AtomicBool::new(false));
+        let s = stop.clone();
+        let _ = std::thread::Builder::new()
+            .name("glass-tone".into())
+            .spawn(move || {
+                let mut block = [0f32; 960]; // 10 ms, stereo
+                let mut n = 0u64;
+                while !s.load(Ordering::Relaxed) {
+                    // ~60 ms queued ahead of the device.
+                    while ring.level() < 5_760 {
+                        for f in block.chunks_mut(2) {
+                            let v =
+                                (n as f32 * 440.0 * std::f32::consts::TAU / 48_000.0).sin() * 0.1;
+                            f[0] = v;
+                            f[1] = v;
+                            n = (n + 1) % 48_000;
+                        }
+                        ring.write(&block);
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+            });
+        Self {
+            stop,
+            _player: player,
+        }
+    }
+}
+
+impl Drop for Tone {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
     }
 }
 
@@ -266,7 +323,11 @@ fn run(out: &impl Sink, mute: bool, stop: &AtomicBool, c: &SoundCounters) -> Res
         let mut next_silence = last_data;
         // The "Pro Audio" class while the trial asks for it (avrt's handle).
         let mut mmcss: Option<windows::Win32::Foundation::HANDLE> = None;
+        let mut tone: Option<Tone> = None;
         while !stop.load(Ordering::Relaxed) && out.connected() {
+            if out.tone() != tone.is_some() {
+                tone = out.tone().then(Tone::start);
+            }
             if out.priority() != mmcss.is_some() {
                 use windows::Win32::System::Threading::{
                     AvRevertMmThreadCharacteristics, AvSetMmThreadCharacteristicsW,

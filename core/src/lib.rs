@@ -36,6 +36,7 @@ pub mod spikes;
 pub mod stats;
 pub mod testreq;
 mod tls;
+pub mod tuning;
 pub mod wake;
 
 /// Crate version, e.g. "0.0.1".

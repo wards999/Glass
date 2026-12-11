@@ -66,7 +66,7 @@ impl Wake {
 
 /// Wakes the window when what it shows changed: the devices on the
 /// network, the service, its status, the virtual display (checked every
-/// 1.5 s off the UI thread), and once every 30 s anyway.
+/// 1.5 s off the UI thread), and once every 30 s anyway (m5-test146).
 fn watch_for_changes(ctx: egui::Context) {
     let _ = std::thread::Builder::new()
         .name("glass-watch".into())
@@ -76,8 +76,15 @@ fn watch_for_changes(ctx: egui::Context) {
             loop {
                 std::thread::sleep(Duration::from_millis(1500));
                 let svc = super::service::state();
+                // Who is on the network, not when each last announced itself
+                // (`seen`): every announcement repainted (m5-test146, QUIETPC:
+                // the window still 22 times in 100 s).
+                let devices: Vec<_> = browse::list()
+                    .into_iter()
+                    .map(|f| (f.name, f.address, f.port, f.fp, f.os, f.version))
+                    .collect();
                 let now = (
-                    browse::list(),
+                    devices,
                     svc,
                     super::service::sharing_off(),
                     super::service::installed_build(),

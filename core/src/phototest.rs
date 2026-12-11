@@ -252,7 +252,23 @@ struct PageCheck {
     before: Option<Vec<u8>>,
     /// `Some(true)`: the page opened; `Some(false)`: it didn't (stopped).
     opened: Option<bool>,
+    /// Warm-up (m5-test147): a Page Down that must scroll before the trials.
+    /// In m5-test146's suite Brave from cold had opened the page after 15 s
+    /// but took no keys yet (1 of 6 counted); straight after, warm, 6 of 6.
+    /// When each try's picture is due (µs), how many were looked at, the
+    /// picture to compare with, and whether one scrolled.
+    warm_at: [u64; WARM_TRIES],
+    warm_done: usize,
+    last: Option<Vec<u8>>,
+    scrolled: Option<bool>,
 }
+
+/// Warm-up tries, this far apart (µs): up to ~18 s for a browser from cold.
+const WARM_TRIES: usize = 6;
+const WARM_EVERY_US: u64 = 3_000_000;
+/// A try's picture this long after its Page Down (µs).
+const WARM_PICTURE_US: u64 = 1_500_000;
+const NOT_SCROLLED: &str = "the page opened but didn't scroll on Page Down (the browser didn't take keys), so the trials weren't run and nothing was closed";
 
 /// A check picture is looked for this long after it's due.
 const CHECK_WINDOW_US: u64 = 1_000_000;
@@ -351,7 +367,7 @@ impl PhotoTest {
         s.push((t + 20_000, Action::Key(ENTER, false)));
         // The viewer opening; Edge from cold takes longer (m5-test140's
         // first run: the keys came before it was ready).
-        t += if page { 15_000_000 } else { 4_000_000 };
+        t += if page { 8_000_000 } else { 4_000_000 };
         if page {
             for a in [
                 Action::Key(LEFT_GUI, true),
@@ -371,6 +387,19 @@ impl PhotoTest {
                 c.after_at = t + REFERENCE_SETTLE_US;
             }
             t += CHECK_WINDOW_US + 200_000;
+            // Warm-up: Page Down until the page scrolls (see `PageCheck`).
+            // Once one does, the rest of the tries go and everything after
+            // moves earlier.
+            for k in 0..WARM_TRIES {
+                s.push((t, Action::Key(PAGE_DOWN, true)));
+                s.push((t + 30_000, Action::Key(PAGE_DOWN, false)));
+                reference += 1;
+                s.push((t + WARM_PICTURE_US, Action::Tune(TUNE_REFERENCE, reference)));
+                if let Some(c) = self.page_check.as_mut() {
+                    c.warm_at[k] = t + WARM_PICTURE_US + REFERENCE_SETTLE_US;
+                }
+                t += WARM_EVERY_US;
+            }
         }
         for (i, (_, values)) in self.trials.iter().enumerate() {
             for &(k, v) in values {
@@ -438,6 +467,14 @@ impl PhotoTest {
         if check_late {
             self.stop_page(now, NO_CHECK);
         }
+        let warm_over = self.page_check.as_ref().is_some_and(|c| {
+            c.opened == Some(true)
+                && c.scrolled.is_none()
+                && now >= c.warm_at[WARM_TRIES - 1] + CHECK_WINDOW_US
+        });
+        if warm_over {
+            self.stop_page(now, NOT_SCROLLED);
+        }
         while self.script.front().is_some_and(|x| x.0 <= now) {
             out.push(self.script.pop_front().unwrap().1);
         }
@@ -454,6 +491,10 @@ impl PhotoTest {
         if let Some(c) = &self.page_check {
             let due = |at: u64| at > 0 && now >= at && now < at + CHECK_WINDOW_US;
             if (c.before.is_none() && due(c.before_at)) || (c.opened.is_none() && due(c.after_at)) {
+                return true;
+            }
+            if c.opened == Some(true) && c.scrolled.is_none() && c.warm_at.iter().any(|&at| due(at))
+            {
                 return true;
             }
         }
@@ -477,6 +518,7 @@ impl PhotoTest {
             return; // another size since: not comparable
         }
         let mut stop = None;
+        let mut warmed = None;
         if let Some(c) = self.page_check.as_mut() {
             let due = |at: u64| at > 0 && now >= at && now < at + CHECK_WINDOW_US;
             let crop_of = || {
@@ -490,6 +532,22 @@ impl PhotoTest {
                 c.before = Some(crop_of());
                 return;
             }
+            if c.opened == Some(true) && c.scrolled.is_none() {
+                // A warm-up try's picture: did the page move?
+                while c.warm_done < WARM_TRIES && now >= c.warm_at[c.warm_done] + CHECK_WINDOW_US {
+                    c.warm_done += 1; // its picture never came
+                }
+                if c.warm_done < WARM_TRIES && due(c.warm_at[c.warm_done]) {
+                    let pic = crop_of();
+                    let moved = c.last.as_ref().is_some_and(|l| psnr(l, &pic) <= SAME_DB);
+                    c.last = Some(pic);
+                    c.warm_done += 1;
+                    if moved {
+                        c.scrolled = Some(true);
+                        warmed = Some(c.warm_done);
+                    }
+                }
+            }
             if c.opened.is_none() && due(c.after_at) {
                 let after = crop_of();
                 let why = match &c.before {
@@ -497,6 +555,7 @@ impl PhotoTest {
                     Some(b) if psnr(b, &after) > SAME_DB => Some(NOT_OPENED),
                     Some(_) => None,
                 };
+                c.last = Some(after);
                 match why {
                     Some(w) => stop = Some(w),
                     None => c.opened = Some(true),
@@ -505,6 +564,19 @@ impl PhotoTest {
         }
         if let Some(w) = stop {
             self.stop_page(now, w);
+            return;
+        }
+        if let Some(done) = warmed {
+            // Warm: drop the tries left and start the trials soon.
+            let left = (WARM_TRIES - done) as u64 * WARM_EVERY_US;
+            self.script.retain(|(at, a)| {
+                !(*at < now + left
+                    && matches!(
+                        a,
+                        Action::Key(PAGE_DOWN, _) | Action::Tune(TUNE_REFERENCE, _)
+                    ))
+            });
+            self.shift_earlier(left);
             return;
         }
         let Some(img) = self
@@ -531,6 +603,20 @@ impl PhotoTest {
         } else if now < img.ref_at {
             img.frames.push((now - img.key_at, crop));
         }
+    }
+
+    /// Everything still to come moves `by` µs earlier (the warm-up ended
+    /// early).
+    fn shift_earlier(&mut self, by: u64) {
+        for (at, _) in self.script.iter_mut() {
+            *at = at.saturating_sub(by);
+        }
+        for img in self.images.iter_mut().filter(|i| !i.scored) {
+            img.key_at = img.key_at.saturating_sub(by);
+            img.ref_at = img.ref_at.saturating_sub(by);
+            img.end_at = img.end_at.saturating_sub(by);
+        }
+        self.end_at = self.end_at.saturating_sub(by);
     }
 
     /// The browser test stops: nothing more is sent (no keys, no Ctrl+W),
@@ -764,11 +850,18 @@ mod tests {
             let mut t = PhotoTest::new((Source::Page, Vec::new()));
             let mut all = t.step(1_000);
             let mut now = 1_000;
+            let mut shown = 0u8;
             while !t.finished(now) && now < 200_000_000 {
                 now += 10_000;
                 if t.wants_picture(now) {
                     let after = t.page_check.as_ref().unwrap().before.is_some();
-                    let seed = if opens && after { 200 } else { 10 };
+                    // Once open, every picture asked for is a new one (it scrolls).
+                    shown = shown.wrapping_add(1);
+                    let seed = if opens && after {
+                        100 + shown % 100
+                    } else {
+                        10
+                    };
                     t.picture(now, &picture(1600, 900, seed, 0), 1600);
                 }
                 all.extend(t.step(now));
@@ -786,6 +879,59 @@ mod tests {
                     "{}",
                     t.report()
                 );
+            }
+        }
+    }
+
+    /// A browser slow to take keys: the warm-up waits for a Page Down that
+    /// scrolls, then the trials run; one that never takes keys stops.
+    #[test]
+    fn page_warm_up_waits_for_a_scroll() {
+        for takes_keys_from in [Some(2usize), None] {
+            let mut t = PhotoTest::new((Source::Page, Vec::new()));
+            let mut all = t.step(1_000);
+            let mut now = 1_000;
+            let mut downs = 0usize;
+            while !t.finished(now) && now < 300_000_000 {
+                now += 10_000;
+                let acts = t.step(now);
+                downs += acts
+                    .iter()
+                    .filter(|a| **a == Action::Key(PAGE_DOWN, true))
+                    .count();
+                all.extend(acts);
+                if t.wants_picture(now) {
+                    let c = t.page_check.as_ref().unwrap();
+                    // The page shows once opened; it moves with each Page
+                    // Down the browser takes.
+                    let taken = match takes_keys_from {
+                        Some(k) => downs.saturating_sub(k),
+                        None => 0,
+                    };
+                    let seed = if c.before.is_none() {
+                        10
+                    } else {
+                        100 + taken as u8 * 7
+                    };
+                    t.picture(now, &picture(1600, 900, seed, 0), 1600);
+                }
+            }
+            let report = t.report();
+            match takes_keys_from {
+                Some(_) => {
+                    assert_eq!(t.page_check.as_ref().unwrap().scrolled, Some(true));
+                    assert!(all.contains(&Action::Key(KEY_W, true)));
+                    assert!(!report.contains("didn't scroll"), "{report}");
+                }
+                None => {
+                    assert!(!all.contains(&Action::Key(KEY_W, true)));
+                    assert!(report.contains("didn't scroll"), "{report}");
+                }
+            }
+            for a in &all {
+                if let Action::Key(k, true) = a {
+                    assert!(all.contains(&Action::Key(*k, false)), "{k:#x}");
+                }
             }
         }
     }

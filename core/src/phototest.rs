@@ -177,8 +177,7 @@ const OPEN_DETAIL: &str = "%public%/glass/photos-detail/p01.jpg";
 /// user's is Brave, and a browser test should measure the one they use.
 /// The Run box opens a file with its default app, as the photos do.
 const OPEN_PAGE: &str = "%public%/glass/page/index.html";
-/// Win+Up after it opens: maximised, as `--start-maximized` did for Edge.
-const UP: u8 = 0x52;
+
 const PAGE_DOWN: u8 = 0x4E;
 const PAGE_UP: u8 = 0x4B;
 const LEFT_CTRL: u8 = 0xE0;
@@ -219,7 +218,7 @@ struct Image {
     shown_after: Option<u64>,
     /// The last picture before the reference, against it (dB).
     last_db: f64,
-    /// The longest wait for a new picture in the first [`SCROLL_US`] (µs).
+    /// The longest wait for a new picture while it moves (until it is there, within [`SCROLL_US`], µs).
     scroll_gap: Option<u64>,
     /// No reference came, or the photo didn't change: not counted.
     skipped: Option<&'static str>,
@@ -369,15 +368,10 @@ impl PhotoTest {
         // first run: the keys came before it was ready).
         t += if page { 8_000_000 } else { 4_000_000 };
         if page {
-            for a in [
-                Action::Key(LEFT_GUI, true),
-                Action::Key(UP, true),
-                Action::Key(UP, false),
-                Action::Key(LEFT_GUI, false),
-            ] {
-                s.push((t, a));
-                t += 30_000;
-            }
+            // No Win+Up (m5-test145-148): on a window already maximised,
+            // Windows 11 snapped it to the top half (the user's Brave), the
+            // middle of the screen showed the desktop, and the steps read
+            // "didn't change". The browser opens as the user left it.
             t += 1_000_000;
             // The screen after: it must differ from before, or the test
             // stops here (see `PageCheck`).
@@ -640,12 +634,6 @@ impl PhotoTest {
             }
             img.scored = true;
             let frames = std::mem::take(&mut img.frames);
-            let early: Vec<u64> = frames
-                .iter()
-                .map(|f| f.0)
-                .filter(|&t| t < SCROLL_US)
-                .collect();
-            img.scroll_gap = early.windows(2).map(|w| w[1] - w[0]).max();
             let Some(reference) = img.reference.take() else {
                 img.skipped = Some("no reference came");
                 continue;
@@ -687,6 +675,19 @@ impl PhotoTest {
                     .find(|(_, f)| psnr(f, &reference) >= SHOWN_DB)
                     .map(|(t, _)| *t);
                 img.last_db = frames.last().map_or(0.0, |(_, f)| psnr(f, &reference));
+                // Gaps while it moves: up to the picture being there (soft
+                // or not), within [`SCROLL_US`]. Until m5-test149 the whole
+                // 400 ms counted, so the still spell before the sharp copy
+                // (~85 ms: the 60 ms wait and its encode) read as a scroll
+                // stall; Brave's own frames came every 5-15 ms (QUIETPC,
+                // m5-test146's dump).
+                let moving_until = img.shown_after.unwrap_or(SCROLL_US).min(SCROLL_US);
+                let early: Vec<u64> = frames
+                    .iter()
+                    .map(|f| f.0)
+                    .filter(|&t| t <= moving_until)
+                    .collect();
+                img.scroll_gap = early.windows(2).map(|w| w[1] - w[0]).max();
             }
             self.last_reference = Some(reference);
         }
@@ -697,7 +698,7 @@ impl PhotoTest {
         let page = self.source == Source::Page;
         let mut out = if page {
             format!(
-                "browser (m5-test140): {IMAGES} Page Down/Up a setting in the host's default browser (Edge until m5-test145; text and photos); sharp = {SHARP_DB:.0} dB against a near-lossless copy of the settled page; scroll = the longest wait for a new picture in the first {} ms\n",
+                "browser (m5-test140): {IMAGES} Page Down/Up a setting in the host's default browser (Edge until m5-test145; text and photos); sharp = {SHARP_DB:.0} dB against a near-lossless copy of the settled page; scroll = the longest wait for a new picture while it moves (until it's there, at most {} ms)\n",
                 SCROLL_US / 1000
             )
         } else {

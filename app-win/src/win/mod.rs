@@ -807,8 +807,8 @@ pub fn broker_cli(args: &[String]) -> Res<()> {
 use glass_core::protocol::{
     TUNE_AWAKE_AREA, TUNE_AWAKE_BIG_KB, TUNE_AWAKE_IDLE_S, TUNE_AWAKE_LEVEL, TUNE_FIRST_SHARP_MS,
     TUNE_GPU_AWAKE, TUNE_LOAD_PCT, TUNE_PHOTOS, TUNE_REFERENCE, TUNE_REFINE_AFTER_INPUT_MS,
-    TUNE_REFINE_AFTER_MS, TUNE_REFINE_MIN_KB, TUNE_SHARP_BIG_KB, TUNE_SHARP_SEND_MS, TUNE_STILL_QP,
-    TUNE_VIDEO_WAIT_MS,
+    TUNE_REFINE_AFTER_MS, TUNE_REFINE_MIN_KB, TUNE_SHARP_BIG_KB, TUNE_SHARP_SEND_MS,
+    TUNE_STILL_AREA, TUNE_STILL_QP, TUNE_VIDEO_WAIT_MS,
 };
 
 /// The photo test's reference (ADR 0042): near-lossless, so what was shown
@@ -1984,6 +1984,9 @@ fn run_session<V: ViewerLink>(
     // that a squeezed bitrate left out arrives once there's room (an image
     // opened on a weak link sharpens in a moment instead of staying blocky).
     let mut last_change_us = 0u64;
+    // The last change that counts for "still, then a new picture"
+    // (`TUNE_STILL_AREA`; unset: every change).
+    let mut last_big_change_us = 0u64;
 
     let mut refines_left = 0u32;
     let mut last_refine_us = 0u64;
@@ -2344,8 +2347,15 @@ fn run_session<V: ViewerLink>(
         }
         let mut got = false;
         // The first frame after stillness, sent sharp (see the constant).
-        let mut first_sharp = last_change_us > 0
-            && clock::now_us().saturating_sub(last_change_us) >= first_sharp_after
+        let still_area = session.tuned(TUNE_STILL_AREA).filter(|&p| p > 0);
+        let still_from = if still_area.is_some() {
+            last_big_change_us
+        } else {
+            last_change_us
+        };
+        let mut big_seen = false;
+        let mut first_sharp = still_from > 0
+            && clock::now_us().saturating_sub(still_from) >= first_sharp_after
             && enc.is_direct();
         let mut sent_sharp = false;
         cap.note_input(session.input_seq());
@@ -2384,6 +2394,13 @@ fn run_session<V: ViewerLink>(
                     .then(|| glass_core::screenchange::counts_as_use(&c, frame.size, permille))
             });
             let area_rule = area_rule.flatten();
+            // A change worth a new picture (`TUNE_STILL_AREA`): without
+            // rectangles, or with the setting off, every one is.
+            let big_this = match (change, still_area) {
+                (Some(c), Some(p)) => glass_core::screenchange::counts_as_use(&c, frame.size, p),
+                _ => true,
+            };
+            big_seen |= big_this;
             if area_rule == Some(true) {
                 last_active_us = arrival;
                 run.changes.used += 1;
@@ -2445,7 +2462,12 @@ fn run_session<V: ViewerLink>(
             // picture before on the viewer in 4 of 6 changes, m5-test49's
             // first try, though the stream decoded right elsewhere; the
             // quality frame's own path has been reliable throughout.)
-            let was_first = std::mem::take(&mut first_sharp);
+            // A small change (a tray meter) doesn't spend it: the next
+            // big one, the photo, goes sharp.
+            let was_first = first_sharp && big_this;
+            if was_first {
+                first_sharp = false;
+            }
             if was_first {
                 big_window_until = arrival + SHARP_BIG_WINDOW_US;
                 big_sent = false;
@@ -2484,6 +2506,9 @@ fn run_session<V: ViewerLink>(
         }
         if got {
             last_change_us = clock::now_us();
+            if big_seen {
+                last_big_change_us = last_change_us;
+            }
             // Sent sharp already (the last frame was): no correction.
             refines_left = if sent_sharp { 0 } else { REFINE_PASSES };
             if sent_sharp {

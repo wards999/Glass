@@ -715,9 +715,19 @@
 #define GLASS_TUNE_AWAKE_AREA 31
 
 /**
+ * Sharp at once (m5-test149, the host's; thousandths of the screen, unset
+ * or 0: off): for "the screen was still, then a new picture", changes
+ * smaller than this or inside the taskbar don't count. A tray meter
+ * redrawing every second kept the screen from ever being still 250 ms,
+ * so a new photo never went sharp at once (QUIETPC, the user's JPEGView:
+ * "new pictures sent sharp 0", the blur visible again).
+ */
+#define GLASS_TUNE_STILL_AREA 32
+
+/**
  * Keys are below this.
  */
-#define GLASS_TUNE_KEYS 32
+#define GLASS_TUNE_KEYS 33
 
 /**
  * Default TCP control port; the host's UDP media socket uses the same number.

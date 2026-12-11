@@ -1882,9 +1882,15 @@ impl eframe::App for GlassApp {
                 self.title_dark = Some(dark);
             }
         }
-        // Closing the window while sharing keeps Glass in the tray.
-        if ctx.input(|i| i.viewport().close_requested()) && self.sharing.is_some() && !self.quitting
-        {
+        // Closing the window while sharing keeps Glass in the tray; so
+        // does it while the Glass service shares this PC (m5-test149: a
+        // test's keys closed the window on QUIETPC and Glass was gone, tray
+        // and all). Quit Glass from the tray menu.
+        let shared = self.sharing.is_some()
+            || (self.demo.is_none()
+                && matches!(self.svc, super::service::State::Running)
+                && !self.svc_off);
+        if ctx.input(|i| i.viewport().close_requested()) && shared && !self.quitting {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
         }

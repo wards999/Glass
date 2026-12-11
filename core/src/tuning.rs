@@ -39,6 +39,7 @@ pub const NAMES: &[(&str, u8)] = &[
     ("awakeidle", TUNE_AWAKE_IDLE_S),
     ("awakebig", TUNE_AWAKE_BIG_KB),
     ("awakearea", TUNE_AWAKE_AREA),
+    ("stillarea", TUNE_STILL_AREA),
 ];
 
 pub fn key(name: &str) -> Option<u8> {

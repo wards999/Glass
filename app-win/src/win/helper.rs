@@ -23,6 +23,28 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Trial values by key (an array over 32 has no `Default`).
+struct Tune([Option<u32>; glass_core::protocol::TUNE_KEYS as usize]);
+
+impl Default for Tune {
+    fn default() -> Self {
+        Tune([None; glass_core::protocol::TUNE_KEYS as usize])
+    }
+}
+
+impl std::ops::Deref for Tune {
+    type Target = [Option<u32>; glass_core::protocol::TUNE_KEYS as usize];
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Tune {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
 /// What the broker last said (filled by the pipe's reader thread).
 #[derive(Default)]
 struct FromBroker {
@@ -37,7 +59,7 @@ struct FromBroker {
     /// The viewer's video limit, bits/s + 1 (0 = nothing new), M5.
     video_rate: std::sync::atomic::AtomicU64,
     /// A scorecard session's trial values (`TUNE_*`), by key.
-    tune: Mutex<[Option<u32>; glass_core::protocol::TUNE_KEYS as usize]>,
+    tune: Mutex<Tune>,
     /// When the viewer last pressed or let go of a key (µs; 0 never).
     last_key_us: std::sync::atomic::AtomicU64,
     /// The viewer's frame-rate cap, hz + 1 (0 none).

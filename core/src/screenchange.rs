@@ -20,6 +20,10 @@ impl Rect {
     pub fn area(&self) -> u64 {
         (self.r - self.l).max(0) as u64 * (self.b - self.t).max(0) as u64
     }
+    /// `o` lies wholly inside this one.
+    pub fn contains(&self, o: &Rect) -> bool {
+        o.l >= self.l && o.t >= self.t && o.r <= self.r && o.b <= self.b
+    }
     fn union(&self, o: &Rect) -> Rect {
         Rect {
             l: self.l.min(o.l),
@@ -36,13 +40,26 @@ impl Rect {
 pub struct Change {
     pub area: u64,
     pub bbox: Rect,
+    /// The area outside the taskbar (m5-test148): what the GPU keep-awake
+    /// counts. Tray meters (the user's CPU and GPU %) redraw part of the
+    /// taskbar every second, some of it over 0.5 % of the screen.
+    pub outside: u64,
 }
 
 impl Change {
     pub fn add(&mut self, r: Rect) {
+        self.add_except(r, None);
+    }
+
+    /// [`Change::add`], where a rectangle wholly inside `skip` (the
+    /// taskbar) isn't counted in [`Change::outside`].
+    pub fn add_except(&mut self, r: Rect, skip: Option<Rect>) {
         let a = r.area();
         if a == 0 {
             return;
+        }
+        if !skip.is_some_and(|s| s.contains(&r)) {
+            self.outside += a;
         }
         self.bbox = if self.area == 0 {
             r
@@ -56,7 +73,7 @@ impl Change {
 /// A frame changing at least `permille` thousandths of the screen counts
 /// as use (setting `awakearea`; 0: the rule is off).
 pub fn counts_as_use(c: &Change, screen: (u32, u32), permille: u32) -> bool {
-    permille > 0 && c.area * 1000 >= screen.0 as u64 * screen.1 as u64 * permille as u64
+    permille > 0 && c.outside * 1000 >= screen.0 as u64 * screen.1 as u64 * permille as u64
 }
 
 /// Under this many thousandths of the screen a change is "small" (a caret,
@@ -219,6 +236,22 @@ mod tests {
         assert!(line.contains("under 0.1% 80"), "{line}");
         assert!(line.contains("x 2400-2456, y 1400-1424"), "{line}");
         assert!(line.contains("mostly bottom right (100%)"), "{line}");
+    }
+
+    /// The notification area redrawn whole (a tray meter): over 0.5 % of
+    /// the screen, but inside the taskbar, so not use; the same on the
+    /// desktop is.
+    #[test]
+    fn the_taskbar_is_not_use() {
+        let screen = (2560, 1440);
+        let taskbar = Some(rect(0, 1392, 2560, 48));
+        let mut c = Change::default();
+        c.add_except(rect(1900, 1392, 500, 48), taskbar);
+        assert!(c.area * 1000 > 2560 * 1440 * 5);
+        assert!(!counts_as_use(&c, screen, 5));
+        let mut d = Change::default();
+        d.add_except(rect(1900, 600, 500, 48), taskbar);
+        assert!(counts_as_use(&d, screen, 5));
     }
 
     #[test]

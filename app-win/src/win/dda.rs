@@ -36,6 +36,10 @@ pub struct Dda {
     pub change: Option<glass_core::screenchange::Change>,
     dirty: Vec<RECT>,
     moves: Vec<DXGI_OUTDUPL_MOVE_RECT>,
+    /// This screen's taskbar (screen pixels), looked up once a second
+    /// (m5-test148): changes inside it don't keep the GPU awake.
+    taskbar: Option<glass_core::screenchange::Rect>,
+    taskbar_at: Option<std::time::Instant>,
 }
 
 /// The outputs (screens) of `device`'s GPU as they are now. Not through the
@@ -112,6 +116,8 @@ impl Dda {
             change: None,
             dirty: Vec::new(),
             moves: Vec::new(),
+            taskbar: None,
+            taskbar_at: None,
         })
     }
 
@@ -171,7 +177,14 @@ impl Dda {
                 return Ok(None); // only the pointer moved
             }
             let Some(res) = res else { return Ok(None) };
-            self.change = changed(dup, &info, &mut self.dirty, &mut self.moves);
+            if self
+                .taskbar_at
+                .is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(1))
+            {
+                self.taskbar = taskbar_on(self.hmon);
+                self.taskbar_at = Some(std::time::Instant::now());
+            }
+            self.change = changed(dup, &info, &mut self.dirty, &mut self.moves, self.taskbar);
             let tex: ID3D11Texture2D = res.cast()?;
             let mut desc = D3D11_TEXTURE2D_DESC::default();
             unsafe { tex.GetDesc(&mut desc) };
@@ -214,6 +227,7 @@ fn changed(
     info: &DXGI_OUTDUPL_FRAME_INFO,
     dirty: &mut Vec<RECT>,
     moves: &mut Vec<DXGI_OUTDUPL_MOVE_RECT>,
+    taskbar: Option<glass_core::screenchange::Rect>,
 ) -> Option<glass_core::screenchange::Change> {
     use glass_core::screenchange::{Change, Rect};
     let size = info.TotalMetadataBufferSize as usize;
@@ -236,25 +250,72 @@ fn changed(
         let n = got as usize / std::mem::size_of::<DXGI_OUTDUPL_MOVE_RECT>();
         for m in &moves[..n.min(moves.len())] {
             let d = m.DestinationRect;
-            c.add(Rect {
-                l: d.left,
-                t: d.top,
-                r: d.right,
-                b: d.bottom,
-            });
+            c.add_except(
+                Rect {
+                    l: d.left,
+                    t: d.top,
+                    r: d.right,
+                    b: d.bottom,
+                },
+                taskbar,
+            );
         }
     }
     let db = (dirty.len() * std::mem::size_of::<RECT>()) as u32;
     if unsafe { dup.GetFrameDirtyRects(db, dirty.as_mut_ptr(), &mut got) }.is_ok() {
         let n = got as usize / std::mem::size_of::<RECT>();
         for d in &dirty[..n.min(dirty.len())] {
-            c.add(Rect {
-                l: d.left,
-                t: d.top,
-                r: d.right,
-                b: d.bottom,
-            });
+            c.add_except(
+                Rect {
+                    l: d.left,
+                    t: d.top,
+                    r: d.right,
+                    b: d.bottom,
+                },
+                taskbar,
+            );
         }
     }
     Some(c)
+}
+
+/// The taskbar on `hmon`, in that screen's pixels (`None`: none there, or
+/// it's hidden). The main one or a secondary screen's, wherever it sits.
+fn taskbar_on(hmon: HMONITOR) -> Option<glass_core::screenchange::Rect> {
+    use windows::core::w;
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONULL,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{FindWindowExW, GetWindowRect, IsWindowVisible};
+    unsafe {
+        let mut mi = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if !GetMonitorInfoW(hmon, &mut mi).as_bool() {
+            return None;
+        }
+        let m = mi.rcMonitor;
+        for class in [w!("Shell_TrayWnd"), w!("Shell_SecondaryTrayWnd")] {
+            let mut after = None;
+            while let Ok(h) = FindWindowExW(None, after, class, None) {
+                after = Some(h);
+                if MonitorFromWindow(h, MONITOR_DEFAULTTONULL) != hmon
+                    || !IsWindowVisible(h).as_bool()
+                {
+                    continue;
+                }
+                let mut r = RECT::default();
+                if GetWindowRect(h, &mut r).is_ok() {
+                    return Some(glass_core::screenchange::Rect {
+                        l: r.left - m.left,
+                        t: r.top - m.top,
+                        r: r.right - m.left,
+                        b: r.bottom - m.top,
+                    });
+                }
+            }
+        }
+        None
+    }
 }

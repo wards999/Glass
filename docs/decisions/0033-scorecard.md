@@ -126,3 +126,14 @@ m5-test46: 41 fps, 157 late per 1000, sd 18 ms, against m5-test45's 82 fps,
   not 80). Before, the copy ran after the scene and nothing measured a
   copy and the picture together; a 1.75 GB copy to QUIETPC went at
   4.7 MB/s without the scorecard showing it.
+
+## Update (m5-test139): a video part
+
+- After the scroll, 10 s of the card panning 12 rows a frame at 30 fps,
+  every 15th frame held over (a 67 ms gap, as a browser's late frame).
+  The line "video": pictures shown of those drawn, how many came more
+  than 25 ms off their beat (target <= 10 per 1000, proposed),
+  capture -> screen and the host's encode p50/p99/max over the part.
+  Why: a YouTube video on QUIETPC stuttered (presents p99 79 ms, encode
+  max 205 ms), and nothing in the scorecard was video-like. The delay
+  part starts 10 s later.

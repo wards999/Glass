@@ -11,6 +11,10 @@
 //!   [`SHARP_DB`] (target: [`SHARP_TARGET_US`]);
 //! - [`MOTION_US`] of the card scrolling [`SCROLL_PX`] a frame, one frame per
 //!   viewer refresh: refreshes without a new picture, interval spread;
+//! - [`VIDEO_US`] of a video: the card panning at 30 fps, every
+//!   [`VIDEO_HOLD_EVERY`]th frame late (shown twice, as a browser does now
+//!   and then): frames shown off their beat, and the host's encode times
+//!   (m5-test139: a YouTube video on QUIETPC stuttered);
 //! - [`LATENCY_US`] of a still card with a marker that changes with every
 //!   input: the viewer presses or lets go of F24 every [`INPUT_EVERY_US`]
 //!   (an event, which a host counts as input that changes the picture; a
@@ -35,7 +39,16 @@ pub const CARDS: usize = 6;
 pub const CARD_US: u64 = 2_000_000;
 pub const MOTION_START_US: u64 = WARMUP_US + CARDS as u64 * CARD_US;
 pub const MOTION_US: u64 = 10_000_000;
-pub const LATENCY_START_US: u64 = MOTION_START_US + MOTION_US;
+pub const VIDEO_START_US: u64 = MOTION_START_US + MOTION_US;
+pub const VIDEO_US: u64 = 10_000_000;
+/// The video's frame time (30 fps), every this many slots one held over.
+pub const VIDEO_FRAME_US: u64 = 33_333;
+pub const VIDEO_HOLD_EVERY: u64 = 15;
+/// Rows the card pans per video frame.
+pub const VIDEO_PAN_PX: u32 = 12;
+/// A video frame shown this far off its beat is a stutter (µs).
+pub const VIDEO_LATE_US: u64 = 25_000;
+pub const LATENCY_START_US: u64 = VIDEO_START_US + VIDEO_US;
 pub const LATENCY_US: u64 = 10_000_000;
 pub const END_US: u64 = LATENCY_START_US + LATENCY_US;
 /// The file part starts halfway through the delay part (m5-test136): the
@@ -180,6 +193,10 @@ pub enum Phase {
     Motion {
         frame: u64,
     },
+    /// The video: the `frame`th picture (held ones repeat the one before).
+    Video {
+        frame: u64,
+    },
     Latency,
     Done,
 }
@@ -191,15 +208,25 @@ pub fn phase_at(t_us: u64, fps: u32) -> Phase {
         Phase::Still {
             card: 1 + ((t_us - WARMUP_US) / CARD_US) as usize,
         }
-    } else if t_us < LATENCY_START_US {
+    } else if t_us < VIDEO_START_US {
         Phase::Motion {
             frame: (t_us - MOTION_START_US) * fps.max(1) as u64 / 1_000_000,
+        }
+    } else if t_us < LATENCY_START_US {
+        let n = video_slot(t_us);
+        Phase::Video {
+            frame: n - (n + 1) / VIDEO_HOLD_EVERY,
         }
     } else if t_us < END_US {
         Phase::Latency
     } else {
         Phase::Done
     }
+}
+
+/// The video's slot at scene time `t_us` (within the video part).
+fn video_slot(t_us: u64) -> u64 {
+    t_us.saturating_sub(VIDEO_START_US) / VIDEO_FRAME_US
 }
 
 /// Scene time of the next change after `t_us` (when a host showing it
@@ -212,6 +239,11 @@ pub fn next_change_us(t_us: u64, fps: u32) -> Option<u64> {
         Phase::Still { card } => Some(WARMUP_US + card as u64 * CARD_US),
         Phase::Motion { frame } => {
             let next = MOTION_START_US + (frame + 1) * 1_000_000 / fps.max(1) as u64;
+            Some(next.min(VIDEO_START_US))
+        }
+        // The next slot (a held one draws nothing new).
+        Phase::Video { .. } => {
+            let next = VIDEO_START_US + (video_slot(t_us) + 1) * VIDEO_FRAME_US;
             Some(next.min(LATENCY_START_US))
         }
         Phase::Latency => Some(END_US),
@@ -312,6 +344,9 @@ impl Scene {
             Phase::Still { card } => (card as u32 * 389 + (card * card) as u32 * 61) % self.height,
             Phase::Motion { frame } => {
                 ((frame % self.height as u64) as u32 * SCROLL_PX) % self.height
+            }
+            Phase::Video { frame } => {
+                ((frame % self.height as u64) as u32 * VIDEO_PAN_PX) % self.height
             }
             Phase::Latency | Phase::Done => 0,
         }
@@ -507,6 +542,11 @@ pub struct Scorecard {
     psnr: Vec<(u64, f64)>,
     motion_shown: Vec<u64>,
     latency: StatRing,
+    /// The video: (slot, shown) of each picture shown, and the host's
+    /// encode times.
+    video_shown: Vec<(u64, u64)>,
+    video_enc: StatRing,
+    video_delay: StatRing,
     /// Delay answers while a copy was going (the delay part's second half).
     latency_copy: StatRing,
     /// Each part's host encode and network times (µs), for LIMIT.
@@ -535,6 +575,9 @@ impl Scorecard {
             psnr: Vec::with_capacity(256),
             motion_shown: Vec::with_capacity(4096),
             latency: StatRing::new(),
+            video_shown: Vec::with_capacity(512),
+            video_enc: StatRing::new(),
+            video_delay: StatRing::new(),
             latency_copy: StatRing::new(),
             motion_enc: StatRing::new(),
             motion_net: StatRing::new(),
@@ -626,6 +669,7 @@ impl Scorecard {
                 self.motion_enc.push(encode_us);
                 self.motion_net.push(network_us);
             }
+            Phase::Video { .. } => self.video_enc.push(encode_us),
             Phase::Latency if t < COPY_START_US => {
                 self.delay_enc.push(encode_us);
                 self.delay_net.push(network_us);
@@ -666,6 +710,18 @@ impl Scorecard {
             }
             Phase::Motion { .. } if t >= MOTION_START_US + SETTLE_US => {
                 self.motion_shown.push(shown_us)
+            }
+            Phase::Video { .. } if t >= VIDEO_START_US + SETTLE_US => {
+                // The nearest slot: a picture is drawn at its slot's start,
+                // and this side's idea of scene time is a ms or two off.
+                let slot = (t - VIDEO_START_US + VIDEO_FRAME_US / 2) / VIDEO_FRAME_US;
+                if self.video_shown.last().is_none_or(|l| l.0 != slot)
+                    && self.video_shown.len() < 4096
+                {
+                    self.video_shown.push((slot, shown_us));
+                    self.video_delay
+                        .push(shown_us.saturating_sub(capture_us).min(u32::MAX as u64) as u32);
+                }
             }
             Phase::Latency if t >= LATENCY_START_US + SETTLE_US => {
                 if let Some(sent) = input_us {
@@ -932,6 +988,36 @@ impl Scorecard {
             ));
             gaps.clear();
         }
+        // Video: each picture against its beat (the slot it was drawn in),
+        // from the one before.
+        if self.video_shown.len() > 1 {
+            let (mut late, mut n) = (0u64, 0u64);
+            for w in self.video_shown.windows(2) {
+                let beat = (w[1].0 - w[0].0) * VIDEO_FRAME_US;
+                let gap = w[1].1.saturating_sub(w[0].1);
+                n += 1;
+                if gap > beat + VIDEO_LATE_US {
+                    late += 1;
+                }
+            }
+            let slots = (VIDEO_US - SETTLE_US) / VIDEO_FRAME_US;
+            let expected = slots - slots / VIDEO_HOLD_EVERY;
+            let (d, e) = (self.video_delay.summary(), self.video_enc.summary());
+            let per_1000 = late as f64 * 1000.0 / n as f64;
+            out.push_str(&format!(
+                "  video: 30 fps pan, every {VIDEO_HOLD_EVERY}th frame late: {} of ~{expected} pictures shown, {late} over {} ms off the beat ({per_1000:.1} per 1000; target <= 10, proposed) | capture -> screen p50 {:.1} ms, p99 {:.1} ms | host encode p50 {:.1} ms, p99 {:.1} ms, max {:.1} ms {}\n",
+                self.video_shown.len(),
+                VIDEO_LATE_US / 1000,
+                d.p50_us as f64 / 1e3,
+                d.p99_us as f64 / 1e3,
+                e.p50_us as f64 / 1e3,
+                e.p99_us as f64 / 1e3,
+                e.max_us as f64 / 1e3,
+                if per_1000 <= 10.0 { "PASS" } else { "FAIL" }
+            ));
+        } else {
+            out.push_str("  video: no frames shown FAIL\n");
+        }
         // Delay.
         let s = self.latency.summary();
         if s.total == 0 {
@@ -1017,6 +1103,12 @@ mod tests {
             phase_at(MOTION_START_US + 1_000_000, 60),
             Phase::Motion { frame: 60 }
         );
+        assert_eq!(phase_at(VIDEO_START_US, 60), Phase::Video { frame: 0 });
+        // The 15th slot holds the 14th picture; the 16th moves on.
+        let slot = |n: u64| VIDEO_START_US + n * VIDEO_FRAME_US + 1;
+        assert_eq!(phase_at(slot(13), 60), Phase::Video { frame: 13 });
+        assert_eq!(phase_at(slot(14), 60), Phase::Video { frame: 13 });
+        assert_eq!(phase_at(slot(15), 60), Phase::Video { frame: 14 });
         assert_eq!(phase_at(LATENCY_START_US, 60), Phase::Latency);
         assert_eq!(phase_at(END_US, 60), Phase::Done);
         assert_eq!(next_change_us(0, 60), Some(16_666));

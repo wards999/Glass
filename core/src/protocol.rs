@@ -145,8 +145,15 @@ pub const TUNE_FILE_RTT: u8 = 20;
 /// (an image viewer's title), so the first-sharp rule spent itself on that
 /// and the photo came coarse, sharpened ~120 ms later (QUIETPC, m5-test136).
 pub const TUNE_SHARP_BIG_KB: u8 = 21;
+/// No sharp copies mid-video (trial, m5-test139; ms, 0 = off): once frames
+/// have come steadily (8 or more in the last 500 ms), a still picture's
+/// quality frame waits for a pause this long instead of 60 ms. A 30 fps
+/// video with a late frame pauses 67 ms, and each sharp copy (~2 MB at
+/// 2560x1440) held up the frames behind it (QUIETPC, YouTube: encode p99
+/// 34 ms, max 205; presents p99 79 ms).
+pub const TUNE_VIDEO_WAIT_MS: u8 = 22;
 /// Keys are below this.
-pub const TUNE_KEYS: u8 = 22;
+pub const TUNE_KEYS: u8 = 23;
 
 /// Default TCP control port; the host's UDP media socket uses the same number.
 pub const DEFAULT_PORT: u16 = 47800;

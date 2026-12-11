@@ -642,9 +642,19 @@
 #define GLASS_TUNE_SHARP_BIG_KB 21
 
 /**
+ * No sharp copies mid-video (trial, m5-test139; ms, 0 = off): once frames
+ * have come steadily (8 or more in the last 500 ms), a still picture's
+ * quality frame waits for a pause this long instead of 60 ms. A 30 fps
+ * video with a late frame pauses 67 ms, and each sharp copy (~2 MB at
+ * 2560x1440) held up the frames behind it (QUIETPC, YouTube: encode p99
+ * 34 ms, max 205; presents p99 79 ms).
+ */
+#define GLASS_TUNE_VIDEO_WAIT_MS 22
+
+/**
  * Keys are below this.
  */
-#define GLASS_TUNE_KEYS 22
+#define GLASS_TUNE_KEYS 23
 
 /**
  * Default TCP control port; the host's UDP media socket uses the same number.
@@ -1006,7 +1016,28 @@
 
 #define GLASS_MOTION_US 10000000
 
-#define GLASS_LATENCY_START_US (GLASS_MOTION_START_US + GLASS_MOTION_US)
+#define GLASS_VIDEO_START_US (GLASS_MOTION_START_US + GLASS_MOTION_US)
+
+#define GLASS_VIDEO_US 10000000
+
+/**
+ * The video's frame time (30 fps), every this many slots one held over.
+ */
+#define GLASS_VIDEO_FRAME_US 33333
+
+#define GLASS_VIDEO_HOLD_EVERY 15
+
+/**
+ * Rows the card pans per video frame.
+ */
+#define GLASS_VIDEO_PAN_PX 12
+
+/**
+ * A video frame shown this far off its beat is a stutter (µs).
+ */
+#define GLASS_VIDEO_LATE_US 25000
+
+#define GLASS_LATENCY_START_US (GLASS_VIDEO_START_US + GLASS_VIDEO_US)
 
 #define GLASS_LATENCY_US 10000000
 

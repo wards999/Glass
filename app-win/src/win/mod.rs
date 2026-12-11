@@ -399,6 +399,10 @@ const REFINE_BIG_FRAME: usize = 10_000;
 /// 48-60 ms with it; scrolling unchanged (13.3 / 13.4 late per 1000).
 const SHARP_BIG_WINDOW_US: u64 = 200_000;
 const SHARP_BIG_FRAME: usize = 10_000;
+/// The `TUNE_VIDEO_WAIT_MS` trial: this many frames within
+/// [`MOTION_WINDOW_US`] of the last change is steady motion (a video).
+const MOTION_FRAMES: usize = 8;
+const MOTION_WINDOW_US: u64 = 500_000;
 /// ...one high-quality keyframe of the last picture (m5-test22: three
 /// passes at the normal per-frame budget never sharpened photos)...
 const REFINE_PASSES: u32 = 1;
@@ -799,7 +803,7 @@ pub fn broker_cli(args: &[String]) -> Res<()> {
 
 use glass_core::protocol::{
     TUNE_FIRST_SHARP_MS, TUNE_LOAD_PCT, TUNE_PHOTOS, TUNE_REFERENCE, TUNE_REFINE_AFTER_INPUT_MS,
-    TUNE_REFINE_AFTER_MS, TUNE_REFINE_MIN_KB, TUNE_SHARP_BIG_KB, TUNE_STILL_QP,
+    TUNE_REFINE_AFTER_MS, TUNE_REFINE_MIN_KB, TUNE_SHARP_BIG_KB, TUNE_STILL_QP, TUNE_VIDEO_WAIT_MS,
 };
 
 /// The photo test's reference (ADR 0042): near-lossless, so what was shown
@@ -1987,6 +1991,9 @@ fn run_session<V: ViewerLink>(
     // whether it has had its quality frame.
     let mut big_window_until = 0u64;
     let mut big_sent = false;
+    // The video-wait trial: the last few frames' arrival times.
+    let mut arrivals = [0u64; 16];
+    let mut arrival_i = 0usize;
     // The photo test (ADR 0042): the last reference asked for, photos made.
     let mut reference_seen: Option<u32> = None;
     let mut photos_made = false;
@@ -2339,6 +2346,8 @@ fn run_session<V: ViewerLink>(
             }
             wrong_size_since = 0;
             got = true;
+            arrivals[arrival_i % arrivals.len()] = arrival;
+            arrival_i += 1;
             run.intervals.tick(arrival);
             run.note_capture(arrival, frame.ts_us);
             let tex = match scaler.as_mut() {
@@ -2441,7 +2450,17 @@ fn run_session<V: ViewerLink>(
             // waited 300 ms after the last wheel step, against StarDesk's
             // sharp at once).
             let last_input_us = session.last_key_us();
-            let after = tuned(session, TUNE_REFINE_AFTER_MS, REFINE_AFTER_US / 1000) * 1000;
+            let mut after = tuned(session, TUNE_REFINE_AFTER_MS, REFINE_AFTER_US / 1000) * 1000;
+            let video_wait = tuned(session, TUNE_VIDEO_WAIT_MS, 0) * 1000;
+            if video_wait > 0
+                && arrivals
+                    .iter()
+                    .filter(|&&a| a > 0 && last_change_us.saturating_sub(a) <= MOTION_WINDOW_US)
+                    .count()
+                    >= MOTION_FRAMES
+            {
+                after = after.max(video_wait);
+            }
             let after_input = tuned(
                 session,
                 TUNE_REFINE_AFTER_INPUT_MS,

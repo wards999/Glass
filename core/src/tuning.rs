@@ -32,6 +32,12 @@ pub const NAMES: &[(&str, u8)] = &[
     ("sharpbig", TUNE_SHARP_BIG_KB),
     ("videowait", TUNE_VIDEO_WAIT_MS),
     ("gpuawake", TUNE_GPU_AWAKE),
+    ("ratepeak", TUNE_RATE_PEAK),
+    ("rateclimb", TUNE_RATE_CLIMB),
+    ("sharpsend", TUNE_SHARP_SEND_MS),
+    ("awakelevel", TUNE_AWAKE_LEVEL),
+    ("awakeidle", TUNE_AWAKE_IDLE_S),
+    ("awakebig", TUNE_AWAKE_BIG_KB),
 ];
 
 pub fn key(name: &str) -> Option<u8> {

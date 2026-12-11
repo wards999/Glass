@@ -42,6 +42,27 @@ pub const BUSY_NO_LIMIT_BPS: f64 = 20e6;
 pub const MIN_BPS: f64 = 8e6;
 /// At or above this it's no limit (bits/s).
 pub const MAX_BPS: f64 = 200e6;
+/// Ticks of arrival rate kept for [`VideoRateControl::peak_s`] (30 s).
+const PEAK_TICKS: usize = 300;
+
+/// A still picture's quality frame at the full QP 16 when the last one
+/// would take at most `send_ms` to arrive at `limit_bps`; otherwise
+/// [`still_qp`] (setting `sharpsend`, m5-test144; `None`: always
+/// [`still_qp`]). On QUIETPC (2026-12-11) a Wi-Fi blip's limit kept every
+/// photo at QP 20 (41 dB, short of sharp) for a whole trial, though a
+/// 2 MB copy at 30 Mbps arrives in ~0.5 s.
+pub fn still_qp_timed(limit_bps: i64, last_bytes: u64, send_ms: Option<u32>) -> u32 {
+    match send_ms {
+        Some(ms) if limit_bps > 0 && last_bytes > 0 => {
+            if last_bytes as f64 * 8.0 / limit_bps as f64 * 1000.0 <= ms as f64 {
+                16
+            } else {
+                still_qp(limit_bps)
+            }
+        }
+        _ => still_qp(limit_bps),
+    }
+}
 
 /// The QP of a still picture's quality frame (a correction of the picture
 /// the viewer has, encoded once the screen stops changing) for a link of
@@ -80,6 +101,48 @@ pub struct VideoRateControl {
     /// Ticks over [`CONGESTED_US`] in a row that count as congestion
     /// (0: [`CONGESTED_TICKS`]). A trial (`TUNE_RATE_TICKS`).
     pub need_ticks: u32,
+    /// Setting `ratepeak` (m5-test144; seconds, `None`/0 off): backing
+    /// off from no limit starts from the most that arrived in a tick over
+    /// this long, not the last tick's. A photo test's still screen
+    /// trickled ~15 Mbps when a Wi-Fi blip came, and the limit fell to
+    /// 12.5 Mbps on a link that had carried 100+.
+    pub peak_s: Option<u32>,
+    /// Setting `rateclimb` (m5-test144; ms, `None` off): a limit the
+    /// stream isn't using rises 5 % every tick after this long calm,
+    /// instead of every [`IDLE_STEP_US`] after [`IDLE_CALM_US`] (12.5 ->
+    /// 60 Mbps took 16-20 s, photos coarse meanwhile).
+    pub climb_calm_ms: Option<u32>,
+    peaks: PeakRing,
+}
+
+/// The arrival rate of the last [`PEAK_TICKS`] ticks (no allocation).
+#[derive(Debug)]
+struct PeakRing {
+    bps: [f32; PEAK_TICKS],
+    next: usize,
+}
+
+impl Default for PeakRing {
+    fn default() -> Self {
+        Self {
+            bps: [0.0; PEAK_TICKS],
+            next: 0,
+        }
+    }
+}
+
+impl PeakRing {
+    fn push(&mut self, bps: f64) {
+        self.bps[self.next % PEAK_TICKS] = bps as f32;
+        self.next += 1;
+    }
+    /// The most in the last `ticks`.
+    fn max(&self, ticks: usize) -> f64 {
+        let n = ticks.min(PEAK_TICKS).min(self.next);
+        (1..=n)
+            .map(|i| self.bps[(self.next - i) % PEAK_TICKS] as f64)
+            .fold(0.0, f64::max)
+    }
 }
 
 impl VideoRateControl {
@@ -97,6 +160,7 @@ impl VideoRateControl {
     ) -> Option<u32> {
         let lost = bad > self.last_bad;
         self.last_bad = bad;
+        self.peaks.push(received_bps);
         let Some(d) = delay_us else {
             return self.report(now_us);
         };
@@ -124,9 +188,16 @@ impl VideoRateControl {
         };
         if busy && now_us >= self.hold_until && (lost || self.congested_ticks >= need) {
             // From the limit itself, not from what happened to arrive.
+            let from_none = match self.peak_s {
+                Some(s) if s > 0 => self
+                    .peaks
+                    .max((s as u64 * 1_000_000 / TICK_US) as usize)
+                    .max(received_bps),
+                _ => received_bps,
+            };
             let t = match self.target {
                 Some(t) => t * 0.85,
-                None => received_bps * 0.85,
+                None => from_none * 0.85,
             }
             .max(MIN_BPS);
             self.congested_ticks = 0;
@@ -149,8 +220,12 @@ impl VideoRateControl {
             // used too little of it to count. Past the top, no limit.
             if let Some(t) = self.target {
                 let used = received_bps >= t * 0.5;
-                let idle_ok = now_us.saturating_sub(self.calm_since) >= IDLE_CALM_US
-                    && now_us.saturating_sub(self.idle_up_at) >= IDLE_STEP_US;
+                let (calm, step) = match self.climb_calm_ms {
+                    Some(ms) => (ms as u64 * 1000, 0),
+                    None => (IDLE_CALM_US, IDLE_STEP_US),
+                };
+                let idle_ok = now_us.saturating_sub(self.calm_since) >= calm
+                    && now_us.saturating_sub(self.idle_up_at) >= step;
                 if used || idle_ok {
                     if !used {
                         self.idle_up_at = now_us;
@@ -194,6 +269,57 @@ impl VideoRateControl {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// QUIETPC's photo test, 2026-12-11: photos had arrived at 100+ Mbps,
+    /// the screen then still (~15 Mbps a tick), and a Wi-Fi blip of half
+    /// a second. Before: the limit fell to 12.5 Mbps and stayed under
+    /// 60 Mbps for 9.5 s here (16 s or more there, with more blips). With
+    /// `ratepeak` and `rateclimb`: a cut from
+    /// the peak, and back past 60 Mbps within a few seconds.
+    #[test]
+    fn a_blip_on_a_still_screen_is_trimmed_not_collapsed() {
+        fn blip(c: &mut VideoRateControl) -> (u32, u64) {
+            // 5 s: a photo burst (120 Mbps) now and then, else a trickle.
+            run(
+                c,
+                0,
+                50,
+                |_| 3_000,
+                |i, _| if i % 25 < 2 { 120e6 } else { 15e6 },
+                |_| 0,
+            );
+            // The blip: 5 ticks 30 ms over, while 15 Mbps trickles.
+            run(c, 50, 5, |_| 33_000, |_, _| 15e6, |_| 0);
+            let lowest = c.lowest_bps;
+            // Calm again; how long until the limit is past 60 Mbps.
+            let mut t = 55;
+            while c.limit() != 0 && c.limit() < 60_000_000 && t < 55 + 600 {
+                run(c, t, 1, |_| 3_000, |_, _| 15e6, |_| 0);
+                t += 1;
+            }
+            (lowest, (t - 55) * TICK_US / 1000)
+        }
+        let (low, ms) = blip(&mut VideoRateControl::default());
+        assert!(low < 14_000_000, "{low}");
+        assert!(ms > 8_000, "{ms}"); // 9.5 s here: one blip; QUIETPC had more
+        let mut c = VideoRateControl {
+            peak_s: Some(5),
+            climb_calm_ms: Some(1000),
+            ..Default::default()
+        };
+        let (low, ms) = blip(&mut c);
+        assert!(low > 100_000_000, "{low}");
+        assert!(ms < 3_000, "{ms}");
+    }
+
+    #[test]
+    fn sharp_copy_by_send_time() {
+        // 2 MB at 30 Mbps: ~530 ms.
+        assert_eq!(still_qp_timed(30_000_000, 2_000_000, None), 20);
+        assert_eq!(still_qp_timed(30_000_000, 2_000_000, Some(600)), 16);
+        assert_eq!(still_qp_timed(30_000_000, 2_000_000, Some(300)), 20);
+        assert_eq!(still_qp_timed(0, 2_000_000, Some(300)), 16);
+    }
 
     #[test]
     fn still_qp_coarser_on_a_squeezed_link() {

@@ -802,9 +802,9 @@ pub fn broker_cli(args: &[String]) -> Res<()> {
 }
 
 use glass_core::protocol::{
-    TUNE_FIRST_SHARP_MS, TUNE_GPU_AWAKE, TUNE_LOAD_PCT, TUNE_PHOTOS, TUNE_REFERENCE,
-    TUNE_REFINE_AFTER_INPUT_MS, TUNE_REFINE_AFTER_MS, TUNE_REFINE_MIN_KB, TUNE_SHARP_BIG_KB,
-    TUNE_STILL_QP, TUNE_VIDEO_WAIT_MS,
+    TUNE_AWAKE_BIG_KB, TUNE_AWAKE_IDLE_S, TUNE_AWAKE_LEVEL, TUNE_FIRST_SHARP_MS, TUNE_GPU_AWAKE,
+    TUNE_LOAD_PCT, TUNE_PHOTOS, TUNE_REFERENCE, TUNE_REFINE_AFTER_INPUT_MS, TUNE_REFINE_AFTER_MS,
+    TUNE_REFINE_MIN_KB, TUNE_SHARP_BIG_KB, TUNE_SHARP_SEND_MS, TUNE_STILL_QP, TUNE_VIDEO_WAIT_MS,
 };
 
 /// The photo test's reference (ADR 0042): near-lossless, so what was shown
@@ -1999,6 +1999,8 @@ fn run_session<V: ViewerLink>(
     // The `TUNE_GPU_AWAKE` setting's worker, at its level.
     let mut awake: Option<gpuclock::Awake> = None;
     let (mut awake_seq, mut last_active_us) = (0u32, clock::now_us());
+    // The last quality frame's size (`TUNE_SHARP_SEND_MS`).
+    let mut last_quality_bytes = 0u64;
     run.send_hz = send_hz;
     run.full_hz = full_hz;
     // 1 ms timer resolution for the session: Windows' default is 15.6 ms,
@@ -2039,8 +2041,10 @@ fn run_session<V: ViewerLink>(
             awake_seq = seq_now;
             last_active_us = clock::now_us();
         }
-        let awake_level = gpuclock::level_for(
+        let awake_level = gpuclock::level_with(
             session.tuned(TUNE_GPU_AWAKE),
+            session.tuned(TUNE_AWAKE_LEVEL),
+            session.tuned(TUNE_AWAKE_IDLE_S),
             clock::now_us(),
             last_active_us,
         );
@@ -2403,7 +2407,10 @@ fn run_session<V: ViewerLink>(
                 }
                 run.on_packet(session, arrival, input_seq, data, key)
             })?;
-            if frame_bytes >= gpuclock::AUTO_BIG_FRAME {
+            let awake_big = session
+                .tuned(TUNE_AWAKE_BIG_KB)
+                .map_or(gpuclock::AUTO_BIG_FRAME, |kb| kb as usize * 1000);
+            if frame_bytes >= awake_big {
                 last_active_us = arrival;
             }
             if let Some((gpu, nv)) = enc.split() {
@@ -2434,15 +2441,22 @@ fn run_session<V: ViewerLink>(
                 let qp = tuned(
                     session,
                     TUNE_STILL_QP,
-                    nvenc::still_qp(limit.unwrap_or(0)) as u64,
+                    glass_core::ratecontrol::still_qp_timed(
+                        limit.unwrap_or(0),
+                        last_quality_bytes,
+                        session.tuned(TUNE_SHARP_SEND_MS),
+                    ) as u64,
                 ) as u32;
                 let now = clock::now_us();
                 run.in_quality = true;
+                let mut qbytes = 0u64;
                 let r = enc.encode_last_quality(now as i64, qp, |data, key, _| {
+                    qbytes += data.len() as u64;
                     run.on_packet(session, now, input_seq, data, key)
                 });
                 run.in_quality = false;
                 r?;
+                last_quality_bytes = qbytes;
                 run.first_sharp += 1;
                 sent_sharp = true;
             }
@@ -2502,7 +2516,11 @@ fn run_session<V: ViewerLink>(
                 let qp = tuned(
                     session,
                     TUNE_STILL_QP,
-                    nvenc::still_qp(limit.unwrap_or(0)) as u64,
+                    glass_core::ratecontrol::still_qp_timed(
+                        limit.unwrap_or(0),
+                        last_quality_bytes,
+                        session.tuned(TUNE_SHARP_SEND_MS),
+                    ) as u64,
                 ) as u32;
                 run.in_quality = true;
                 let r = enc.encode_last_quality(now as i64, qp, |data, key, _| {
@@ -2514,6 +2532,7 @@ fn run_session<V: ViewerLink>(
                 run.refine_encode
                     .push(clock::now_us().saturating_sub(now) as u32);
                 run.refine_bytes += bytes as u64;
+                last_quality_bytes = bytes as u64;
             }
         }
         if held.is_some() && clock::now_us().saturating_sub(last_sent) >= min_gap {

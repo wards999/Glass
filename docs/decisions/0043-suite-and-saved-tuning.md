@@ -57,3 +57,15 @@ user asked for it to adjust on the fly, so since m5-test142 it is
 automatic and the default: awake while the session is in use, idle
 after 30 s with no input and no change on screen. A new default in code,
 not a saved value: it helps every viewer, the Mac included.
+
+Update (m5-test144). A clean search on fixed levels (StarDesk closed; an
+earlier run with it connected was void) found 12 the lowest level that
+keeps QUIETPC's 2060 fully awake (P0 99 %, ~41 W); 6-10 half awake, and
+scrolling worse. The automatic level is now 12, and its level, idle time
+and "big frame" are settings (`awakelevel`, `awakeidle`, `awakebig`).
+The same build makes the photo-softness after one Wi-Fi blip searchable
+rather than fixed: `ratepeak` (cut from the recent peak, not the last
+tick), `rateclimb` (climb back fast while the screen is still) and
+`sharpsend` (full-quality sharp copies when they'd arrive in time). All
+unset by default: the suite finds their values, and a value becomes a
+default only once it is no worse anywhere.

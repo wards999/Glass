@@ -166,8 +166,26 @@ pub const TUNE_TEST_SOUND: u8 = 23;
 /// QUIETPC's RTX 2060 idled at 300 MHz (P8) and each scroll in Edge
 /// started on a sleeping GPU. The Windows host only.
 pub const TUNE_GPU_AWAKE: u8 = 24;
+/// Rate control (m5-test144, the viewer's; seconds, unset/0 off): backing
+/// off from no limit starts from the most that arrived in a tick over this
+/// long (`ratecontrol::VideoRateControl::peak_s`).
+pub const TUNE_RATE_PEAK: u8 = 25;
+/// Rate control (m5-test144, the viewer's; ms, unset: off): an unused
+/// limit climbs every tick after this long calm (`climb_calm_ms`).
+pub const TUNE_RATE_CLIMB: u8 = 26;
+/// Sharp copies (m5-test144, the host's; ms, unset: off): QP 16 whenever
+/// the last one would arrive within this at the limit
+/// (`ratecontrol::still_qp_timed`).
+pub const TUNE_SHARP_SEND_MS: u8 = 27;
+/// GPU keep-awake (m5-test144, the host's): the automatic mode's level
+/// (default 16), ...
+pub const TUNE_AWAKE_LEVEL: u8 = 28;
+/// ... seconds without use before it idles (default 30), ...
+pub const TUNE_AWAKE_IDLE_S: u8 = 29;
+/// ... and the KB of a frame that counts as use (default 20).
+pub const TUNE_AWAKE_BIG_KB: u8 = 30;
 /// Keys are below this.
-pub const TUNE_KEYS: u8 = 25;
+pub const TUNE_KEYS: u8 = 31;
 
 /// Default TCP control port; the host's UDP media socket uses the same number.
 pub const DEFAULT_PORT: u16 = 47800;

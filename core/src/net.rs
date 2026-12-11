@@ -3202,6 +3202,13 @@ fn spawn_control(
                     video_rate = fresh;
                     ok &= send_control(&out, Control::VideoRate { bits_per_s: 0 }).is_ok();
                 }
+                // Settings read each tick (m5-test144): unset is None.
+                let opt = |k: u8| match sh.trials[k as usize].load(Ordering::Relaxed) {
+                    0 => None,
+                    v => Some(v - 1),
+                };
+                video_rate.peak_s = opt(crate::protocol::TUNE_RATE_PEAK);
+                video_rate.climb_calm_ms = opt(crate::protocol::TUNE_RATE_CLIMB);
                 if let Some(limit) = video_rate.tick(now, delay, st.frames_lost + st.late, bps) {
                     ok &= send_control(&out, Control::VideoRate { bits_per_s: limit }).is_ok();
                 }

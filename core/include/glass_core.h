@@ -672,9 +672,45 @@
 #define GLASS_TUNE_GPU_AWAKE 24
 
 /**
+ * Rate control (m5-test144, the viewer's; seconds, unset/0 off): backing
+ * off from no limit starts from the most that arrived in a tick over this
+ * long (`ratecontrol::VideoRateControl::peak_s`).
+ */
+#define GLASS_TUNE_RATE_PEAK 25
+
+/**
+ * Rate control (m5-test144, the viewer's; ms, unset: off): an unused
+ * limit climbs every tick after this long calm (`climb_calm_ms`).
+ */
+#define GLASS_TUNE_RATE_CLIMB 26
+
+/**
+ * Sharp copies (m5-test144, the host's; ms, unset: off): QP 16 whenever
+ * the last one would arrive within this at the limit
+ * (`ratecontrol::still_qp_timed`).
+ */
+#define GLASS_TUNE_SHARP_SEND_MS 27
+
+/**
+ * GPU keep-awake (m5-test144, the host's): the automatic mode's level
+ * (default 16), ...
+ */
+#define GLASS_TUNE_AWAKE_LEVEL 28
+
+/**
+ * ... seconds without use before it idles (default 30), ...
+ */
+#define GLASS_TUNE_AWAKE_IDLE_S 29
+
+/**
+ * ... and the KB of a frame that counts as use (default 20).
+ */
+#define GLASS_TUNE_AWAKE_BIG_KB 30
+
+/**
  * Keys are below this.
  */
-#define GLASS_TUNE_KEYS 25
+#define GLASS_TUNE_KEYS 31
 
 /**
  * Default TCP control port; the host's UDP media socket uses the same number.

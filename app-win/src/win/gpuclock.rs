@@ -216,10 +216,13 @@ impl Drop for Sampler {
 /// m5-test143: level 16, not 64. On QUIETPC all of 16..64 held P0, with
 /// the same gains (typing p50 23-28 ms, against 38-44 off), but 64 drew
 /// ~100 W (fan 45 %) and 16 48 W (fan 29 %); idle is 14 W, fan 0 %.
+/// m5-test144: 12, the lowest fully awake (P0 99 %, ~41 W, StarDesk
+/// ~34 W); 6-10 left it half awake and scrolling worse (QUIETPC,
+/// 2026-12-11, nothing else connected).
 /// And only big changes count: in m5-test142 a quiet session (no input)
 /// stayed awake for good, its screen changing ~6 times a second in small
 /// ways (a caret, a clock).
-pub const AUTO_LEVEL: u32 = 16;
+pub const AUTO_LEVEL: u32 = 12;
 pub const AUTO_IDLE_US: u64 = 30_000_000;
 /// Encoded bytes of a frame that counts as use: a scroll, a video or a
 /// new window, not a caret or a clock.
@@ -227,12 +230,26 @@ pub const AUTO_BIG_FRAME: usize = 20_000;
 
 /// The level for setting `value` (`None`: unset) given when the session
 /// was last in use.
-pub fn level_for(value: Option<u32>, now_us: u64, last_active_us: u64) -> u32 {
+#[cfg(test)]
+fn level_for(value: Option<u32>, now_us: u64, last_active_us: u64) -> u32 {
+    level_with(value, None, None, now_us, last_active_us)
+}
+
+/// [`level_for`] with the automatic mode's level and idle time (settings
+/// `awakelevel`, `awakeidle` seconds, m5-test144; `None`: the defaults).
+pub fn level_with(
+    value: Option<u32>,
+    auto_level: Option<u32>,
+    idle_s: Option<u32>,
+    now_us: u64,
+    last_active_us: u64,
+) -> u32 {
+    let idle_us = idle_s.map_or(AUTO_IDLE_US, |s| s as u64 * 1_000_000);
     match value.unwrap_or(1) {
         0 => 0,
         1 => {
-            if now_us.saturating_sub(last_active_us) < AUTO_IDLE_US {
-                AUTO_LEVEL
+            if now_us.saturating_sub(last_active_us) < idle_us {
+                auto_level.unwrap_or(AUTO_LEVEL)
             } else {
                 0
             }
@@ -319,5 +336,7 @@ mod awake_tests {
         assert_eq!(level_for(None, t, t - AUTO_IDLE_US - 1), 0);
         assert_eq!(level_for(Some(0), t, t), 0);
         assert_eq!(level_for(Some(16), t, 0), 16);
+        assert_eq!(level_with(None, Some(12), Some(5), t, t - 1_000_000), 12);
+        assert_eq!(level_with(None, Some(12), Some(5), t, t - 6_000_000), 0);
     }
 }

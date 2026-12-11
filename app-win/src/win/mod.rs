@@ -1998,6 +1998,7 @@ fn run_session<V: ViewerLink>(
     let mut photos_made = false;
     // The `TUNE_GPU_AWAKE` setting's worker, at its level.
     let mut awake: Option<gpuclock::Awake> = None;
+    let (mut awake_seq, mut last_active_us) = (0u32, clock::now_us());
     run.send_hz = send_hz;
     run.full_hz = full_hz;
     // 1 ms timer resolution for the session: Windows' default is 15.6 ms,
@@ -2031,7 +2032,17 @@ fn run_session<V: ViewerLink>(
             tuned(session, TUNE_SHARP_BIG_KB, SHARP_BIG_FRAME as u64 / 1000) as usize * 1000;
         let first_sharp_after =
             tuned(session, TUNE_FIRST_SHARP_MS, FIRST_SHARP_AFTER_US / 1000) * 1000;
-        let awake_level = tuned(session, TUNE_GPU_AWAKE, 0) as u32;
+        // In use: input or a change on screen (automatic keep-awake).
+        let seq_now = session.input_seq();
+        if seq_now != awake_seq {
+            awake_seq = seq_now;
+            last_active_us = clock::now_us();
+        }
+        let awake_level = gpuclock::level_for(
+            session.tuned(TUNE_GPU_AWAKE),
+            clock::now_us(),
+            last_active_us.max(last_change_us),
+        );
         if awake.as_ref().map_or(0, |a| a.level) != awake_level {
             awake = (awake_level > 0).then(|| gpuclock::Awake::start(awake_level));
         }

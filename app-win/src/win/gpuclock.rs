@@ -21,6 +21,8 @@ type Clock = unsafe extern "C" fn(Dev, u32, *mut u32) -> i32;
 type PState = unsafe extern "C" fn(Dev, *mut u32) -> i32;
 type EncUtil = unsafe extern "C" fn(Dev, *mut u32, *mut u32) -> i32;
 type Name = unsafe extern "C" fn(Dev, *mut u8, u32) -> i32;
+type Temp = unsafe extern "C" fn(Dev, u32, *mut u32) -> i32;
+type OneU32 = unsafe extern "C" fn(Dev, *mut u32) -> i32;
 
 const CLOCK_GRAPHICS: u32 = 0;
 const CLOCK_MEM: u32 = 2;
@@ -32,6 +34,10 @@ struct Samples {
     video: Vec<u32>,
     mem: Vec<u32>,
     enc_busy: Vec<u32>,
+    /// °C, mW, fan % (m5-test142: the cost of keeping the GPU awake).
+    temp: Vec<u32>,
+    power_mw: Vec<u32>,
+    fan: Vec<u32>,
     /// Samples per performance state P0..P15.
     pstates: [u32; 16],
 }
@@ -63,6 +69,13 @@ impl Sampler {
             let pstate: PState = f!("nvmlDeviceGetPerformanceState");
             let enc: EncUtil = f!("nvmlDeviceGetEncoderUtilization");
             let name_of: Name = f!("nvmlDeviceGetName");
+            // Not every card or driver has these: optional.
+            let temp: Option<Temp> =
+                GetProcAddress(lib, s!("nvmlDeviceGetTemperature")).map(|p| std::mem::transmute(p));
+            let power: Option<OneU32> =
+                GetProcAddress(lib, s!("nvmlDeviceGetPowerUsage")).map(|p| std::mem::transmute(p));
+            let fan: Option<OneU32> =
+                GetProcAddress(lib, s!("nvmlDeviceGetFanSpeed")).map(|p| std::mem::transmute(p));
             if init() != 0 {
                 return None;
             }
@@ -91,6 +104,10 @@ impl Sampler {
                         let ok_m = clock(dv.0, CLOCK_MEM, &mut m) == 0;
                         let ok_p = pstate(dv.0, &mut p) == 0;
                         let ok_u = enc(dv.0, &mut u, &mut per) == 0;
+                        let (mut t, mut w, mut fs) = (0, 0, 0);
+                        let ok_t = temp.is_some_and(|f| f(dv.0, 0, &mut t) == 0);
+                        let ok_w = power.is_some_and(|f| f(dv.0, &mut w) == 0);
+                        let ok_f = fan.is_some_and(|f| f(dv.0, &mut fs) == 0);
                         if let Ok(mut s) = d.lock() {
                             if s.graphics.len() < 20_000 {
                                 if ok_g {
@@ -104,6 +121,15 @@ impl Sampler {
                                 }
                                 if ok_u {
                                     s.enc_busy.push(u);
+                                }
+                                if ok_t {
+                                    s.temp.push(t);
+                                }
+                                if ok_w {
+                                    s.power_mw.push(w / 1000);
+                                }
+                                if ok_f {
+                                    s.fan.push(fs);
                                 }
                                 if ok_p && p < 16 {
                                     s.pstates[p as usize] += 1;
@@ -131,6 +157,18 @@ impl Sampler {
             v.sort_unstable();
             format!("p50 {}{unit} (lowest {}{unit})", v[v.len() / 2], v[0])
         }
+        fn high(v: &[u32], unit: &str) -> String {
+            if v.is_empty() {
+                return "?".into();
+            }
+            let mut v = v.to_vec();
+            v.sort_unstable();
+            format!(
+                "p50 {}{unit} (highest {}{unit})",
+                v[v.len() / 2],
+                v[v.len() - 1]
+            )
+        }
         let total: u32 = s.pstates.iter().sum();
         let states = s
             .pstates
@@ -141,7 +179,7 @@ impl Sampler {
             .collect::<Vec<_>>()
             .join(", ");
         format!(
-            "  GPU during the session ({}, every 0.5 s, n={}): graphics clock {}, video (NVENC) clock {}, memory clock {} | power state {} | encoder busy {}",
+            "  GPU during the session ({}, every 0.5 s, n={}): graphics clock {}, video (NVENC) clock {}, memory clock {} | power state {} | encoder busy {} | temperature {}, power {}, fan {}",
             self.name,
             s.graphics.len(),
             p50(&s.graphics, " MHz"),
@@ -149,6 +187,9 @@ impl Sampler {
             p50(&s.mem, " MHz"),
             if states.is_empty() { "?".into() } else { states },
             p50(&s.enc_busy, "%"),
+            high(&s.temp, " C"),
+            high(&s.power_mw, " W"),
+            high(&s.fan, "%"),
         )
     }
 }
@@ -166,6 +207,31 @@ impl Drop for Sampler {
 /// scroll then started on a sleeping GPU (Edge's first frames 60-90 ms
 /// apart). `level`: 16 MB texture copies every 4 ms. No driver or Windows
 /// setting is changed; it stops with the session.
+///
+/// Since m5-test142 it's automatic by default (`TUNE_GPU_AWAKE` 1 or
+/// unset): awake at [`AUTO_LEVEL`] while the session is in use (input or a
+/// screen change in the last [`AUTO_IDLE_US`]), idle after. Half-awake
+/// levels (4, 16) made scrolling worse on QUIETPC; 64 was better on
+/// nearly every row. 0 off; 2 or more: that level all the time.
+pub const AUTO_LEVEL: u32 = 64;
+pub const AUTO_IDLE_US: u64 = 30_000_000;
+
+/// The level for setting `value` (`None`: unset) given when the session
+/// was last in use.
+pub fn level_for(value: Option<u32>, now_us: u64, last_active_us: u64) -> u32 {
+    match value.unwrap_or(1) {
+        0 => 0,
+        1 => {
+            if now_us.saturating_sub(last_active_us) < AUTO_IDLE_US {
+                AUTO_LEVEL
+            } else {
+                0
+            }
+        }
+        n => n,
+    }
+}
+
 pub struct Awake {
     stop: Arc<AtomicBool>,
     pub level: u32,
@@ -230,4 +296,19 @@ fn awake_loop(level: u32, stop: &AtomicBool) -> Result<(), Box<dyn std::error::E
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod awake_tests {
+    use super::*;
+
+    #[test]
+    fn automatic_while_in_use() {
+        let t = 100_000_000;
+        assert_eq!(level_for(None, t, t - 1_000_000), AUTO_LEVEL);
+        assert_eq!(level_for(Some(1), t, t - AUTO_IDLE_US - 1), 0);
+        assert_eq!(level_for(None, t, t - AUTO_IDLE_US - 1), 0);
+        assert_eq!(level_for(Some(0), t, t), 0);
+        assert_eq!(level_for(Some(16), t, 0), 16);
+    }
 }

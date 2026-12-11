@@ -47,3 +47,13 @@ CI minutes ran low.
 - Games are covered only by the scorecard's full-rate scroll; a real
   game's frame timing and mouse input aren't automated.
 - The browser test needs Edge on the host (it comes with Windows).
+
+## Update (m5-test141/142): the first setting found this way
+
+The suite found QUIETPC's GPU idling (P8, 300 MHz) between changes.
+`gpuawake` (texture copies on its own device) at 64 was better on nearly
+every row over two runs; 4 and 16 (half awake) made scrolling worse. The
+user asked for it to adjust on the fly, so since m5-test142 it is
+automatic and the default: awake while the session is in use, idle
+after 30 s with no input and no change on screen. A new default in code,
+not a saved value: it helps every viewer, the Mac included.

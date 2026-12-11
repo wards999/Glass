@@ -353,6 +353,9 @@ pub struct RateControl {
     /// How far the round trip may rise over its baseline (µs) before it
     /// counts; `u32::MAX`: never (`TUNE_FILE_RTT`).
     pub rtt_slack_us: u32,
+    /// Files first (`TUNE_FILE_FIRST`): set while only a download moves;
+    /// the picture's signals then don't slow it.
+    pub files_first: bool,
     rate: f64,
     base_rtt: u32,
     base_rtt_since: u64,
@@ -367,6 +370,7 @@ impl Default for RateControl {
             halved: [0; 4],
             keep: FILE_KEEP,
             rtt_slack_us: RTT_SLACK_US,
+            files_first: false,
             rate: FILE_RATE as f64,
             base_rtt: u32::MAX,
             base_rtt_since: 0,
@@ -412,14 +416,14 @@ impl RateControl {
             over(avg, FRAME_SLACK_US),
             over(hi, FRAME_SPIKE_US),
         ];
-        let worse = why.iter().any(|&w| w);
+        let worse = !self.files_first && why.iter().any(|&w| w);
         self.last_bad = bad;
         if worse {
             let i = why.iter().position(|&w| w).unwrap_or(0);
             self.halved[i] += 1;
             // The picture slowing a little: cut by the trial's share.
             self.rate *= if i == 1 || i == 2 { self.keep } else { 0.5 };
-        } else if moving && !over(avg, FRAME_WARN_US) {
+        } else if moving && (self.files_first || !over(avg, FRAME_WARN_US)) {
             self.rate *= 1.3;
         } else if !moving {
             self.rate += (FILE_RATE as f64 - self.rate) * 0.1;
@@ -790,6 +794,12 @@ impl ClipLink {
     }
 
     /// A copy is going either way.
+    /// Only a copy to this side is going (files first applies to it).
+    pub fn only_incoming(&self) -> bool {
+        let p = self.progress();
+        p.in_total > 0 && p.in_done < p.in_total && !(p.out_total > 0 && p.out_done < p.out_total)
+    }
+
     pub fn moving(&self) -> bool {
         let p = self.progress();
         (p.in_total > 0 && p.in_done < p.in_total) || (p.out_total > 0 && p.out_done < p.out_total)
@@ -1454,6 +1464,18 @@ mod tests {
             v = tick(&mut r, 2 + i, 3_000, calm, true);
         }
         assert_eq!(v, FILE_RATE_MIN);
+        // Files first: a download climbs to full speed through the
+        // picture's trouble (slower, spikes, losses, the round trip).
+        let mut f = RateControl {
+            files_first: true,
+            ..RateControl::default()
+        };
+        tick(&mut f, 1, 3_000, calm, true);
+        for i in 0..40 {
+            v = tick(&mut f, 2 + i, 300_000, Some((7_000, 40_000, 90_000)), true);
+        }
+        assert_eq!(v, FILE_RATE_MAX);
+        assert_eq!(f.halved, [0; 4]);
     }
 
     #[test]

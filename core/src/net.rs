@@ -3263,6 +3263,10 @@ fn spawn_control(
                     1 => u32::MAX,
                     ms => (ms - 1).saturating_mul(1000),
                 };
+                file_rate.files_first = sh.trials[crate::protocol::TUNE_FILE_FIRST as usize]
+                    .load(Ordering::Relaxed)
+                    > 1
+                    && sh.clip.only_incoming();
                 let r = file_rate.tick(
                     now,
                     st.frames_lost + st.late,

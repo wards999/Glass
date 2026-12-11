@@ -725,9 +725,19 @@
 #define GLASS_TUNE_STILL_AREA 32
 
 /**
+ * Files first (m5-test150, the viewer's; 1 on, unset or 0 off): while a
+ * copy comes to this side, the picture slowing (frames slower, late or
+ * lost, the round trip) doesn't slow it; TCP's own pacing does. The file
+ * and the picture share the host's sending queue, so the picture's signals
+ * held downloads to 10-17 MB/s against 36-44 up (QUIETPC, m5-test149); the
+ * user: while a file copies, picture and sound may suffer.
+ */
+#define GLASS_TUNE_FILE_FIRST 33
+
+/**
  * Keys are below this.
  */
-#define GLASS_TUNE_KEYS 33
+#define GLASS_TUNE_KEYS 34
 
 /**
  * Default TCP control port; the host's UDP media socket uses the same number.

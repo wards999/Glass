@@ -2032,7 +2032,8 @@ fn run_session<V: ViewerLink>(
             tuned(session, TUNE_SHARP_BIG_KB, SHARP_BIG_FRAME as u64 / 1000) as usize * 1000;
         let first_sharp_after =
             tuned(session, TUNE_FIRST_SHARP_MS, FIRST_SHARP_AFTER_US / 1000) * 1000;
-        // In use: input or a change on screen (automatic keep-awake).
+        // In use: input, or a big change on screen (automatic keep-awake;
+        // see `gpuclock::AUTO_BIG_FRAME`).
         let seq_now = session.input_seq();
         if seq_now != awake_seq {
             awake_seq = seq_now;
@@ -2041,7 +2042,7 @@ fn run_session<V: ViewerLink>(
         let awake_level = gpuclock::level_for(
             session.tuned(TUNE_GPU_AWAKE),
             clock::now_us(),
-            last_active_us.max(last_change_us),
+            last_active_us,
         );
         if awake.as_ref().map_or(0, |a| a.level) != awake_level {
             awake = (awake_level > 0).then(|| gpuclock::Awake::start(awake_level));
@@ -2402,6 +2403,9 @@ fn run_session<V: ViewerLink>(
                 }
                 run.on_packet(session, arrival, input_seq, data, key)
             })?;
+            if frame_bytes >= gpuclock::AUTO_BIG_FRAME {
+                last_active_us = arrival;
+            }
             if let Some((gpu, nv)) = enc.split() {
                 run.enc_before.push(enc_at.saturating_sub(arrival) as u32);
                 run.enc_gpu.push(gpu);

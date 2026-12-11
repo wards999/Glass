@@ -209,12 +209,21 @@ impl Drop for Sampler {
 /// setting is changed; it stops with the session.
 ///
 /// Since m5-test142 it's automatic by default (`TUNE_GPU_AWAKE` 1 or
-/// unset): awake at [`AUTO_LEVEL`] while the session is in use (input or a
-/// screen change in the last [`AUTO_IDLE_US`]), idle after. Half-awake
-/// levels (4, 16) made scrolling worse on QUIETPC; 64 was better on
-/// nearly every row. 0 off; 2 or more: that level all the time.
-pub const AUTO_LEVEL: u32 = 64;
+/// unset): awake at [`AUTO_LEVEL`] while the session is in use (input, or
+/// a frame of [`AUTO_BIG_FRAME`] or more, in the last [`AUTO_IDLE_US`]),
+/// idle after. 0 off; 2 or more: that level all the time.
+///
+/// m5-test143: level 16, not 64. On QUIETPC all of 16..64 held P0, with
+/// the same gains (typing p50 23-28 ms, against 38-44 off), but 64 drew
+/// ~100 W (fan 45 %) and 16 48 W (fan 29 %); idle is 14 W, fan 0 %.
+/// And only big changes count: in m5-test142 a quiet session (no input)
+/// stayed awake for good, its screen changing ~6 times a second in small
+/// ways (a caret, a clock).
+pub const AUTO_LEVEL: u32 = 16;
 pub const AUTO_IDLE_US: u64 = 30_000_000;
+/// Encoded bytes of a frame that counts as use: a scroll, a video or a
+/// new window, not a caret or a clock.
+pub const AUTO_BIG_FRAME: usize = 20_000;
 
 /// The level for setting `value` (`None`: unset) given when the session
 /// was last in use.

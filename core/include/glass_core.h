@@ -663,9 +663,9 @@
 /**
  * GPU keep-awake (setting, m5-test141): the host gives its encoding GPU
  * 16 MB texture copies every 4 ms, so it stays at working clocks between
- * changes. Since m5-test142 automatic by default (unset or 1): 64 while
- * the session is in use (input or a screen change in the last 30 s),
- * idle after. 0 off; 2 or more: that many copies all the time.
+ * changes. Since m5-test142 automatic by default (unset or 1): 16 since
+ * m5-test143 (64 before) while the session is in use (input, or a frame
+ * of 20 KB or more, in the last 30 s), idle after. 0 off; 2 or more: that many copies all the time.
  * QUIETPC's RTX 2060 idled at 300 MHz (P8) and each scroll in Edge
  * started on a sleeping GPU. The Windows host only.
  */

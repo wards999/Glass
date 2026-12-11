@@ -237,7 +237,29 @@ pub struct PhotoTest {
     /// as a PGM, to see what the host showed.
     dump: Option<std::path::PathBuf>,
     source: Source,
+    /// The browser test's check that the page opened (m5-test146): a
+    /// picture of the screen before the Run box, one after the wait, and
+    /// whether they differ. In m5-test145's first Brave run 5 of 6 keys
+    /// changed nothing and the closing Ctrl+W went to whatever was in front;
+    /// now nothing more is sent unless the screen changed.
+    page_check: Option<PageCheck>,
 }
+
+#[derive(Debug, Default)]
+struct PageCheck {
+    before_at: u64,
+    after_at: u64,
+    before: Option<Vec<u8>>,
+    /// `Some(true)`: the page opened; `Some(false)`: it didn't (stopped).
+    opened: Option<bool>,
+}
+
+/// A check picture is looked for this long after it's due.
+const CHECK_WINDOW_US: u64 = 1_000_000;
+/// Why the browser test stopped (the report's "not counted").
+const NOT_OPENED: &str = "the browser didn't open the page (the screen didn't change after the Run box), so no keys were sent and nothing was closed";
+const NO_CHECK: &str =
+    "no picture came to check the page opened, so no keys were sent and nothing was closed";
 
 impl PhotoTest {
     /// `trials`: (name, `Tune` values) each; none runs the defaults once.
@@ -257,6 +279,7 @@ impl PhotoTest {
             last_reference: None,
             dump: std::env::var_os("GLASS_PHOTO_DUMP").map(Into::into),
             source,
+            page_check: None,
         }
     }
 
@@ -289,6 +312,17 @@ impl PhotoTest {
             } else {
                 2_500_000
             };
+        let mut reference = 0u32;
+        let page = self.source == Source::Page;
+        if page {
+            // The screen before: a reference picture of it.
+            reference += 1;
+            s.push((t - 1_500_000, Action::Tune(TUNE_REFERENCE, reference)));
+            self.page_check = Some(PageCheck {
+                before_at: t - 1_500_000 + REFERENCE_SETTLE_US,
+                ..Default::default()
+            });
+        }
         for a in [
             Action::Key(LEFT_GUI, true),
             Action::Key(KEY_R, true),
@@ -315,7 +349,6 @@ impl PhotoTest {
         }
         s.push((t, Action::Key(ENTER, true)));
         s.push((t + 20_000, Action::Key(ENTER, false)));
-        let page = self.source == Source::Page;
         // The viewer opening; Edge from cold takes longer (m5-test140's
         // first run: the keys came before it was ready).
         t += if page { 15_000_000 } else { 4_000_000 };
@@ -330,8 +363,15 @@ impl PhotoTest {
                 t += 30_000;
             }
             t += 1_000_000;
+            // The screen after: it must differ from before, or the test
+            // stops here (see `PageCheck`).
+            reference += 1;
+            s.push((t, Action::Tune(TUNE_REFERENCE, reference)));
+            if let Some(c) = self.page_check.as_mut() {
+                c.after_at = t + REFERENCE_SETTLE_US;
+            }
+            t += CHECK_WINDOW_US + 200_000;
         }
-        let mut reference = 0u32;
         for (i, (_, values)) in self.trials.iter().enumerate() {
             for &(k, v) in values {
                 s.push((t, Action::Tune(k, v)));
@@ -392,6 +432,12 @@ impl PhotoTest {
             self.plan(now);
         }
         let mut out = Vec::new();
+        let check_late = self.page_check.as_ref().is_some_and(|c| {
+            c.opened.is_none() && c.after_at > 0 && now >= c.after_at + CHECK_WINDOW_US
+        });
+        if check_late {
+            self.stop_page(now, NO_CHECK);
+        }
         while self.script.front().is_some_and(|x| x.0 <= now) {
             out.push(self.script.pop_front().unwrap().1);
         }
@@ -405,6 +451,12 @@ impl PhotoTest {
 
     /// A decoded picture is wanted (copying one back from the GPU costs).
     pub fn wants_picture(&self, now: u64) -> bool {
+        if let Some(c) = &self.page_check {
+            let due = |at: u64| at > 0 && now >= at && now < at + CHECK_WINDOW_US;
+            if (c.before.is_none() && due(c.before_at)) || (c.opened.is_none() && due(c.after_at)) {
+                return true;
+            }
+        }
         self.images
             .iter()
             .any(|i| !i.scored && now >= i.key_at && now < i.end_at)
@@ -423,6 +475,37 @@ impl PhotoTest {
         });
         if cx + cw > width || cy + ch > height {
             return; // another size since: not comparable
+        }
+        let mut stop = None;
+        if let Some(c) = self.page_check.as_mut() {
+            let due = |at: u64| at > 0 && now >= at && now < at + CHECK_WINDOW_US;
+            let crop_of = || {
+                let mut crop = Vec::with_capacity(cw * ch);
+                for y in cy..cy + ch {
+                    crop.extend_from_slice(&luma[y * width + cx..y * width + cx + cw]);
+                }
+                crop
+            };
+            if c.before.is_none() && due(c.before_at) {
+                c.before = Some(crop_of());
+                return;
+            }
+            if c.opened.is_none() && due(c.after_at) {
+                let after = crop_of();
+                let why = match &c.before {
+                    None => Some(NO_CHECK),
+                    Some(b) if psnr(b, &after) > SAME_DB => Some(NOT_OPENED),
+                    Some(_) => None,
+                };
+                match why {
+                    Some(w) => stop = Some(w),
+                    None => c.opened = Some(true),
+                }
+            }
+        }
+        if let Some(w) = stop {
+            self.stop_page(now, w);
+            return;
         }
         let Some(img) = self
             .images
@@ -447,6 +530,20 @@ impl PhotoTest {
             img.reference = Some(crop);
         } else if now < img.ref_at {
             img.frames.push((now - img.key_at, crop));
+        }
+    }
+
+    /// The browser test stops: nothing more is sent (no keys, no Ctrl+W),
+    /// and every step is "not counted" with why.
+    fn stop_page(&mut self, now: u64, why: &'static str) {
+        if let Some(c) = self.page_check.as_mut() {
+            c.opened = Some(false);
+        }
+        self.script.clear();
+        self.end_at = now + 500_000;
+        for img in self.images.iter_mut() {
+            img.scored = true;
+            img.skipped = Some(why);
         }
     }
 
@@ -655,6 +752,40 @@ mod tests {
         for a in &all {
             if let Action::Key(k, true) = a {
                 assert!(all.contains(&Action::Key(*k, false)), "{k:#x}");
+            }
+        }
+    }
+
+    /// The browser test sends nothing after the Run box (no Page Down, no
+    /// Ctrl+W) when the screen didn't change, and goes on when it did.
+    #[test]
+    fn page_test_stops_when_the_page_didnt_open() {
+        for opens in [false, true] {
+            let mut t = PhotoTest::new((Source::Page, Vec::new()));
+            let mut all = t.step(1_000);
+            let mut now = 1_000;
+            while !t.finished(now) && now < 200_000_000 {
+                now += 10_000;
+                if t.wants_picture(now) {
+                    let after = t.page_check.as_ref().unwrap().before.is_some();
+                    let seed = if opens && after { 200 } else { 10 };
+                    t.picture(now, &picture(1600, 900, seed, 0), 1600);
+                }
+                all.extend(t.step(now));
+            }
+            assert_eq!(all.contains(&Action::Key(PAGE_DOWN, true)), opens);
+            assert_eq!(all.contains(&Action::Key(KEY_W, true)), opens);
+            for a in &all {
+                if let Action::Key(k, true) = a {
+                    assert!(all.contains(&Action::Key(*k, false)), "{k:#x}");
+                }
+            }
+            if !opens {
+                assert!(
+                    t.report().contains("didn't open the page"),
+                    "{}",
+                    t.report()
+                );
             }
         }
     }

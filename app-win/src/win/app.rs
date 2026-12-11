@@ -64,6 +64,37 @@ impl Wake {
     }
 }
 
+/// Wakes the window when what it shows changed: the devices on the
+/// network, the service, its status, the virtual display (checked every
+/// 1.5 s off the UI thread), and once every 30 s anyway.
+fn watch_for_changes(ctx: egui::Context) {
+    let _ = std::thread::Builder::new()
+        .name("glass-watch".into())
+        .spawn(move || {
+            let mut last = None;
+            let mut painted = Instant::now();
+            loop {
+                std::thread::sleep(Duration::from_millis(1500));
+                let svc = super::service::state();
+                let now = (
+                    browse::list(),
+                    svc,
+                    super::service::sharing_off(),
+                    super::service::installed_build(),
+                    super::vdisplay::installed(),
+                    (svc == super::service::State::Running)
+                        .then(super::service::Status::read)
+                        .flatten(),
+                );
+                if last.as_ref() != Some(&now) || painted.elapsed() >= Duration::from_secs(30) {
+                    ctx.request_repaint();
+                    painted = Instant::now();
+                }
+                last = Some(now);
+            }
+        });
+}
+
 static TRAY_WAKE: OnceLock<Mutex<Option<Wake>>> = OnceLock::new();
 
 fn tray_send(m: Msg) {
@@ -296,6 +327,7 @@ pub fn run(share: bool) -> Res<()> {
             *TRAY_WAKE.get_or_init(|| Mutex::new(None)).lock().unwrap() = Some(wake.clone());
             let tray = make_tray();
             let _ = browse::start();
+            watch_for_changes(wake.ctx.clone());
             let address = glass_core::identity::default_dir()
                 .and_then(|d| std::fs::read_to_string(d.join("last-host.txt")).ok())
                 .unwrap_or_default()
@@ -1849,7 +1881,7 @@ impl eframe::App for GlassApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
         }
-        if self.last_scan.elapsed() > Duration::from_millis(1500) {
+        if self.last_scan.elapsed() > Duration::from_millis(1000) {
             self.scan();
             if self.demo.is_none() {
                 self.svc = super::service::state();
@@ -1865,7 +1897,10 @@ impl eframe::App for GlassApp {
                 None
             };
         }
-        ctx.request_repaint_after(Duration::from_millis(1500));
+        // No timed repaint (m5-test146): `watch_for_changes` wakes it when
+        // what it shows changed. Each pass redraws the whole window, and a
+        // Glass window left open on QUIETPC redrew ~1.3 times a second,
+        // 10 % or more of the screen, so its GPU never idled while viewed.
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {

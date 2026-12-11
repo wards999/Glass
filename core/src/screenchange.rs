@@ -87,6 +87,10 @@ pub struct ChangeStats {
     regions: [u64; 9],
     /// Frames the keep-awake counted as use by area.
     pub used: u64,
+    /// The large changes' (1 % or more) commonest boxes and how often
+    /// (m5-test146: with Glass's window minimised, QUIETPC still redrew
+    /// 10 % or more ~0.7 times a second, and the line couldn't say where).
+    large: [(Rect, u64); 4],
 }
 
 impl ChangeStats {
@@ -109,6 +113,15 @@ impl ChangeStats {
                 Some(b) => b.union(&c.bbox),
             });
         }
+        if c.area * 1000 >= total * SMALL_PERMILLE {
+            if let Some(slot) = self.large.iter_mut().find(|(r, n)| *n > 0 && *r == c.bbox) {
+                slot.1 += 1;
+            } else {
+                // A new box takes the least seen slot.
+                let slot = self.large.iter_mut().min_by_key(|(_, n)| *n).unwrap();
+                *slot = (c.bbox, 1);
+            }
+        }
         let cx = ((c.bbox.l + c.bbox.r) / 2).clamp(0, screen.0.max(1) as i32 - 1) as u64;
         let cy = ((c.bbox.t + c.bbox.b) / 2).clamp(0, screen.1.max(1) as i32 - 1) as u64;
         let col = (cx * 3 / screen.0.max(1) as u64).min(2);
@@ -124,7 +137,7 @@ impl ChangeStats {
         }
         let b = &self.buckets;
         let mut s = format!(
-            "  screen changes (m5-test145): {} ({:.1}/s) | share of the screen: under 0.1% {}, 0.1-1% {}, 1-10% {}, 10% or more {}",
+            "  screen changes (m5-test146): {} ({:.1}/s) | share of the screen: under 0.1% {}, 0.1-1% {}, 1-10% {}, 10% or more {}",
             self.frames,
             self.frames as f64 / secs.max(0.001),
             b[0],
@@ -142,6 +155,24 @@ impl ChangeStats {
                 r.r - r.l,
                 r.b - r.t
             );
+        }
+        let mut large: Vec<&(Rect, u64)> = self.large.iter().filter(|l| l.1 > 0).collect();
+        large.sort_by_key(|l| std::cmp::Reverse(l.1));
+        if !large.is_empty() {
+            s += " | large ones (1% or more), commonest boxes:";
+            for (r, n) in large.into_iter().take(3) {
+                s += &format!(
+                    " x {}-{}, y {}-{} ({}x{} px) {} times;",
+                    r.l,
+                    r.r,
+                    r.t,
+                    r.b,
+                    r.r - r.l,
+                    r.b - r.t,
+                    n
+                );
+            }
+            s.pop();
         }
         let (i, n) = self
             .regions
@@ -199,7 +230,13 @@ mod tests {
         assert!(!counts_as_use(&c, screen, 0));
         let mut st = ChangeStats::default();
         st.note(&c, screen);
-        assert!(st.line(1.0).unwrap().contains("1-10% 1"));
+        st.note(&c, screen);
+        let line = st.line(1.0).unwrap();
+        assert!(line.contains("1-10% 2"), "{line}");
+        assert!(
+            line.contains("commonest boxes: x 800-1440, y 400-760 (640x360 px) 2 times"),
+            "{line}"
+        );
         assert!(ChangeStats::default().line(1.0).is_none());
     }
 }

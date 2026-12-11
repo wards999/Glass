@@ -188,8 +188,8 @@ pub const TUNE_AWAKE_BIG_KB: u8 = 30;
 /// many thousandths of the screen counts as use (default 5; 0: by encoded
 /// size instead, `TUNE_AWAKE_BIG_KB`). See `screenchange`.
 pub const TUNE_AWAKE_AREA: u8 = 31;
-/// Sharp at once (m5-test149, the host's; thousandths of the screen, unset
-/// or 0: off): for "the screen was still, then a new picture", changes
+/// Sharp at once (m5-test149, the host's; thousandths of the screen; 0
+/// off; default 5 since m5-test150): for "the screen was still, then a new picture", changes
 /// smaller than this or inside the taskbar don't count. A tray meter
 /// redrawing every second kept the screen from ever being still 250 ms,
 /// so a new photo never went sharp at once (QUIETPC, the user's JPEGView:

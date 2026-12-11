@@ -399,6 +399,11 @@ const REFINE_BIG_FRAME: usize = 10_000;
 /// 48-60 ms with it; scrolling unchanged (13.3 / 13.4 late per 1000).
 const SHARP_BIG_WINDOW_US: u64 = 200_000;
 const SHARP_BIG_FRAME: usize = 10_000;
+/// "Still, then a new picture": changes under this many thousandths of
+/// the screen, or in the taskbar, don't break the stillness
+/// (`TUNE_STILL_AREA`). m5-test149 on QUIETPC: photos sharp at once with
+/// tray meters running (off: soft, sharp 51 ms later); browser unchanged.
+const STILL_AREA_PERMILLE: u32 = 5;
 /// The `TUNE_VIDEO_WAIT_MS` trial: this many frames within
 /// [`MOTION_WINDOW_US`] of the last change is steady motion (a video).
 const MOTION_FRAMES: usize = 8;
@@ -2347,7 +2352,14 @@ fn run_session<V: ViewerLink>(
         }
         let mut got = false;
         // The first frame after stillness, sent sharp (see the constant).
-        let still_area = session.tuned(TUNE_STILL_AREA).filter(|&p| p > 0);
+        // Default 5 since m5-test150 (QUIETPC with tray meters, the user:
+        // "Sharp at once"); 0 turns it off.
+        let still_area = Some(
+            session
+                .tuned(TUNE_STILL_AREA)
+                .unwrap_or(STILL_AREA_PERMILLE),
+        )
+        .filter(|&p| p > 0);
         let still_from = if still_area.is_some() {
             last_big_change_us
         } else {

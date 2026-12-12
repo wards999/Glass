@@ -430,6 +430,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let colourNote = NSTextField(wrappingLabelWithString: "How the other computer's picture is coloured on this Mac's screen. Off: as it arrives, which on a MacBook's wide-colour screen looks a little more saturated than on the PC. Exact colours: macOS converts it for this screen, so it matches the PC; this may add a little work in full screen. A trial: compare both. Applies from the next session.")
         colourNote.font = .systemFont(ofSize: 11)
         colourNote.textColor = .secondaryLabelColor
+        let lowDelay = NSSegmentedControl(labels: ["Standard", "Lowest delay"], trackingMode: .selectOne,
+                                          target: self, action: #selector(pickLowDelay(_:)))
+        lowDelay.selectedSegment = UserDefaults.standard.bool(forKey: "lowDelayDisplay") ? 1 : 0
+        lowDelay.segmentDistribution = .fillEqually
+        let lowDelayNote = NSTextField(wrappingLabelWithString: "How each picture from the other computer reaches this Mac's screen. Standard: in step with the screen's refresh. Lowest delay: shown as soon as it arrives, without waiting for the refresh (measured: about 36 ms from a key press to the screen instead of 66). A moving picture may sometimes show a faint horizontal line where one picture meets the next (tearing). A trial: try it in a game. Applies from the next session.")
+        lowDelayNote.font = .systemFont(ofSize: 11)
+        lowDelayNote.textColor = .secondaryLabelColor
         let network = NSSegmentedControl(labels: ["Local network and VPN", "Anywhere"], trackingMode: .selectOne,
                                          target: self, action: #selector(pickNetwork(_:)))
         network.selectedSegment = UserDefaults.standard.bool(forKey: "acceptAnywhere") ? 1 : 0
@@ -452,6 +459,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                                heading("Test sessions"), tests, testsNote,
                                heading("Game mouse speed"), gameSpeed, gameNote,
                                heading("Colour matching"), colourMatch, colourNote,
+                               heading("Display"), lowDelay, lowDelayNote,
                                heading("Network"), network, netNote,
                                heading("Session results"), resultsButton,
                                heading("Paired devices")]
@@ -525,6 +533,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     @objc private func showLastResults() {
         closeSettings()
         showResults(lastSessionResults ?? SessionLog.latest() ?? "No session yet.")
+    }
+
+    @objc private func pickLowDelay(_ sender: NSSegmentedControl) {
+        UserDefaults.standard.set(sender.selectedSegment == 1, forKey: "lowDelayDisplay")
     }
 
     @objc private func pickColourMatch(_ sender: NSSegmentedControl) {

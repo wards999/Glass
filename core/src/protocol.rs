@@ -216,7 +216,8 @@ pub const TUNE_ENCODE_TEST: u8 = 34;
 /// 3 (m5-test163) a second session made at the quality settings encodes it
 /// as its keyframe, then becomes the ordinary session; 4 (m5-test165) as 3
 /// with the spare at speed over quality (3's stays slow after: 23 ms a
-/// frame, not 16); 5 as 4 with Quality 1.0.
+/// frame, not 16); 5 as 4 with Quality 1.0; 6 (m5-test166) as 5 at the
+/// session's own rate.
 pub const TUNE_MAC_QUALITY: u8 = 35;
 /// `TUNE_MAC_QUALITY` 3 only for a picture still this long, ms (m5-test164;
 /// default 200): shorter pauses (video's late frames, a pause in a scroll)

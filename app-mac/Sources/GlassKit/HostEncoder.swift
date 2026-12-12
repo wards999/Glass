@@ -204,16 +204,17 @@ public final class HEVCEncoder {
     /// m5-test164 measured it keeps quality over speed after `relax` (every
     /// frame from then on 23 ms, not 16): `mode` (m5-test165, the
     /// `macquality` value) 3 that; 4 speed first, 400 Mbps, no data-rate
-    /// cap; 5 as 4 with Quality 1.0; 0 an ordinary session (the encoder
-    /// test's reference).
+    /// cap; 5 as 4 with Quality 1.0; 6 (m5-test166) as 5 at the session's
+    /// own rate (5's 400 Mbps stuck: the frames after stayed 34-334 KB);
+    /// 0 an ordinary session (the encoder test's reference).
     public static func forQuality(_ config: Config, mode: Int = 3) throws -> HEVCEncoder {
         var c = config
-        if mode != 0 { c.bitrate = max(config.bitrate * 10, 400_000_000) }
+        if mode != 0 && mode != 6 { c.bitrate = max(config.bitrate * 10, 400_000_000) }
         let e = try HEVCEncoder(c)
         if mode == 3 {
             e.debugSet(kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality, kCFBooleanFalse)
         }
-        if mode == 3 || mode == 5 {
+        if mode == 3 || mode == 5 || mode == 6 {
             e.debugSet(kVTCompressionPropertyKey_Quality, NSNumber(value: 1.0))
         }
         if mode != 0 {

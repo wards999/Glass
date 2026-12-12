@@ -11,13 +11,13 @@ import VideoToolbox
 /// (`--try encodetest=1`) or with `GlassMac encode-test`.
 public enum EncodeTest {
     public static func run(width: Int, height: Int) -> String {
-        var out = ["encoder test (m5-test165): the scorecard's still text, \(width)x\(height), luma PSNR against what was encoded"]
+        var out = ["encoder test (m5-test166): the scorecard's still text, \(width)x\(height), luma PSNR against what was encoded"]
         for c444 in [false, true] {
             out.append(c444 ? "4:4:4:" : "4:2:0:")
             for v in variants {
                 out.append("  " + one(width: width, height: height, chroma444: c444, v))
             }
-            for mode in [0, 3, 4, 5] {
+            for mode in [0, 3, 4, 5, 6] {
                 out.append("  " + fresh(width: width, height: height, chroma444: c444, mode: mode))
             }
         }

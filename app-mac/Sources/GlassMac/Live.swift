@@ -298,7 +298,9 @@ final class LiveViewer: NSObject, NSWindowDelegate {
         layer.device = renderer.device
         layer.pixelFormat = .bgra8Unorm
         layer.framebufferOnly = true
-        presentMode = test?.present ?? 0
+        // A test uses the asker's mode; otherwise Settings -> Display
+        // (m5-test166, a trial: "Lowest delay" is mode 2).
+        presentMode = test.map { $0.present } ?? (UserDefaults.standard.bool(forKey: "lowDelayDisplay") ? 2 : 0)
         layer.displaySyncEnabled = presentMode == 0
         // Settings -> Colour matching (a trial): the picture is sRGB (BT.709
         // primaries), so labelling it lets macOS show it as the PC does on a

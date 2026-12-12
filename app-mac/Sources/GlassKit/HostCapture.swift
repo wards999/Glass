@@ -62,10 +62,18 @@ public protocol FrameSource: AnyObject {
     func stop()
 }
 
+/// A source that knows how much of the screen each frame changed
+/// (m5-test155, for "still, then a new picture").
+protocol ChangeReporting: AnyObject {
+    /// The last frame's changed area outside the menu bar and the Dock, in
+    /// thousandths of the screen; nil if the frame didn't say.
+    var lastChangePermille: Int? { get }
+}
+
 /// ScreenCaptureKit capture of one display: IOSurface-backed 4:2:0 video-range
 /// buffers (straight into the encoder), only when something changed, no
 /// pointer (the viewer draws its own).
-public final class ScreenSource: NSObject, FrameSource, SCStreamOutput, SCStreamDelegate {
+public final class ScreenSource: NSObject, FrameSource, SCStreamOutput, SCStreamDelegate, ChangeReporting {
     public let queue: DispatchQueue
     private let display: HostDisplay
     private var stream: SCStream?
@@ -74,11 +82,73 @@ public final class ScreenSource: NSObject, FrameSource, SCStreamOutput, SCStream
 
     /// 4:4:4 needs full-colour BGRA (ScreenCaptureKit has no 4:4:4 YCbCr).
     private let bgra: Bool
+    /// See `ChangeReporting` (the capture queue).
+    private(set) var lastChangePermille: Int?
+    /// The menu bar and the Dock, in the output's pixels (top-left origin):
+    /// their redraws (the clock, menu extras) aren't a new picture, as the
+    /// taskbar on the PC host.
+    private var skip: [CGRect] = []
+    /// `skip` in the dirty rectangles' space, and the scale it was made for.
+    private var bars: [CGRect] = []
+    private var barsScale: CGFloat = 0
 
     public init(display: HostDisplay, queue: DispatchQueue, bgra: Bool = false) {
         self.display = display
         self.queue = queue
         self.bgra = bgra
+        super.init()
+        skip = Self.systemBars(display)
+    }
+
+    /// The menu bar and Dock strips of `display`, from NSScreen's frame and
+    /// visible frame (points, bottom-left origin) scaled to the output.
+    private static func systemBars(_ d: HostDisplay) -> [CGRect] {
+        guard let screen = NSScreen.screens.first(where: {
+            ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value == d.id
+        }) else { return [] }
+        let f = screen.frame, v = screen.visibleFrame
+        guard f.width > 0, f.height > 0 else { return [] }
+        let sx = CGFloat(d.width) / f.width, sy = CGFloat(d.height) / f.height
+        let w = CGFloat(d.width), h = CGFloat(d.height)
+        var out: [CGRect] = []
+        let top = (f.maxY - v.maxY) * sy, bottom = (v.minY - f.minY) * sy
+        let left = (v.minX - f.minX) * sx, right = (f.maxX - v.maxX) * sx
+        if top > 0 { out.append(CGRect(x: 0, y: 0, width: w, height: top)) }
+        if bottom > 0 { out.append(CGRect(x: 0, y: h - bottom, width: w, height: bottom)) }
+        if left > 0 { out.append(CGRect(x: 0, y: 0, width: left, height: h)) }
+        if right > 0 { out.append(CGRect(x: w - right, y: 0, width: right, height: h)) }
+        return out
+    }
+
+    /// Thousandths of the screen changed outside `skip` (a rectangle wholly
+    /// inside a bar doesn't count; overlaps are rare and counted twice).
+    private func changePermille(_ info: [SCStreamFrameInfo: Any]) -> Int? {
+        guard let raw = info[.dirtyRects] as? [Any] else { return nil }
+        // Measured against the frame's content rectangle when it gives one
+        // (the dirty rectangles' own space; if they were in pixels and it in
+        // points, every change would count, as before this, never fewer).
+        var w = CGFloat(display.width), h = CGFloat(display.height)
+        if let c = info[.contentRect] as? NSDictionary, let r = CGRect(dictionaryRepresentation: c as CFDictionary),
+           r.width > 0, r.height > 0 {
+            w = r.width
+            h = r.height
+        }
+        let total = w * h
+        guard total > 0 else { return nil }
+        let k = w / CGFloat(max(display.width, 1))
+        if k != barsScale {
+            // Once per content size, not per frame (no allocations there).
+            barsScale = k
+            bars = skip.map { CGRect(x: $0.minX * k, y: $0.minY * k, width: $0.width * k, height: $0.height * k) }
+        }
+        var area: CGFloat = 0
+        for item in raw {
+            guard let dict = item as? NSDictionary, let r = CGRect(dictionaryRepresentation: dict as CFDictionary),
+                  !r.isEmpty else { continue }
+            if bars.contains(where: { $0.contains(r) }) { continue }
+            area += r.width * r.height
+        }
+        return min(Int(area * 1000 / total), 1000)
     }
 
     public func start(_ onFrame: @escaping (CVPixelBuffer, UInt64) -> Void, _ done: @escaping (Error?) -> Void) {
@@ -132,6 +202,7 @@ public final class ScreenSource: NSObject, FrameSource, SCStreamOutput, SCStream
               let raw = att.first?[.status] as? Int, SCFrameStatus(rawValue: raw) == .complete else { return }
         let pts = CMSampleBufferGetPresentationTimeStamp(sb)
         let us = pts.isValid ? UInt64(max(0, pts.seconds * 1e6)) : GlassClock.nowUs()
+        lastChangePermille = att.first.flatMap { changePermille($0) }
         onFrame?(pb, us)
     }
 

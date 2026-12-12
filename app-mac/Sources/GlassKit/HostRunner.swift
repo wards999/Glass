@@ -139,6 +139,8 @@ public final class HostRunner {
 private final class Totals {
     let encode = Stats(), delivery = Stats(), vtEncode = Stats(), send = Stats(), interval = Stats()
     var frames = 0, idrs = 0, notSent = 0, idleIDRs = 0, bytes = 0, refines = 0, refineBytes = 0
+    /// New pictures sent sharp at once (`sharpafter`, `sharpbig`; m5-test155).
+    var firstSharp = 0
     /// Whether the encoder took the quality frames' QP cap.
     var qpCapTaken: Bool?
     /// Captured frames dropped because a newer one arrived while encoding.
@@ -482,7 +484,7 @@ private final class HostSessionRun {
         }
         out.append(String(format: "  frames sent %ld (%.1f fps), IDRs %ld (idle re-sends %ld), viewer keyframe requests %ld, not sent (viewer not ready) %ld",
                           t.frames, Double(t.frames) / secs, t.idrs, t.idleIDRs, Int(counters.keyframe_requests), t.notSent)
-                   + " | still-picture quality frames \(t.refines) (\(t.refineBytes / 1024) KB, \(qpCap))")
+                   + " | still-picture quality frames \(t.refines) (\(t.refineBytes / 1024) KB, \(qpCap)), new pictures sent sharp \(t.firstSharp)")
         out.append(String(format: "  bitrate %.1f Mbps avg | %ld packets", Double(t.bytes) * 8 / secs / 1e6, Int(counters.packets_sent)))
         out.append(String(format: "  FEC (M4): %llu parity packets (%.1f%% of packets) | the viewer's latest reported loss %.2f%% | NACKs answered %llu (%llu packets resent)",
                           counters.parity_packets,
@@ -553,7 +555,7 @@ private final class Pipeline {
     /// sharpened it but their bursts lost packets on the Mac's Wi-Fi, 0.99 %,
     /// and each loss's keyframe started four more (24 keyframes).
     var refinePasses: Int {
-        guard run.scorecard, let n = run.s.tuned(GLASS_TUNE_REFINE_PASSES) else { return 1 }
+        guard let n = run.s.tuned(GLASS_TUNE_REFINE_PASSES) else { return 1 }
         return min(max(n, 1), 8)
     }
     let refineGapUs: UInt64 = 500_000
@@ -568,6 +570,18 @@ private final class Pipeline {
     private let lock = NSLock()
     private var pending: (CVPixelBuffer, UInt64)?
     private var busy = false
+    /// Sharp at once (m5-test155, as the PC host; off unless the viewer
+    /// sends `sharpafter`): the last change that counts for "still, then a
+    /// new picture" (`stillarea`: small ones, the menu bar and the Dock
+    /// don't), and whether the waiting frame starts a new picture. Under lock.
+    private var lastBigChange: UInt64 = 0
+    private var pendingSharp = false
+    /// Session queue: the window after a new picture in which its first big
+    /// frame (`sharpbig`) gets its quality frame, and the last quality
+    /// frame's size (`sharpsend`).
+    private var bigWindowUntil: UInt64 = 0
+    private var bigSent = true
+    private var lastQualityBytes = 0
     /// The frame-rate cap (M5's first step): at most one frame per refresh
     /// of the viewer's screen (95 % of its interval), the newest one. 0 = no
     /// cap. `lastSent` on the session queue.
@@ -611,6 +625,17 @@ private final class Pipeline {
         source.start({ [self] pb, captureUs in
             lock.lock()
             if lastCapture > 0, captureUs > lastCapture { t.interval.push(UInt32(clamping: captureUs - lastCapture)) }
+            // Sharp at once: still for `sharpafter`, then a change that counts.
+            if let after = run.s.tuned(GLASS_TUNE_FIRST_SHARP_MS) {
+                let area = run.s.tuned(GLASS_TUNE_STILL_AREA) ?? 5
+                let permille = (source as? ChangeReporting)?.lastChangePermille
+                let big = area <= 0 || (permille.map { $0 >= area } ?? true)
+                let stillFrom = area > 0 ? lastBigChange : lastCapture
+                if big, stillFrom > 0, captureUs > stillFrom, captureUs - stillFrom >= UInt64(after) * 1000 {
+                    pendingSharp = true
+                }
+                if big { lastBigChange = captureUs }
+            }
             lastCapture = captureUs
             lastFrame = pb
             refinesLeft = refinePasses
@@ -649,10 +674,9 @@ private final class Pipeline {
                 // Typing holds it back; a click or a wheel step doesn't (it
                 // asks for new content: m5-test49, as the PC host).
                 let lastKey = self.run.s.lastKeyUs
-                // A scorecard session's trial values (SPEC section 0).
-                func tuned(_ key: Int32, _ d: Int) -> Int {
-                    self.run.scorecard ? (self.run.s.tuned(key) ?? d) : d
-                }
+                // The viewer's values, every session (m5-test155; scorecard
+                // sessions only before): its saved tuning tunes this Mac.
+                func tuned(_ key: Int32, _ d: Int) -> Int { self.run.s.tuned(key) ?? d }
                 let afterUs = UInt64(tuned(GLASS_TUNE_REFINE_AFTER_MS, 60) * 1000)
                 let afterInputUs = UInt64(tuned(GLASS_TUNE_REFINE_AFTER_INPUT_MS, 300) * 1000)
                 let quietInput = lastKey == 0 || now &- lastKey >= afterInputUs
@@ -664,10 +688,10 @@ private final class Pipeline {
                 if go {
                     self.lastRefine = now
                     t.refines += 1
-                    let ours = self.run.runner.options.mbps * 1_000_000
-                    let limit = t.rateNow > 0 && t.rateNow < ours ? t.rateNow : 0
-                    let qp = tuned(GLASS_TUNE_STILL_QP, Int(glass_still_qp(Int64(limit))))
+                    let qp = self.qualityQP()
+                    let b0 = t.refineBytes
                     self.encodeAndSend(pb, now, force: false, qualityQP: qp)
+                    self.lastQualityBytes = t.refineBytes - b0
                 }
             }
         }
@@ -697,6 +721,8 @@ private final class Pipeline {
                 return
             }
             pending = nil
+            let sharp = pendingSharp
+            pendingSharp = false
             lock.unlock()
             // (m5-test46's lever and grid here made it worse: 41 fps, 157
             // late per 1000 against m5-test45's 82 fps and 1.3: as before.)
@@ -705,24 +731,63 @@ private final class Pipeline {
             var step: Int64 = 0
             let asked = Int64(run.s.takePaceShift())
             // Only in a trial that turns it on (`TUNE_PACE`).
-            if gap > 0, run.scorecard, run.s.tuned(GLASS_TUNE_PACE) == 1 {
+            if gap > 0, run.s.tuned(GLASS_TUNE_PACE) == 1 {
                 paceDebt = max(min(paceDebt + asked, 20_000), -20_000)
                 step = max(min(paceDebt, paceStepUs), -paceStepUs)
                 paceDebt -= step
             }
             lastSent = UInt64(max(Int64(now) + step, 0))
+            let b0 = run.totals.bytes
             encodeAndSend(pb, ts, force: false)
+            sendSharpIfNew(pb, sharp: sharp, frameBytes: run.totals.bytes - b0)
             // Let go of the session queue between frames, so the session
             // loop's calls (view and colour changes, rate control) get in
             // even while the screen keeps changing (stuck in 4:4:4,
             // 2026-11-30). Default since m5-test64 (m5-test63's A/B: no
             // worse); a scorecard trial `yield=0` brings the old loop back.
             // Still busy: the capture callback won't kick again.
-            if !(run.scorecard && run.s.tuned(GLASS_TUNE_YIELD) == 0) {
+            if run.s.tuned(GLASS_TUNE_YIELD) != 0 {
                 run.q.async { [self] in drain() }
                 return
             }
         }
+    }
+
+    /// The quality frame's QP: for the link (`glass_still_qp`), or the
+    /// highest quality when the last one would arrive within `sharpsend` ms
+    /// at the limit; the viewer's `TUNE_STILL_QP` wins.
+    private func qualityQP() -> Int {
+        let t = run.totals
+        let ours = run.runner.options.mbps * 1_000_000
+        let limit = t.rateNow > 0 && t.rateNow < ours ? t.rateNow : 0
+        let sendMs = run.s.tuned(GLASS_TUNE_SHARP_SEND_MS) ?? -1
+        let d = Int(glass_still_qp_timed(Int64(limit), UInt64(lastQualityBytes), Int64(sendMs)))
+        return run.s.tuned(GLASS_TUNE_STILL_QP) ?? d
+    }
+
+    /// A new picture's quality frame right behind its first frame (the
+    /// screen was still, `sharpafter`), or behind the first big frame
+    /// within 200 ms of it (`sharpbig` KB), as the PC host. Session queue.
+    private func sendSharpIfNew(_ pb: CVPixelBuffer, sharp: Bool, frameBytes: Int) {
+        let now = GlassClock.nowUs()
+        var go = false
+        if sharp {
+            bigWindowUntil = now + 200_000
+            bigSent = false
+            go = true
+        } else if let kb = run.s.tuned(GLASS_TUNE_SHARP_BIG_KB), kb > 0, !bigSent, now < bigWindowUntil,
+                  frameBytes >= kb * 1000 {
+            bigSent = true
+            go = true
+        }
+        guard go else { return }
+        let t = run.totals
+        let b0 = t.refineBytes
+        encodeAndSend(pb, now, force: false, qualityQP: qualityQP())
+        lastQualityBytes = t.refineBytes - b0
+        t.firstSharp += 1
+        // Sent sharp: no correction for this picture.
+        lock.withLock { refinesLeft = 0 }
     }
 
     /// Stops capture and waits until nothing of this pipeline runs.

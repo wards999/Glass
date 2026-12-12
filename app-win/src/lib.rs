@@ -441,26 +441,8 @@ pub fn cli_main() {
 /// (m5-test140): a better setting kept without a new build.
 fn tune(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     use glass_core::tuning;
-    let mut values = tuning::load();
-    if args.iter().any(|a| a == "--reset") {
-        values.clear();
-    } else {
-        let (drop, set): (Vec<&String>, Vec<&String>) =
-            args.iter().partition(|a| a.ends_with("=-"));
-        for d in drop {
-            let n = d.trim_end_matches("=-");
-            let k = tuning::key(n).ok_or_else(|| format!("{n}: not a setting"))?;
-            values.retain(|v| v.0 != k);
-        }
-        let joined: Vec<&str> = set.iter().map(|s| s.as_str()).collect();
-        for (k, v) in tuning::parse(&joined.join(" "))? {
-            values.retain(|x| x.0 != k);
-            values.push((k, v));
-        }
-    }
-    if !args.is_empty() {
-        tuning::save(&values)?;
-    }
+    let a: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+    let values = tuning::edit(&a)?;
     println!(
         "Saved tuning ({}): {}",
         tuning::path().map_or("-".into(), |p| p.display().to_string()),

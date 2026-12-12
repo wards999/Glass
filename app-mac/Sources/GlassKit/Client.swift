@@ -112,6 +112,9 @@ public final class GlassClient {
             throw ConnectFailure(code: err, host: host)
         }
         ptr = p
+        // This Mac's saved tuning (`GlassMac tune`, m5-test155), as the
+        // Windows viewer sends its own every session.
+        glass_client_apply_saved_tuning(p)
         hostOS = glass_client_host_os(p)
         hostCaps = glass_client_host_caps(p)
         var name = [CChar](repeating: 0, count: 128)

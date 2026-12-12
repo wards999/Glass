@@ -3184,6 +3184,32 @@ uint16_t glass_keymap_hid_to_mac(uint8_t hid, bool iso);
 uint32_t glass_still_qp(int64_t limit_bps);
 
 /**
+ * The quality frame's QP timed to the link (`TUNE_SHARP_SEND_MS`; see
+ * `ratecontrol::still_qp_timed`): `send_ms` < 0 when unset.
+ */
+uint32_t glass_still_qp_timed(int64_t limit_bps, uint64_t last_bytes, int64_t send_ms);
+
+/**
+ * The saved tuning (`tune.txt`) edited by `args` (space-separated
+ * "name=value", "name=-", "--reset"; empty: just show it), described in
+ * `buf` ("stillarea=5 filefirst=1", or why it failed). 0 ok, -1 failed.
+ * Returns the description's full length in `len_out` when not null.
+ *
+ * # Safety
+ * `args` a NUL-terminated string or null; `buf` `len` bytes or null.
+ */
+int32_t glass_tune_edit(const char *args, char *buf, size_t len);
+
+/**
+ * Sends this viewer's saved tuning to the host at a session's start
+ * (values a trial already set win), as the Windows viewer does.
+ *
+ * # Safety
+ * `c` from `glass_client_connect`.
+ */
+void glass_client_apply_saved_tuning(const GLASS_Client *c);
+
+/**
  * Builds an Annex-B access unit from VideoToolbox output: the `prefix_count`
  * (at most 4) raw NALs in `prefix` (VPS/SPS/PPS on keyframes), then the
  * 4-byte length-prefixed NALs in `sample`. Returns bytes written, or -1 if

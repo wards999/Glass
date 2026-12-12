@@ -11,6 +11,8 @@ import GlassKit
 //               GlassMac host [--test-pattern] [--pin PIN] [--port P] [--mbps M] [--seconds S]
 //                                                share this Mac (M3b); results printed per session
 //               GlassMac check-444               can this Mac hardware-encode HEVC 4:4:4?
+//               GlassMac tune [name=value ...] [name=-] [--reset]
+//                                                this Mac's saved tuning (sent every session)
 
 let args = Array(CommandLine.arguments.dropFirst()).filter { !$0.hasPrefix("-psn_") }
 let app = NSApplication.shared
@@ -30,11 +32,24 @@ func usage() {
                                          --measure: sharpness (PSNR) of what is sent.
                                          --test-pattern: synthetic picture, input not injected.
       GlassMac check-444                 can this Mac hardware-encode HEVC 4:4:4?
+      GlassMac tune [name=value ...]     this Mac's saved tuning, sent to the host every session
+                                         (name=- drops one, --reset clears all; none: show it).
     Or open Glass.app and connect to the PC (run host.cmd there), or Share This Mac.
     """)
 }
 
-if args.first == "play", args.count >= 2 {
+if args.first == "tune" {
+    var buf = [CChar](repeating: 0, count: 1024)
+    let r = glass_tune_edit(args.dropFirst().joined(separator: " "), &buf, buf.count)
+    let text = String(cString: buf)
+    if r == 0 {
+        print("Saved tuning: \(text)")
+        if args.count > 1 { print("Every session this Mac starts from now on uses it.") }
+        exit(0)
+    }
+    print("error: \(text)")
+    exit(1)
+} else if args.first == "play", args.count >= 2 {
     do {
         let rec = try Recording(contentsOf: URL(fileURLWithPath: args[1]))
         print("\(banner)\n\(systemInfo())\n\(args[1]): \(describe(rec))")

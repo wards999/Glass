@@ -2185,6 +2185,50 @@ pub extern "C" fn glass_still_qp(limit_bps: i64) -> u32 {
     crate::ratecontrol::still_qp(limit_bps)
 }
 
+/// The quality frame's QP timed to the link (`TUNE_SHARP_SEND_MS`; see
+/// `ratecontrol::still_qp_timed`): `send_ms` < 0 when unset.
+#[no_mangle]
+pub extern "C" fn glass_still_qp_timed(limit_bps: i64, last_bytes: u64, send_ms: i64) -> u32 {
+    crate::ratecontrol::still_qp_timed(limit_bps, last_bytes, u32::try_from(send_ms).ok())
+}
+
+/// The saved tuning (`tune.txt`) edited by `args` (space-separated
+/// "name=value", "name=-", "--reset"; empty: just show it), described in
+/// `buf` ("stillarea=5 filefirst=1", or why it failed). 0 ok, -1 failed.
+/// Returns the description's full length in `len_out` when not null.
+///
+/// # Safety
+/// `args` a NUL-terminated string or null; `buf` `len` bytes or null.
+#[no_mangle]
+pub unsafe extern "C" fn glass_tune_edit(args: *const c_char, buf: *mut c_char, len: usize) -> i32 {
+    let a: Vec<&str> = str_arg(args).unwrap_or("").split_whitespace().collect();
+    match crate::tuning::edit(&a) {
+        Ok(v) => {
+            let d = if v.is_empty() {
+                "none: the built-in values".to_string()
+            } else {
+                crate::tuning::describe(&v)
+            };
+            copy_str(&d, buf, len);
+            0
+        }
+        Err(e) => {
+            copy_str(&e, buf, len);
+            -1
+        }
+    }
+}
+
+/// Sends this viewer's saved tuning to the host at a session's start
+/// (values a trial already set win), as the Windows viewer does.
+///
+/// # Safety
+/// `c` from `glass_client_connect`.
+#[no_mangle]
+pub unsafe extern "C" fn glass_client_apply_saved_tuning(c: *const Client) {
+    crate::tuning::apply(&*c);
+}
+
 /// Builds an Annex-B access unit from VideoToolbox output: the `prefix_count`
 /// (at most 4) raw NALs in `prefix` (VPS/SPS/PPS on keyframes), then the
 /// 4-byte length-prefixed NALs in `sample`. Returns bytes written, or -1 if

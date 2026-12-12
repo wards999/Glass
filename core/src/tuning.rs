@@ -111,6 +111,31 @@ pub fn save(values: &[(u8, u32)]) -> std::io::Result<()> {
     std::fs::write(p, text)
 }
 
+/// The saved tuning after `args` ("name=value", "name=-" drops one,
+/// "--reset" clears all), saved if anything was given: the `tune` command
+/// of both apps (Windows' glass-cli, the Mac's GlassMac, m5-test155).
+pub fn edit(args: &[&str]) -> Result<Vec<(u8, u32)>, String> {
+    let mut values = load();
+    if args.contains(&"--reset") {
+        values.clear();
+    } else {
+        let (drop, set): (Vec<&str>, Vec<&str>) = args.iter().partition(|a| a.ends_with("=-"));
+        for d in drop {
+            let n = d.trim_end_matches("=-");
+            let k = key(n).ok_or_else(|| format!("{n}: not a setting"))?;
+            values.retain(|v| v.0 != k);
+        }
+        for (k, v) in parse(&set.join(" "))? {
+            values.retain(|x| x.0 != k);
+            values.push((k, v));
+        }
+    }
+    if !args.is_empty() {
+        save(&values).map_err(|e| e.to_string())?;
+    }
+    Ok(values)
+}
+
 /// At a session's start: the saved values the session hasn't been given
 /// already (a trial's own win).
 pub fn apply(client: &crate::net::Client) {

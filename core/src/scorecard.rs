@@ -540,7 +540,11 @@ pub struct Scorecard {
     cards: [Card; CARDS + 1],
     /// Capture time -> luma PSNR of decoded still pictures (a few dozen).
     psnr: Vec<(u64, f64)>,
-    motion_shown: Vec<u64>,
+    /// Scrolling: (capture, shown) of each picture shown, and (capture,
+    /// encode, network) of each received (m5-test170: what made a late
+    /// one late).
+    motion_shown: Vec<(u64, u64)>,
+    motion_frames: Vec<(u64, u32, u32)>,
     latency: StatRing,
     /// The video: (slot, shown) of each picture shown, and the host's
     /// encode times.
@@ -574,6 +578,7 @@ impl Scorecard {
             cards: [Card::default(); CARDS + 1],
             psnr: Vec::with_capacity(256),
             motion_shown: Vec::with_capacity(4096),
+            motion_frames: Vec::with_capacity(4096),
             latency: StatRing::new(),
             video_shown: Vec::with_capacity(512),
             video_enc: StatRing::new(),
@@ -668,6 +673,9 @@ impl Scorecard {
             Phase::Motion { .. } => {
                 self.motion_enc.push(encode_us);
                 self.motion_net.push(network_us);
+                if self.motion_frames.len() < 4096 {
+                    self.motion_frames.push((capture_us, encode_us, network_us));
+                }
             }
             Phase::Video { .. } => self.video_enc.push(encode_us),
             Phase::Latency if t < COPY_START_US => {
@@ -680,6 +688,56 @@ impl Scorecard {
             }
             _ => {}
         }
+    }
+
+    /// Scrolling's late pictures by what made them late (m5-test170): the
+    /// host captured nothing for longer than the beat (its encoder busy with
+    /// the frame before, or nothing captured), or, against the picture
+    /// before, the most added by the host's encode, the network, or this
+    /// viewer (waiting, decode and display).
+    fn late_causes(&self, beat: f64) -> String {
+        let times: std::collections::HashMap<u64, (u32, u32)> = self
+            .motion_frames
+            .iter()
+            .map(|&(c, e, n)| (c, (e, n)))
+            .collect();
+        let (mut host_gap, mut host_slow, mut enc, mut net, mut viewer, mut unknown) =
+            (0u32, 0u32, 0u32, 0u32, 0u32, 0u32);
+        for w in self.motion_shown.windows(2) {
+            let ((c0, s0), (c1, s1)) = (w[0], w[1]);
+            if (s1.saturating_sub(s0) as f64) < beat * 1.5 {
+                continue;
+            }
+            let (Some(&(e0, n0)), Some(&(e1, n1))) = (times.get(&c0), times.get(&c1)) else {
+                unknown += 1;
+                continue;
+            };
+            if (c1.saturating_sub(c0) as f64) >= beat * 1.5 {
+                // The host made no picture in time.
+                if e0 as f64 > beat {
+                    host_slow += 1;
+                } else {
+                    host_gap += 1;
+                }
+                continue;
+            }
+            let d_enc = e1 as i64 - e0 as i64;
+            let d_net = n1 as i64 - n0 as i64;
+            let rest0 = s0 as i64 - c0 as i64 - e0 as i64 - n0 as i64;
+            let rest1 = s1 as i64 - c1 as i64 - e1 as i64 - n1 as i64;
+            let d_view = rest1 - rest0;
+            if d_net >= d_enc && d_net >= d_view {
+                net += 1;
+            } else if d_enc >= d_view {
+                enc += 1;
+            } else {
+                viewer += 1;
+            }
+        }
+        format!(
+            "  late scrolling pictures by cause: the host captured none in time {host_gap}, the host's encoder still busy {host_slow}, a slow encode {enc}, the network {net}, this viewer (waiting, decode, display) {viewer}{}\n",
+            if unknown > 0 { format!(", not known {unknown}") } else { String::new() }
+        )
     }
 
     /// A present of the frame captured at `capture_us` reached the screen
@@ -709,7 +767,9 @@ impl Scorecard {
                 }
             }
             Phase::Motion { .. } if t >= MOTION_START_US + SETTLE_US => {
-                self.motion_shown.push(shown_us)
+                if self.motion_shown.len() < 4096 {
+                    self.motion_shown.push((capture_us, shown_us))
+                }
             }
             Phase::Video { .. } if t >= VIDEO_START_US + SETTLE_US => {
                 // The nearest slot: a picture is drawn at its slot's start,
@@ -929,7 +989,7 @@ impl Scorecard {
         let mut gaps: Vec<f64> = self
             .motion_shown
             .windows(2)
-            .map(|w| w[1].saturating_sub(w[0]) as f64)
+            .map(|w| w[1].1.saturating_sub(w[0].1) as f64)
             .collect();
         if gaps.is_empty() {
             out.push_str(
@@ -986,6 +1046,9 @@ impl Scorecard {
                 p99 / beat,
                 verdict(pass, limit)
             ));
+            if missed > 0 {
+                out.push_str(&self.late_causes(beat));
+            }
             gaps.clear();
         }
         // Video: each picture against its beat (the slot it was drawn in),
@@ -1090,6 +1153,33 @@ impl Scorecard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn late_scrolling_pictures_get_a_cause() {
+        let mut sc = Scorecard::new(1280, 720, 60);
+        let beat = 16_667u64;
+        // (capture, encode, network, shown): on time, then one late for
+        // each cause.
+        let frames = [
+            (0, 5_000, 3_000, 20_000),
+            (beat, 5_000, 3_000, 20_000 + beat),
+            // The host captured nothing for two beats.
+            (3 * beat, 5_000, 3_000, 20_000 + 3 * beat),
+            // The network held one 20 ms.
+            (4 * beat, 5_000, 23_000, 40_000 + 4 * beat),
+            (5 * beat, 5_000, 3_000, 20_000 + 5 * beat),
+            // This viewer held one 20 ms.
+            (6 * beat, 5_000, 3_000, 40_000 + 6 * beat),
+        ];
+        for (c, e, n, sh) in frames {
+            sc.motion_frames.push((c, e, n));
+            sc.motion_shown.push((c, sh));
+        }
+        let r = sc.late_causes(beat as f64);
+        assert!(r.contains("captured none in time 1,"), "{r}");
+        assert!(r.contains("the network 1,"), "{r}");
+        assert!(r.contains("display) 1"), "{r}");
+    }
 
     #[test]
     fn timeline_covers_each_part_in_order() {

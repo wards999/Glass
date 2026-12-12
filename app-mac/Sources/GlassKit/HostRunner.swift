@@ -141,6 +141,10 @@ private final class Totals {
     var frames = 0, idrs = 0, notSent = 0, idleIDRs = 0, bytes = 0, refines = 0, refineBytes = 0
     /// New pictures sent sharp at once (`sharpafter`, `sharpbig`; m5-test155).
     var firstSharp = 0
+    /// macOS's thermal state at the start and the worst seen (m5-test170:
+    /// a fanless Mac's encoder got 30-40 % slower over an afternoon of tests).
+    var heatStart = ProcessInfo.processInfo.thermalState.rawValue
+    var heatWorst = ProcessInfo.processInfo.thermalState.rawValue
     /// Whether the encoder took the quality frames' QP cap.
     var qpCapTaken: Bool?
     /// Captured frames dropped because a newer one arrived while encoding.
@@ -484,6 +488,8 @@ private final class HostSessionRun {
         out.append(running
             ? "Session with \u{201C}\(s.peerName)\u{201D} (\(s.peerAddress)) still running after \(String(format: "%.1f", secs)) s"
             : "Session with \u{201C}\(s.peerName)\u{201D} (\(s.peerAddress)) ended after \(String(format: "%.1f", secs)) s (\(reason))")
+        let heat = ["nominal", "fair", "serious", "critical"]
+        out.append("  heat (macOS thermal state): at the start \(heat[min(t.heatStart, 3)]), worst \(heat[min(t.heatWorst, 3)])")
         out.append("  streamed: " + history.joined(separator: " -> "))
         if no444 { out.append("  NOTE: the encoder produced 4:2:0 when asked for 4:4:4, so this session switched to 4:2:0.") }
         let qpCap: String
@@ -674,6 +680,7 @@ private final class Pipeline {
         idle.schedule(deadline: .now() + .milliseconds(25), repeating: .milliseconds(25))
         idle.setEventHandler { [weak self] in
             guard let self else { return }
+            t.heatWorst = max(t.heatWorst, ProcessInfo.processInfo.thermalState.rawValue)
             let (frame, last) = self.lock.withLock { (self.lastFrame, self.lastCapture) }
             guard let pb = frame, GlassClock.nowUs() &- last > 50_000 else { return }
             if self.forceKey || self.run.s.takeKeyframeRequest() {

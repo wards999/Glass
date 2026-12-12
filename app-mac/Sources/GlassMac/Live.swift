@@ -243,6 +243,9 @@ final class LiveViewer: NSObject, NSWindowDelegate {
     }
     var test: TestSpec?
     private var presentMode: UInt8 = 0
+    /// Keeps this Mac's screen on while viewing (m5-test170: a test session
+    /// with the screen asleep showed nothing, as a video player would).
+    private var awake: NSObjectProtocol?
     /// Lowest delay (mode 2): when the last picture went, and whether the
     /// next is already waiting for its turn (main thread). At most one new
     /// picture a refresh (m5-test167: every frame as it came, ~100 a second
@@ -308,6 +311,8 @@ final class LiveViewer: NSObject, NSWindowDelegate {
         // A test uses the asker's mode; otherwise Settings -> Display
         // (m5-test166, a trial: "Lowest delay" is mode 2).
         presentMode = test.map { $0.present } ?? Self.savedDisplayMode()
+        awake = ProcessInfo.processInfo.beginActivity(options: [.idleDisplaySleepDisabled, .userInitiated],
+                                                      reason: "Viewing another computer")
         layer.displaySyncEnabled = presentMode == 0 || presentMode == 3
         // Settings -> Colour matching (a trial): the picture is sRGB (BT.709
         // primaries), so labelling it lets macOS show it as the PC does on a
@@ -1240,6 +1245,8 @@ final class LiveViewer: NSObject, NSWindowDelegate {
     private func completed(_ reason: String) {
         guard !finished else { return }
         finished = true
+        if let awake { ProcessInfo.processInfo.endActivity(awake) }
+        awake = nil
         updateRelative() // give the pointer back
         player?.stop()
         player = nil

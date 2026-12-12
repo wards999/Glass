@@ -111,7 +111,11 @@ fn newest_host(text: &str) -> Option<&str> {
 
 /// The lines worth seeing from a viewer's or host's log.
 fn key_lines(log: &str) -> String {
-    const KEEP: [&str; 16] = [
+    const KEEP: [&str; 20] = [
+        "video:",
+        "delay while copying:",
+        "file transfer:",
+        "A/V (M4b):",
         "Live:",
         "Session with",
         "test ",

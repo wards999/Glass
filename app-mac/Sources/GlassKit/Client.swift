@@ -271,6 +271,10 @@ public final class GlassClient {
         return body(ptr)
     }
 
+    /// The core handle for GlassKit's own wrappers (`ScorecardRun`), under
+    /// the same lock as every other call: `fallback` once closed.
+    func withHandle<R>(_ fallback: R, _ body: (OpaquePointer) -> R) -> R { with(fallback, body) }
+
     /// Waits up to `timeoutMs`; on `.frame`, `body` runs with the frame's
     /// metadata and Annex-B bytes (valid only inside `body`).
     @discardableResult

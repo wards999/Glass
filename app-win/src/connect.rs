@@ -512,7 +512,7 @@ pub fn suite(args: &[String]) -> Res<()> {
         }
     }
     let host = host.ok_or(
-        "usage: glass-cli suite HOST [--try \"k=v1,v2 ...\"] [--colour 444|420] [--only scorecard,photos,browser]",
+        "usage: glass-cli suite HOST [--try \"k=v1,v2 ...\"] [--colour 444|420] [--only scorecard,back,photos,browser]",
     )?;
     let wants = |p: &str| only.is_empty() || only.split(',').any(|o| o.trim() == p);
     let trials = if spec.is_empty() {
@@ -565,14 +565,50 @@ pub fn suite(args: &[String]) -> Res<()> {
         out
     };
     let mut cards: Vec<String> = Vec::new();
+    let mut names = names;
     if wants("scorecard") {
-        for (t, name) in trials.iter().zip(&names) {
+        for (t, name) in trials.iter().zip(names.clone()) {
             let mut extra = vec!["--scorecard".to_string()];
             if !t.is_empty() {
                 extra.push("--set".into());
                 extra.push(glass_core::tuning::describe(t));
             }
             cards.push(run(&format!("scorecard, {name}"), extra));
+        }
+    }
+    let mut back_raw = String::new();
+    // The other way (m5-test159): HOST views this PC, started from here
+    // (`glass test`, ADR 0038; HOST must allow test sessions). With its
+    // own saved tuning: --try values are this viewer's.
+    if wants("back") {
+        println!("  scorecard, {host} views this PC ...");
+        let a = [
+            "test".to_string(),
+            host.clone(),
+            "here".into(),
+            "--scorecard".into(),
+            "--colour".into(),
+            colour.clone(),
+        ];
+        let out = std::process::Command::new(&exe)
+            .args(&a)
+            .output()
+            .map(|o| {
+                String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr)
+            })
+            .unwrap_or_else(|e| format!("couldn't run it: {e}"));
+        back_raw = format!(
+            "==== {host} views this PC: glass-cli {}\n{out}\n",
+            a.join(" ")
+        );
+        if out.contains("sharpness:") || out.contains("Live:") {
+            names.push(format!("{host} views this PC"));
+            cards.push(out);
+        } else {
+            println!(
+                "    not run: {}",
+                out.lines().last().unwrap_or("no answer").trim()
+            );
         }
     }
     let try_args = || -> Vec<String> {
@@ -602,6 +638,7 @@ pub fn suite(args: &[String]) -> Res<()> {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs())
     ));
+    raw.push_str(&back_raw);
     let _ = std::fs::write(&file, &raw);
     let table = suite_table(&names, &cards, &photos, &browser);
     println!("\n{table}\n(each part's full results: {})", file.display());

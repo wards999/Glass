@@ -554,10 +554,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let host = text(plan.host), port = plan.port
         let saved = UserDefaults.standard.object(forKey: "startView") as? Int
         let mode = plan.view == 255 ? UInt8(saved ?? Int(GLASS_MODE_FIT)) : plan.view
-        let spec = LiveViewer.TestSpec(id: plan.id, pauses: ["quick", "wait", "compare"][Int(min(plan.pauses, 2))],
+        var spec = LiveViewer.TestSpec(id: plan.id, pauses: ["quick", "wait", "compare"][Int(min(plan.pauses, 2))],
                                        steady: plan.sound_steady)
-        // A scorecard's scene runs about 35 s; this viewer doesn't score it.
-        let seconds = plan.seconds > 0 ? Double(plan.seconds) : plan.scorecard ? 40 : 60
+        spec.scorecard = plan.scorecard
+        // A scorecard ends itself once scored (m5-test159); this is only the
+        // backstop, as the Windows viewer's.
+        let seconds = plan.seconds > 0 ? Double(plan.seconds) : plan.scorecard ? 150 : 60
         let full = plan.full_colour, scene = plan.scorecard
         connectingHost = host
         setBusy("Test session from \(text(plan.from))…")

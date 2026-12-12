@@ -1366,6 +1366,14 @@ typedef struct GLASS_ResLadderHandle GLASS_ResLadderHandle;
 typedef struct GLASS_Scene GLASS_Scene;
 
 /**
+ * A viewer's scorecard scoring (ADR 0033), as the Windows viewer does it:
+ * the Mac viewer feeds its frames, decoded pictures and on-screen times,
+ * and calls `glass_score_tick` every refresh (the delay key presses and the
+ * file copies). Not thread-safe: the caller serialises (m5-test159).
+ */
+typedef struct GLASS_ScoreRun GLASS_ScoreRun;
+
+/**
  * Fixed-capacity ring of duration samples (µs). `push` is O(1) and never
  * allocates; `summary` sorts a copy and is meant for reporting, off the hot path.
  */
@@ -3208,6 +3216,100 @@ int32_t glass_tune_edit(const char *args, char *buf, size_t len);
  * `c` from `glass_client_connect`.
  */
 void glass_client_apply_saved_tuning(const GLASS_Client *c);
+
+/**
+ * A scorecard for a `width` x `height` stream at `fps`.
+ */
+GLASS_ScoreRun *glass_score_new(uint32_t width, uint32_t height, uint32_t fps);
+
+/**
+ * # Safety
+ * `s` from `glass_score_new` or null; not used afterwards.
+ */
+void glass_score_free(GLASS_ScoreRun *s);
+
+/**
+ * Whether the scene's start has been seen (its size can't change then).
+ *
+ * # Safety
+ * `s` from `glass_score_new`.
+ */
+bool glass_score_started(const GLASS_ScoreRun *s);
+
+/**
+ * The scene's width (a picture of another width isn't scored).
+ *
+ * # Safety
+ * `s` from `glass_score_new`.
+ */
+uint32_t glass_score_width(const GLASS_ScoreRun *s);
+
+/**
+ * Every refresh: the delay key's presses and the file copies' steps.
+ * True once the scorecard is done.
+ *
+ * # Safety
+ * `s` from `glass_score_new`; `c` a live client.
+ */
+bool glass_score_tick(GLASS_ScoreRun *s, const GLASS_Client *c, uint64_t now_us);
+
+/**
+ * A frame arrived: its capture time here (`glass_client_host_to_local`,
+ * 0 unknown), encode time and last packet's arrival.
+ *
+ * # Safety
+ * `s` from `glass_score_new`.
+ */
+void glass_score_frame(GLASS_ScoreRun *s,
+                       uint64_t capture_us,
+                       uint32_t encode_us,
+                       uint64_t last_packet_us);
+
+/**
+ * Whether the decoded picture of the frame captured at `capture_us` is
+ * wanted (`glass_score_picture`); most aren't.
+ *
+ * # Safety
+ * `s` from `glass_score_new`.
+ */
+bool glass_score_wants_picture(const GLASS_ScoreRun *s, uint64_t capture_us);
+
+/**
+ * The decoded picture's luma plane: `height` rows of `stride` bytes,
+ * `width` pixels each (another width than the scene's is ignored).
+ *
+ * # Safety
+ * `s` from `glass_score_new`; `y` `stride * height` readable bytes.
+ */
+void glass_score_picture(GLASS_ScoreRun *s,
+                         uint64_t capture_us,
+                         const uint8_t *y,
+                         size_t stride,
+                         uint32_t width,
+                         uint32_t height);
+
+/**
+ * The frame captured at `capture_us` reached the screen at `shown_us`;
+ * `input_seq`: the newest input it reflects (0 none).
+ *
+ * # Safety
+ * `s` from `glass_score_new`; `c` a live client.
+ */
+void glass_score_presented(GLASS_ScoreRun *s,
+                           const GLASS_Client *c,
+                           uint64_t capture_us,
+                           uint64_t shown_us,
+                           uint32_t input_seq);
+
+/**
+ * The scorecard's report (as the Windows viewer prints it) into `buf`;
+ * `what`: e.g. "HEVC 4:4:4 from QUIETPC22". Returns its full length.
+ *
+ * # Safety
+ * `s` from `glass_score_new`; `what` NUL-terminated or null; `buf` `len`
+ * bytes or null.
+ */
+size_t glass_score_report(const GLASS_ScoreRun *s, const char *what, char *buf, size_t len);
 
 /**
  * Updates on request (ADR 0044): GitHub's releases list (`json`, from

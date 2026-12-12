@@ -44,3 +44,16 @@ in every direction.
   busy, or the asker times out).
 - For QUIETPC (the service) to view another machine, its user's Glass must
   be paired with that machine as a viewer once, as for any session.
+
+## Update, m5-test159 (12 Dec 2026)
+
+- The Mac viewer scores the scorecard as the Windows viewer does: the same
+  core code (`glass_score_*`, wrapped by GlassKit's `ScorecardRun`), fed
+  from its decode loop, present handler and display link; the session
+  ends when the scorecard is done (150 s backstop). Its results carry the
+  same "sharpness:", "delay:", "smoothness:", "video:" lines.
+- `glass suite HOST` also runs the other way: HOST views this PC with the
+  scorecard (`glass test HOST here --scorecard`), as one more column, "HOST
+  views this PC" (part `back` of `--only`). HOST must allow test sessions;
+  it uses its own saved tuning (`--try` values are this viewer's only).
+

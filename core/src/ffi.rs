@@ -2229,6 +2229,169 @@ pub unsafe extern "C" fn glass_client_apply_saved_tuning(c: *const Client) {
     crate::tuning::apply(&*c);
 }
 
+/// A viewer's scorecard scoring (ADR 0033), as the Windows viewer does it:
+/// the Mac viewer feeds its frames, decoded pictures and on-screen times,
+/// and calls `glass_score_tick` every refresh (the delay key presses and the
+/// file copies). Not thread-safe: the caller serialises (m5-test159).
+pub struct ScoreRun {
+    card: crate::scorecard::Scorecard,
+    last_input: u32,
+}
+
+/// A scorecard for a `width` x `height` stream at `fps`.
+#[no_mangle]
+pub extern "C" fn glass_score_new(width: u32, height: u32, fps: u32) -> *mut ScoreRun {
+    Box::into_raw(Box::new(ScoreRun {
+        card: crate::scorecard::Scorecard::new(width, height, fps),
+        last_input: 0,
+    }))
+}
+
+/// # Safety
+/// `s` from `glass_score_new` or null; not used afterwards.
+#[no_mangle]
+pub unsafe extern "C" fn glass_score_free(s: *mut ScoreRun) {
+    if !s.is_null() {
+        drop(Box::from_raw(s));
+    }
+}
+
+/// Whether the scene's start has been seen (its size can't change then).
+///
+/// # Safety
+/// `s` from `glass_score_new`.
+#[no_mangle]
+pub unsafe extern "C" fn glass_score_started(s: *const ScoreRun) -> bool {
+    (*s).card.is_started()
+}
+
+/// The scene's width (a picture of another width isn't scored).
+///
+/// # Safety
+/// `s` from `glass_score_new`.
+#[no_mangle]
+pub unsafe extern "C" fn glass_score_width(s: *const ScoreRun) -> u32 {
+    (*s).card.scene.width
+}
+
+/// Every refresh: the delay key's presses and the file copies' steps.
+/// True once the scorecard is done.
+///
+/// # Safety
+/// `s` from `glass_score_new`; `c` a live client.
+#[no_mangle]
+pub unsafe extern "C" fn glass_score_tick(s: *mut ScoreRun, c: *const Client, now_us: u64) -> bool {
+    let (s, c) = (&mut *s, &*c);
+    if let Some(down) = s.card.input_due(now_us) {
+        c.input_key(crate::scorecard::DELAY_KEY, down);
+    }
+    let clip = c.clip_link();
+    s.card.step_files(&clip, now_us, &|mb| {
+        c.send_tune(crate::protocol::TUNE_FILE_TEST_MB, mb)
+    });
+    s.card.finished(now_us)
+}
+
+/// A frame arrived: its capture time here (`glass_client_host_to_local`,
+/// 0 unknown), encode time and last packet's arrival.
+///
+/// # Safety
+/// `s` from `glass_score_new`.
+#[no_mangle]
+pub unsafe extern "C" fn glass_score_frame(
+    s: *mut ScoreRun,
+    capture_us: u64,
+    encode_us: u32,
+    last_packet_us: u64,
+) {
+    if capture_us > 0 {
+        let net = last_packet_us.saturating_sub(capture_us + encode_us as u64);
+        (*s).card.frame_times(
+            capture_us,
+            encode_us,
+            u32::try_from(net).unwrap_or(u32::MAX),
+        );
+    }
+}
+
+/// Whether the decoded picture of the frame captured at `capture_us` is
+/// wanted (`glass_score_picture`); most aren't.
+///
+/// # Safety
+/// `s` from `glass_score_new`.
+#[no_mangle]
+pub unsafe extern "C" fn glass_score_wants_picture(s: *const ScoreRun, capture_us: u64) -> bool {
+    (*s).card.wants_picture(capture_us)
+}
+
+/// The decoded picture's luma plane: `height` rows of `stride` bytes,
+/// `width` pixels each (another width than the scene's is ignored).
+///
+/// # Safety
+/// `s` from `glass_score_new`; `y` `stride * height` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn glass_score_picture(
+    s: *mut ScoreRun,
+    capture_us: u64,
+    y: *const u8,
+    stride: usize,
+    width: u32,
+    height: u32,
+) {
+    let s = &mut *s;
+    if y.is_null()
+        || width != s.card.scene.width
+        || height < s.card.scene.height
+        || stride < width as usize
+    {
+        return;
+    }
+    let plane = std::slice::from_raw_parts(y, stride * height as usize);
+    s.card.picture(capture_us, plane, stride);
+}
+
+/// The frame captured at `capture_us` reached the screen at `shown_us`;
+/// `input_seq`: the newest input it reflects (0 none).
+///
+/// # Safety
+/// `s` from `glass_score_new`; `c` a live client.
+#[no_mangle]
+pub unsafe extern "C" fn glass_score_presented(
+    s: *mut ScoreRun,
+    c: *const Client,
+    capture_us: u64,
+    shown_us: u64,
+    input_seq: u32,
+) {
+    let (s, c) = (&mut *s, &*c);
+    let mut answered = None;
+    if input_seq != 0 && input_seq != s.last_input {
+        if let Some(sent) = c.input_sent_at(input_seq) {
+            s.last_input = input_seq;
+            answered = Some(sent);
+        }
+    }
+    s.card.presented(capture_us, shown_us, answered);
+}
+
+/// The scorecard's report (as the Windows viewer prints it) into `buf`;
+/// `what`: e.g. "HEVC 4:4:4 from QUIETPC22". Returns its full length.
+///
+/// # Safety
+/// `s` from `glass_score_new`; `what` NUL-terminated or null; `buf` `len`
+/// bytes or null.
+#[no_mangle]
+pub unsafe extern "C" fn glass_score_report(
+    s: *const ScoreRun,
+    what: *const c_char,
+    buf: *mut c_char,
+    len: usize,
+) -> usize {
+    let text = (*s).card.report(str_arg(what).unwrap_or(""));
+    copy_str(&text, buf, len);
+    text.len()
+}
+
 /// Updates on request (ADR 0044): GitHub's releases list (`json`, from
 /// `GLASS_RELEASES_URL`) against this build. 1: a newer one, its tag, file
 /// URL and SHA-256 in `buf` as "tag\nurl\nsha256"; 0: nothing newer; -1:

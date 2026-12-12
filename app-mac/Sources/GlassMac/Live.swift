@@ -232,8 +232,16 @@ final class LiveViewer: NSObject, NSWindowDelegate {
         /// "quick", "wait" or "compare".
         let pauses: String
         let steady: Bool
+        /// The moving test scene, scored here as the Windows viewer does
+        /// (m5-test159; before, this viewer only showed it).
+        var scorecard = false
     }
     var test: TestSpec?
+    /// The scorecard's scoring (a test session with `scorecard`): set up in
+    /// `open`, fed by the decode loop, the present handler and `tick`.
+    private var card: ScorecardRun?
+    /// It gives up if the scene hasn't started by then.
+    private var cardDeadline: UInt64 = 0
 
     init(client: GlassClient) throws {
         self.client = client
@@ -251,6 +259,11 @@ final class LiveViewer: NSObject, NSWindowDelegate {
     }
 
     func open() {
+        if test?.scorecard == true {
+            let i = client.info
+            card = ScorecardRun(client: client, width: Int(i.width), height: Int(i.height), fps: Int(i.fps))
+            cardDeadline = GlassClock.nowUs() + 20_000_000
+        }
         // A real size even if the stream hasn't said yet (0x0 breaks AppKit).
         let w = CGFloat(max(client.info.width, 1) == 1 ? 1920 : client.info.width)
         let h = CGFloat(max(client.info.height, 1) == 1 ? 1080 : client.info.height)
@@ -751,6 +764,10 @@ final class LiveViewer: NSObject, NSWindowDelegate {
                 }
                 let t1 = GlassClock.nowUs()
                 let capture = client.hostToLocal(meta.capture_ts_us) ?? 0
+                if let card {
+                    card.frame(captureUs: capture, encodeUs: meta.encode_us, lastPacketUs: meta.last_packet_us)
+                    if let pb { card.picture(captureUs: capture, pb) }
+                }
                 lock.withLock {
                     usingHardware = dec.usingHardware
                     for s in [session, recent] {
@@ -933,8 +950,17 @@ final class LiveViewer: NSObject, NSWindowDelegate {
         if changes != seenChanges {
             seenChanges = changes
             streamChanged()
+            let i = client.info
+            if i.width > 0, i.height > 0 { card?.resize(width: Int(i.width), height: Int(i.height), fps: Int(i.fps)) }
         }
         let now = GlassClock.nowUs()
+        if let card, !finished {
+            if card.tick(nowUs: now) {
+                stop("scorecard done")
+            } else if !card.started, now > cardDeadline {
+                stop("the scorecard's scene didn't start (an older host?)")
+            }
+        }
         if now - lastClipPoll >= 150_000 {
             lastClipPoll = now
             pollClipboard()
@@ -1065,6 +1091,9 @@ final class LiveViewer: NSObject, NSWindowDelegate {
             guard let self, d.presentedTime > 0 else { return }
             let shown = GlassClock.us(fromMediaTime: d.presentedTime)
             let onTime = d.presentedTime < onTimeBy
+            if t.captureLocal > 0 {
+                self.card?.presented(captureUs: t.captureLocal, shownUs: shown, inputSeq: t.inputSeq)
+            }
             // First frame showing a newer input: input -> screen.
             let sentAt = t.inputSeq != 0 ? client.inputSentUs(t.inputSeq) : nil
             self.lock.withLock {
@@ -1304,6 +1333,10 @@ final class LiveViewer: NSObject, NSWindowDelegate {
             out.append(s.total.line("capture -> screen"))
             out.append(s.input.line("input -> screen"))
             out.append(s.interval.line("present interval"))
+            if let card {
+                let what = "HEVC \(Int32(shownInfo.chroma) == GLASS_CHROMA_444 ? "4:4:4" : "4:2:0") from \(client.hostName)"
+                out.append(card.report(what).trimmingCharacters(in: .newlines))
+            }
             return out.joined(separator: "\n")
         }
     }

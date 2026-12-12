@@ -37,5 +37,5 @@ build must not install unless they choose it.
 
 - Updating is two clicks (plus the Windows administrator prompt with the
   service) instead of unzip/drag/install.
-- The first update that can be tried end-to-end is from m5-test156 to the
+- The first update that can be tried end-to-end is from m5-test157 to the
   next build.

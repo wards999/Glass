@@ -135,7 +135,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     @objc private func showConnectAction() { showConnect() }
 
     /// Glass > Check for Updates… (ADR 0044): never installs unasked.
-    @objc private func checkForUpdates() { Updater.shared.check() }
+    @objc private func checkForUpdates() { Task { @MainActor in Updater.shared.check() } }
 
     /// Edit > Save Copied Files… (⌃⌥⌘V): files copied on the other computer,
     /// saved into a folder chosen here; nothing comes over until then.

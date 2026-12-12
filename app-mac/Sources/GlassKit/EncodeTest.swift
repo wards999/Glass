@@ -1,0 +1,99 @@
+import CGlassCore
+import CoreVideo
+import Foundation
+import VideoToolbox
+
+/// The Mac's HEVC encoder on the scorecard's still text (m5-test161): what
+/// each setting gives in bytes and sharpness (luma PSNR against the picture
+/// encoded), 4:2:0 and 4:4:4. A Mac host's 4:4:4 scorecard stopped at
+/// 40.8 dB with ~250 KB quality frames; this shows which setting, if any,
+/// makes VideoToolbox spend the bits. Run after a session that asks for it
+/// (`--try encodetest=1`) or with `GlassMac encode-test`.
+public enum EncodeTest {
+    public static func run(width: Int, height: Int) -> String {
+        var out = ["encoder test (m5-test161): the scorecard's still text, \(width)x\(height), luma PSNR against what was encoded"]
+        for c444 in [false, true] {
+            out.append(c444 ? "4:4:4:" : "4:2:0:")
+            for v in variants {
+                out.append("  " + one(width: width, height: height, chroma444: c444, v))
+            }
+        }
+        return out.joined(separator: "\n") + "\n"
+    }
+
+    /// The settings tried. `props`: set on the session after the encoder's
+    /// own; `quality`: a quality frame (maxQP, topQuality) after the first.
+    private struct Variant {
+        let name: String
+        var bitrate = 40_000_000
+        var props: [(CFString, CFTypeRef)] = []
+        var quality: (Int, Bool)?
+    }
+
+    private static var variants: [Variant] { [
+        Variant(name: "as a session: keyframe at 40 Mbps"),
+        Variant(name: "then a quality frame, QP cap 16", quality: (16, false)),
+        Variant(name: "then a quality frame, QP cap 16 + Quality 1.0", quality: (16, true)),
+        Variant(name: "keyframe at 400 Mbps", bitrate: 400_000_000),
+        Variant(name: "keyframe, no data-rate cap, 400 Mbps", bitrate: 400_000_000,
+                props: [(kVTCompressionPropertyKey_DataRateLimits, [NSNumber(value: 1_000_000_000), NSNumber(value: 1)] as CFArray)]),
+        Variant(name: "keyframe, quality over speed + Quality 1.0, 400 Mbps", bitrate: 400_000_000,
+                props: [(kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality, kCFBooleanFalse!),
+                        (kVTCompressionPropertyKey_Quality, NSNumber(value: 1.0)),
+                        (kVTCompressionPropertyKey_DataRateLimits, [NSNumber(value: 1_000_000_000), NSNumber(value: 1)] as CFArray)]),
+        Variant(name: "keyframe, max frame QP 16, no data-rate cap, 400 Mbps", bitrate: 400_000_000,
+                props: [(kVTCompressionPropertyKey_MaxAllowedFrameQP, NSNumber(value: 16)),
+                        (kVTCompressionPropertyKey_DataRateLimits, [NSNumber(value: 1_000_000_000), NSNumber(value: 1)] as CFArray)]),
+    ] }
+
+    private static func one(width: Int, height: Int, chroma444: Bool, _ v: Variant) -> String {
+        guard let pb = scenePicture(width: width, height: height, chroma444: chroma444) else { return "\(v.name): no picture" }
+        do {
+            let enc = try HEVCEncoder(.init(width: width, height: height, fps: 60, bitrate: v.bitrate, chroma444: chroma444))
+            for (k, val) in v.props { enc.debugSet(k, val) }
+            let dec = HEVCDecoder(chroma444: chroma444)
+            var last: (bytes: Int, db: Double?) = (0, nil)
+            func output(_ au: UnsafeRawBufferPointer, _: Bool, _: UInt64) {
+                let pic = try? dec.decode(au)
+                last = (au.count, pic.flatMap { QualityProbe.psnr(pb, $0)?.y })
+            }
+            let t0 = GlassClock.nowUs()
+            try enc.encode(pb, ptsUs: 1_000, keyframe: true, output: output)
+            let first = last
+            var line = String(format: "%@: keyframe %ld KB, %@", v.name, first.bytes / 1024, db(first.db))
+            if let (qp, top) = v.quality {
+                try enc.encodeQuality(pb, ptsUs: 17_667, maxQP: qp, topQuality: top, output: output)
+                line += String(format: " | quality frame %ld KB, %@ (cap taken: %@)", last.bytes / 1024, db(last.db),
+                               enc.qpCapTaken.map { $0 ? "yes" : "no" } ?? "?")
+            }
+            let chroma = enc.producedChroma.map { $0 == 3 ? "4:4:4" : "4:2:0" } ?? "?"
+            return line + String(format: " | coded %@, hardware %@, %.0f ms", chroma, enc.usingHardware ? "yes" : "no",
+                                 Double(GlassClock.nowUs() - t0) / 1000)
+        } catch {
+            return "\(v.name): \(error)"
+        }
+    }
+
+    private static func db(_ d: Double?) -> String { d.map { String(format: "%.1f dB", $0) } ?? "not decoded" }
+
+    /// The scorecard's first still card, drawn as the host draws it.
+    private static func scenePicture(width: Int, height: Int, chroma444: Bool) -> CVPixelBuffer? {
+        guard let scene = glass_scene_new(UInt32(width), UInt32(height)) else { return nil }
+        defer { glass_scene_free(scene) }
+        let attrs: [CFString: Any] = [kCVPixelBufferIOSurfacePropertiesKey: [CFString: Any]() as CFDictionary]
+        var pb: CVPixelBuffer?
+        let format = chroma444 ? kCVPixelFormatType_444YpCbCr8BiPlanarVideoRange : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+        guard CVPixelBufferCreate(nil, width, height, format, attrs as CFDictionary, &pb) == kCVReturnSuccess, let pb else { return nil }
+        CVPixelBufferLockBaseAddress(pb, [])
+        defer { CVPixelBufferUnlockBaseAddress(pb, []) }
+        // The middle of the first still card.
+        let t = UInt64(GLASS_WARMUP_US) + UInt64(GLASS_CARD_US) / 2
+        if let y = CVPixelBufferGetBaseAddressOfPlane(pb, 0) {
+            glass_scene_fill(scene, t, 60, false, y.assumingMemoryBound(to: UInt8.self), CVPixelBufferGetBytesPerRowOfPlane(pb, 0))
+        }
+        if let uv = CVPixelBufferGetBaseAddressOfPlane(pb, 1) {
+            memset(uv, 128, CVPixelBufferGetBytesPerRowOfPlane(pb, 1) * CVPixelBufferGetHeightOfPlane(pb, 1))
+        }
+        return pb
+    }
+}

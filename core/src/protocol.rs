@@ -203,8 +203,13 @@ pub const TUNE_STILL_AREA: u8 = 32;
 /// held downloads to 10-17 MB/s against 36-44 up (QUIETPC, m5-test149); the
 /// user: while a file copies, picture and sound may suffer.
 pub const TUNE_FILE_FIRST: u8 = 33;
+/// Encoder test (m5-test161, Mac host; 0 off): once the session ends, the
+/// host runs its encoder on the scorecard's still text with each setting
+/// it can try and writes the bytes and sharpness to its results
+/// (`glass results`). Only a scorecard trial sends it.
+pub const TUNE_ENCODE_TEST: u8 = 34;
 /// Keys are below this.
-pub const TUNE_KEYS: u8 = 34;
+pub const TUNE_KEYS: u8 = 35;
 
 /// Default TCP control port; the host's UDP media socket uses the same number.
 pub const DEFAULT_PORT: u16 = 47800;

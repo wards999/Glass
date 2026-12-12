@@ -11,6 +11,7 @@ import GlassKit
 //               GlassMac host [--test-pattern] [--pin PIN] [--port P] [--mbps M] [--seconds S]
 //                                                share this Mac (M3b); results printed per session
 //               GlassMac check-444               can this Mac hardware-encode HEVC 4:4:4?
+//               GlassMac encode-test             its HEVC encoder's settings on the scorecard's text
 //               GlassMac tune [name=value ...] [name=-] [--reset]
 //                                                this Mac's saved tuning (sent every session)
 
@@ -32,6 +33,7 @@ func usage() {
                                          --measure: sharpness (PSNR) of what is sent.
                                          --test-pattern: synthetic picture, input not injected.
       GlassMac check-444                 can this Mac hardware-encode HEVC 4:4:4?
+      GlassMac encode-test               its HEVC encoder's settings on the scorecard's text (bytes, dB)
       GlassMac tune [name=value ...]     this Mac's saved tuning, sent to the host every session
                                          (name=- drops one, --reset clears all; none: show it).
     Or open Glass.app and connect to the PC (run host.cmd there), or Share This Mac.
@@ -96,6 +98,10 @@ if args.first == "tune" {
         print("error: \(error)")
         exit(1)
     }
+} else if args.first == "encode-test" {
+    print("\(banner)\n\(systemInfo())")
+    print(EncodeTest.run(width: 2560, height: 1440))
+    exit(0)
 } else if args.first == "check-444" {
     print("\(banner)\n\(systemInfo())")
     print(checkHEVC444Encode())

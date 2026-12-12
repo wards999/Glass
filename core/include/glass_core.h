@@ -736,9 +736,17 @@
 #define GLASS_TUNE_FILE_FIRST 33
 
 /**
+ * Encoder test (m5-test161, Mac host; 0 off): once the session ends, the
+ * host runs its encoder on the scorecard's still text with each setting
+ * it can try and writes the bytes and sharpness to its results
+ * (`glass results`). Only a scorecard trial sends it.
+ */
+#define GLASS_TUNE_ENCODE_TEST 34
+
+/**
  * Keys are below this.
  */
-#define GLASS_TUNE_KEYS 34
+#define GLASS_TUNE_KEYS 35
 
 /**
  * Default TCP control port; the host's UDP media socket uses the same number.

@@ -170,6 +170,11 @@ public final class HEVCEncoder {
         sample.deallocate()
     }
 
+    /// Sets a session property directly (`EncodeTest`'s variants).
+    public func debugSet(_ key: CFString, _ value: CFTypeRef) {
+        if let session { VTSessionSetProperty(session, key: key, value: value) }
+    }
+
     /// Encodes one frame and waits for it: `output` runs (on VideoToolbox's
     /// thread) before this returns, once per access unit produced.
     public func encode(_ pb: CVPixelBuffer, ptsUs: UInt64, keyframe: Bool, output: Output) throws {

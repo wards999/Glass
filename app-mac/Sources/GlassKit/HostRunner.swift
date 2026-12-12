@@ -450,6 +450,9 @@ private final class HostSessionRun {
         pipeline = nil
         virtual?.destroy()
         virtual = nil
+        // Asked for by the viewer (`--try encodetest=1`, m5-test161): read
+        // before the session closes, run once it has (nothing else encodes).
+        let encodeTest = q.sync { (s.tuned(GLASS_TUNE_ENCODE_TEST) ?? 0) > 0 }
         let counters: GLASS_HostCounters = q.sync {
             let c = s.counters
             s.close()
@@ -457,6 +460,13 @@ private final class HostSessionRun {
         }
         let text = report(started: started, reason: reason, counters: counters)
         log.write(text)
+        if encodeTest {
+            let d = runner.display
+            DispatchQueue.global(qos: .userInitiated).async {
+                let result = "\(self.runner.bannerText)\n" + EncodeTest.run(width: min(d.width, 2560), height: min(d.height, 1440))
+                SessionLog(kind: "encodetest").write(result)
+            }
+        }
         return text
     }
 

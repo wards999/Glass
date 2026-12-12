@@ -557,6 +557,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         var spec = LiveViewer.TestSpec(id: plan.id, pauses: ["quick", "wait", "compare"][Int(min(plan.pauses, 2))],
                                        steady: plan.sound_steady)
         spec.scorecard = plan.scorecard
+        spec.present = plan.present
         // A scorecard ends itself once scored (m5-test159); this is only the
         // backstop, as the Windows viewer's.
         let seconds = plan.seconds > 0 ? Double(plan.seconds) : plan.scorecard ? 150 : 60

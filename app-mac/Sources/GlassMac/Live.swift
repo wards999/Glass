@@ -235,8 +235,13 @@ final class LiveViewer: NSObject, NSWindowDelegate {
         /// The moving test scene, scored here as the Windows viewer does
         /// (m5-test159; before, this viewer only showed it).
         var scorecard = false
+        /// Present mode (`TEST_PRESENT_*`, m5-test165, a trial): 0 as
+        /// always; 1 without waiting for the display's sync; 2 as 1, as soon
+        /// as each frame is decoded.
+        var present: UInt8 = 0
     }
     var test: TestSpec?
+    private var presentMode: UInt8 = 0
     /// The scorecard's scoring (a test session with `scorecard`): set up in
     /// `open`, fed by the decode loop, the present handler and `tick`.
     private var card: ScorecardRun?
@@ -293,7 +298,8 @@ final class LiveViewer: NSObject, NSWindowDelegate {
         layer.device = renderer.device
         layer.pixelFormat = .bgra8Unorm
         layer.framebufferOnly = true
-        layer.displaySyncEnabled = true
+        presentMode = test?.present ?? 0
+        layer.displaySyncEnabled = presentMode == 0
         // Settings -> Colour matching (a trial): the picture is sRGB (BT.709
         // primaries), so labelling it lets macOS show it as the PC does on a
         // wide-gamut (P3) screen. Unlabelled, it goes to the screen as is:
@@ -788,6 +794,9 @@ final class LiveViewer: NSObject, NSWindowDelegate {
                                               decodeEnd: t1, inputSeq: meta.input_seq,
                                               bytes: bytes.count, idr: meta.flags & UInt8(GLASS_FLAG_IDR) != 0,
                                               network: UInt64(net)))
+                    if presentMode == 2 {
+                        DispatchQueue.main.async { [weak self] in self?.presentNow(for: CACurrentMediaTime()) }
+                    }
                 }
             }
             if r == .disconnected {
@@ -1252,7 +1261,9 @@ final class LiveViewer: NSObject, NSWindowDelegate {
             let s = session
             var out = [banner, systemInfo()]
             out.append("Live: \(client.hostName) \(client.host):\(client.port) (paired, encrypted)  \(streamDesc), \(String(format: "%.1f", secs)) s (\(reason == SessionLog.running ? reason : "ended: \(reason)"))")
-            if let t = test { out.append("  test \(t.id): started from another machine (ADR 0038)") }
+            if let t = test {
+                out.append("  test \(t.id): started from another machine (ADR 0038)\(t.present > 0 ? ", present mode \(t.present)" : "")")
+            }
             out.append(String(format: "  received %ld frames (%.1f fps), submitted %ld, presented %ld (%.1f fps), superseded %ld, decode errors %ld",
                               s.frames, Double(s.frames) / secs, submittedCount, s.presented, Double(s.presented) / secs, superseded, decodeErrors))
             if paceSent > 0 {

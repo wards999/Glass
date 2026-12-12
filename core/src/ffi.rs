@@ -1787,6 +1787,8 @@ pub struct TestSession {
     pub pauses: u8,
     /// `MODE_*`, or 255: the viewer's own choice.
     pub view: u8,
+    /// The Mac viewer's present mode (`TEST_PRESENT_*`, m5-test165).
+    pub present: u8,
     /// Who asked, NUL-terminated.
     pub from: [c_char; 64],
 }
@@ -1818,6 +1820,7 @@ pub unsafe extern "C" fn glass_test_take(out: *mut TestSession) -> bool {
         sound_steady: p.sound_steady,
         pauses: p.pauses,
         view: p.view.unwrap_or(255),
+        present: p.present,
         from: [0; 64],
     };
     copy_str(&p.addr.ip().to_string(), plan.host.as_mut_ptr(), 64);

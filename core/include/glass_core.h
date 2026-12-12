@@ -750,7 +750,9 @@
  * stopped at 40.8 dB); 1 a keyframe at 400 Mbps with quality over speed
  * (the encoder test: 3.4 MB, sharp); 2 three ordinary ones in a row;
  * 3 (m5-test163) a second session made at the quality settings encodes it
- * as its keyframe, then becomes the ordinary session.
+ * as its keyframe, then becomes the ordinary session; 4 (m5-test165) as 3
+ * with the spare at speed over quality (3's stays slow after: 23 ms a
+ * frame, not 16); 5 as 4 with Quality 1.0.
  */
 #define GLASS_TUNE_MAC_QUALITY 35
 
@@ -887,6 +889,16 @@
  * Sound buffer: Steadiest.
  */
 #define GLASS_TEST_SOUND_STEADY 4
+
+/**
+ * The Mac viewer's present mode, bits 3-4 (m5-test165, a trial; other
+ * viewers ignore it): 0 as before (presented a few ms before the refresh
+ * it's for, shown a refresh later); 1 without waiting for the display's
+ * sync (may tear); 2 as 1, presented as soon as it's decoded.
+ */
+#define GLASS_TEST_PRESENT_SHIFT 3
+
+#define GLASS_TEST_PRESENT_MASK 24
 
 /**
  * `TestReply::code`.
@@ -1931,6 +1943,10 @@ typedef struct {
    * `MODE_*`, or 255: the viewer's own choice.
    */
   uint8_t view;
+  /**
+   * The Mac viewer's present mode (`TEST_PRESENT_*`, m5-test165).
+   */
+  uint8_t present;
   /**
    * Who asked, NUL-terminated.
    */

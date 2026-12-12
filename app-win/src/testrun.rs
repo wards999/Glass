@@ -7,7 +7,7 @@
 //! ```text
 //! glass test VIEWER HOST [--scorecard] [--seconds S] [--colour 444|420]
 //!            [--give-up-quickly | --wait-out-pauses | --compare-pauses | --ab]
-//!            [--sound-steady] [--view mac|fit|space|larger] [--repeat N]
+//!            [--sound-steady] [--view mac|fit|space|larger] [--present 0|1|2] [--repeat N]
 //! ```
 //!
 //! VIEWER and HOST: a name as `glass find` lists it (any part of it), an
@@ -205,7 +205,7 @@ fn wait_viewer(
 }
 
 pub fn run(args: &[String]) -> Res<()> {
-    let usage = "usage: glass test VIEWER HOST [--scorecard] [--seconds S] [--colour 444|420] [--give-up-quickly | --wait-out-pauses | --compare-pauses | --ab] [--sound-steady] [--view mac|fit|space|larger] [--repeat N]";
+    let usage = "usage: glass test VIEWER HOST [--scorecard] [--seconds S] [--colour 444|420] [--give-up-quickly | --wait-out-pauses | --compare-pauses | --ab] [--sound-steady] [--view mac|fit|space|larger] [--present 0|1|2] [--repeat N]";
     let (Some(v), Some(h)) = (args.first(), args.get(1)) else {
         return Err(usage.into());
     };
@@ -218,6 +218,7 @@ pub fn run(args: &[String]) -> Res<()> {
         sound_steady: false,
         pauses: 1,
         view: None,
+        present: 0,
     };
     let (mut repeat, mut ab) = (1u32, false);
     let mut it = args[2..].iter();
@@ -232,6 +233,7 @@ pub fn run(args: &[String]) -> Res<()> {
             "--compare-pauses" => plan.pauses = 2,
             "--ab" => ab = true,
             "--sound-steady" => plan.sound_steady = true,
+            "--present" => plan.present = val()?.parse::<u8>()?.min(3),
             "--view" => {
                 plan.view = Some(match val()?.as_str() {
                     "mac" | "host" => 0,

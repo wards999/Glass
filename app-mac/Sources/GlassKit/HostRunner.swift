@@ -701,7 +701,7 @@ private final class Pipeline {
                 var afterUs = UInt64(tuned(GLASS_TUNE_REFINE_AFTER_MS, 60) * 1000)
                 // `macquality=3`: its big keyframe waits for a picture that
                 // stays (`macstill`); the ordinary one doesn't sharpen 4:4:4.
-                if tuned(GLASS_TUNE_MAC_QUALITY, 0) == 3 {
+                if (3...5).contains(tuned(GLASS_TUNE_MAC_QUALITY, 0)) {
                     afterUs = max(afterUs, UInt64(tuned(GLASS_TUNE_MAC_STILL_MS, 200) * 1000))
                 }
                 let afterInputUs = UInt64(tuned(GLASS_TUNE_REFINE_AFTER_INPUT_MS, 300) * 1000)
@@ -898,10 +898,11 @@ private final class Pipeline {
             let base = HEVCEncoder.Config(width: encoder.config.width, height: encoder.config.height,
                                           fps: encoder.config.fps, bitrate: run.runner.options.mbps * 1_000_000,
                                           chroma444: encoder.config.chroma444)
-            if method == 3, spare == nil, !spareMaking {
+            let fresh = (3...5).contains(method)
+            if fresh, spare == nil, !spareMaking {
                 spareMaking = true
                 spareQ.async { [self] in
-                    let made = try? HEVCEncoder.forQuality(base)
+                    let made = try? HEVCEncoder.forQuality(base, mode: method)
                     run.q.async { [self] in
                         spareMaking = false
                         if spare == nil { spare = made }
@@ -909,7 +910,7 @@ private final class Pipeline {
                 }
             }
             let stillEnough = stillUs >= UInt64(s.tuned(GLASS_TUNE_MAC_STILL_MS) ?? 200) * 1000
-            if qualityQP != nil, !key, method == 3, stillEnough, let q = spare {
+            if qualityQP != nil, !key, fresh, stillEnough, let q = spare {
                 spare = nil
                 try q.encode(frame, ptsUs: captureUs, keyframe: true, output: output)
                 q.relax(to: encoder.bitrate)

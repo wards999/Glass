@@ -387,6 +387,7 @@ mod tests {
             sound_steady: false,
             pauses: 2,
             view: None,
+            present: 0,
         };
         // No handler: refused as not allowed.
         let (file, _) = recording(10);

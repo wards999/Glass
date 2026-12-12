@@ -9,7 +9,8 @@
 //! sessions started from paired devices").
 
 use crate::protocol::{
-    Control, TEST_444, TEST_BUSY, TEST_NOT_ALLOWED, TEST_SCORECARD, TEST_SOUND_STEADY, TEST_STARTED,
+    Control, TEST_444, TEST_BUSY, TEST_NOT_ALLOWED, TEST_PRESENT_MASK, TEST_PRESENT_SHIFT,
+    TEST_SCORECARD, TEST_SOUND_STEADY, TEST_STARTED,
 };
 use std::collections::VecDeque;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
@@ -32,6 +33,8 @@ pub struct TestPlan {
     pub pauses: u8,
     /// `MODE_*`, or `None` for the viewer's own choice.
     pub view: Option<u8>,
+    /// The Mac viewer's present mode (`TEST_PRESENT_*`, m5-test165).
+    pub present: u8,
 }
 
 impl TestPlan {
@@ -47,7 +50,8 @@ impl TestPlan {
             seconds: self.seconds,
             flags: (self.scorecard as u8 * TEST_SCORECARD)
                 | (self.full_colour as u8 * TEST_444)
-                | (self.sound_steady as u8 * TEST_SOUND_STEADY),
+                | (self.sound_steady as u8 * TEST_SOUND_STEADY)
+                | ((self.present.min(3) << TEST_PRESENT_SHIFT) & TEST_PRESENT_MASK),
             pauses: self.pauses,
             view: self.view.unwrap_or(255),
         }
@@ -77,6 +81,7 @@ impl TestPlan {
             sound_steady: flags & TEST_SOUND_STEADY != 0,
             pauses: pauses.min(2),
             view: (view < crate::protocol::MODE_COUNT).then_some(view),
+            present: (flags & TEST_PRESENT_MASK) >> TEST_PRESENT_SHIFT,
         })
     }
 
@@ -222,6 +227,7 @@ mod tests {
             sound_steady: true,
             pauses: 2,
             view: Some(crate::protocol::MODE_FIT),
+            present: 2,
         };
         assert_eq!(TestPlan::from_control(&p.to_control()), Some(p));
         let a = p.connect_args().join(" ");
@@ -248,6 +254,7 @@ mod tests {
             sound_steady: false,
             pauses: 1,
             view: None,
+            present: 0,
         };
         let mut h = queue_handler();
         set_allowed(false);

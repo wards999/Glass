@@ -11,13 +11,15 @@ import VideoToolbox
 /// (`--try encodetest=1`) or with `GlassMac encode-test`.
 public enum EncodeTest {
     public static func run(width: Int, height: Int) -> String {
-        var out = ["encoder test (m5-test163): the scorecard's still text, \(width)x\(height), luma PSNR against what was encoded"]
+        var out = ["encoder test (m5-test165): the scorecard's still text, \(width)x\(height), luma PSNR against what was encoded"]
         for c444 in [false, true] {
             out.append(c444 ? "4:4:4:" : "4:2:0:")
             for v in variants {
                 out.append("  " + one(width: width, height: height, chroma444: c444, v))
             }
-            out.append("  " + fresh(width: width, height: height, chroma444: c444))
+            for mode in [0, 3, 4, 5] {
+                out.append("  " + fresh(width: width, height: height, chroma444: c444, mode: mode))
+            }
         }
         return out.joined(separator: "\n") + "\n"
     }
@@ -86,36 +88,48 @@ public enum EncodeTest {
     /// `macquality=3` (m5-test163): a session made at the quality settings
     /// encodes the still picture as its keyframe, then relaxes to 40 Mbps
     /// and encodes five scrolled pictures (do they come back to normal size?).
-    private static func fresh(width: Int, height: Int, chroma444: Bool) -> String {
-        let name = "a fresh quality session's keyframe (macquality=3), then 5 scrolled frames at 40 Mbps"
+    /// m5-test165: `mode` as `HEVCEncoder.forQuality`'s, and each frame's
+    /// encode time (without the test's own decode and compare).
+    private static func fresh(width: Int, height: Int, chroma444: Bool, mode: Int) -> String {
+        let name = mode == 0 ? "reference: an ordinary session's keyframe, then 5 scrolled frames"
+            : "a fresh quality session's keyframe (macquality=\(mode)), then 5 scrolled frames at 40 Mbps"
         guard let still = scenePicture(width: width, height: height, chroma444: chroma444) else { return "\(name): no picture" }
         do {
             let enc = try HEVCEncoder.forQuality(.init(width: width, height: height, fps: 60, bitrate: 40_000_000,
-                                                      chroma444: chroma444))
+                                                      chroma444: chroma444), mode: mode)
             let dec = HEVCDecoder(chroma444: chroma444)
             var source = still
             var last: (bytes: Int, db: Double?) = (0, nil)
+            var ours: UInt64 = 0 // time in the decode and compare
             func output(_ au: UnsafeRawBufferPointer, _: Bool, _: UInt64) {
+                let d0 = GlassClock.nowUs()
                 let pic = try? dec.decode(au)
                 last = (au.count, pic.flatMap { QualityProbe.psnr(source, $0)?.y })
+                ours += GlassClock.nowUs() - d0
             }
-            let t0 = GlassClock.nowUs()
-            try enc.encode(still, ptsUs: 1_000, keyframe: true, output: output)
+            func timed(_ body: () throws -> Void) rethrows -> Double {
+                ours = 0
+                let t0 = GlassClock.nowUs()
+                try body()
+                return Double(GlassClock.nowUs() - t0 - min(ours, GlassClock.nowUs() - t0)) / 1000
+            }
+            let made = try timed { try enc.encode(still, ptsUs: 1_000, keyframe: true, output: output) }
             let key = last
-            let made = Double(GlassClock.nowUs() - t0) / 1000
-            enc.relax(to: 40_000_000)
+            if mode != 0 { enc.relax(to: 40_000_000) }
             var sizes: [Int] = []
+            var times: [String] = []
             let motion = UInt64(GLASS_WARMUP_US) + UInt64(GLASS_CARDS) * UInt64(GLASS_CARD_US)
             for k in 0..<5 {
                 guard let pb = scenePicture(width: width, height: height, chroma444: chroma444,
                                             t: motion + UInt64(k) * 16_667) else { break }
                 source = pb
-                try enc.encode(pb, ptsUs: 17_667 + UInt64(k) * 16_667, keyframe: false, output: output)
+                let ms = try timed { try enc.encode(pb, ptsUs: 17_667 + UInt64(k) * 16_667, keyframe: false, output: output) }
                 sizes.append(last.bytes / 1024)
+                times.append(String(format: "%.1f", ms))
             }
-            return String(format: "%@: keyframe %ld KB, %@ in %.0f ms | then %@ KB, the last %@",
+            return String(format: "%@: keyframe %ld KB, %@ in %.0f ms | then %@ KB in %@ ms, the last %@",
                           name, key.bytes / 1024, db(key.db), made,
-                          sizes.map(String.init).joined(separator: ", "), db(last.db))
+                          sizes.map(String.init).joined(separator: ", "), times.joined(separator: ", "), db(last.db))
         } catch {
             return "\(name): \(error)"
         }

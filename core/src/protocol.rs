@@ -214,7 +214,9 @@ pub const TUNE_ENCODE_TEST: u8 = 34;
 /// stopped at 40.8 dB); 1 a keyframe at 400 Mbps with quality over speed
 /// (the encoder test: 3.4 MB, sharp); 2 three ordinary ones in a row;
 /// 3 (m5-test163) a second session made at the quality settings encodes it
-/// as its keyframe, then becomes the ordinary session.
+/// as its keyframe, then becomes the ordinary session; 4 (m5-test165) as 3
+/// with the spare at speed over quality (3's stays slow after: 23 ms a
+/// frame, not 16); 5 as 4 with Quality 1.0.
 pub const TUNE_MAC_QUALITY: u8 = 35;
 /// `TUNE_MAC_QUALITY` 3 only for a picture still this long, ms (m5-test164;
 /// default 200): shorter pauses (video's late frames, a pause in a scroll)
@@ -522,6 +524,12 @@ pub const TEST_SCORECARD: u8 = 1;
 pub const TEST_444: u8 = 2;
 /// Sound buffer: Steadiest.
 pub const TEST_SOUND_STEADY: u8 = 4;
+/// The Mac viewer's present mode, bits 3-4 (m5-test165, a trial; other
+/// viewers ignore it): 0 as before (presented a few ms before the refresh
+/// it's for, shown a refresh later); 1 without waiting for the display's
+/// sync (may tear); 2 as 1, presented as soon as it's decoded.
+pub const TEST_PRESENT_SHIFT: u8 = 3;
+pub const TEST_PRESENT_MASK: u8 = 0x18;
 
 /// `TestReply::code`.
 /// Started.

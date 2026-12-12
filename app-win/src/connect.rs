@@ -496,6 +496,8 @@ fn run_trials(
 pub fn suite(args: &[String]) -> Res<()> {
     let mut host: Option<String> = None;
     let (mut spec, mut colour, mut only) = (String::new(), "444".to_string(), String::new());
+    // The other way's present modes (m5-test165: the Mac viewer's, a trial).
+    let mut presents = vec!["0".to_string()];
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let mut val = || {
@@ -507,12 +509,13 @@ pub fn suite(args: &[String]) -> Res<()> {
             "--try" => spec = val()?,
             "--colour" | "--color" => colour = val()?,
             "--only" => only = val()?,
+            "--present" => presents = val()?.split(',').map(|p| p.trim().to_string()).collect(),
             s if host.is_none() && !s.starts_with("--") => host = Some(s.to_string()),
             s => return Err(format!("unknown argument {s}").into()),
         }
     }
     let host = host.ok_or(
-        "usage: glass-cli suite HOST [--try \"k=v1,v2 ...\"] [--colour 444|420] [--only scorecard,back,photos,browser]",
+        "usage: glass-cli suite HOST [--try \"k=v1,v2 ...\"] [--colour 444|420] [--only scorecard,back,photos,browser] [--present 0,1,2]",
     )?;
     // One lookup for both ways (m5-test160): this PC connects to its
     // address, `glass test` asks it by name; a name or an address works.
@@ -602,8 +605,13 @@ pub fn suite(args: &[String]) -> Res<()> {
     // The other way (m5-test159): HOST views this PC, started from here
     // (`glass test`, ADR 0038; HOST must allow test sessions). With its
     // own saved tuning: --try values are this viewer's.
-    if wants("back") {
-        println!("  scorecard, {host} views this PC ...");
+    for present in presents.iter().filter(|_| wants("back")) {
+        let tag = if presents.len() > 1 {
+            format!(", present={present}")
+        } else {
+            String::new()
+        };
+        println!("  scorecard, {host} views this PC{tag} ...");
         let a = [
             "test".to_string(),
             host.clone(),
@@ -611,6 +619,8 @@ pub fn suite(args: &[String]) -> Res<()> {
             "--scorecard".into(),
             "--colour".into(),
             colour.clone(),
+            "--present".into(),
+            present.clone(),
         ];
         let out = std::process::Command::new(&exe)
             .args(&a)
@@ -619,12 +629,12 @@ pub fn suite(args: &[String]) -> Res<()> {
                 String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr)
             })
             .unwrap_or_else(|e| format!("couldn't run it: {e}"));
-        back_raw = format!(
-            "==== {host} views this PC: glass-cli {}\n{out}\n",
+        back_raw += &format!(
+            "==== {host} views this PC{tag}: glass-cli {}\n{out}\n",
             a.join(" ")
         );
         if out.contains("sharpness:") || out.contains("Live:") {
-            names.push(format!("{host} views this PC"));
+            names.push(format!("{host} views this PC{tag}"));
             cards.push(out);
         } else {
             println!(

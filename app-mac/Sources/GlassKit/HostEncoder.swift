@@ -200,13 +200,25 @@ public final class HEVCEncoder {
     /// 61 dB on the M4; the same settings mid-session: 1.4 MB, 31.8 dB).
     /// Its keyframe is the quality frame; then `relax` makes it the
     /// ordinary session (`macquality=3`).
-    public static func forQuality(_ config: Config) throws -> HEVCEncoder {
+    ///
+    /// m5-test164 measured it keeps quality over speed after `relax` (every
+    /// frame from then on 23 ms, not 16): `mode` (m5-test165, the
+    /// `macquality` value) 3 that; 4 speed first, 400 Mbps, no data-rate
+    /// cap; 5 as 4 with Quality 1.0; 0 an ordinary session (the encoder
+    /// test's reference).
+    public static func forQuality(_ config: Config, mode: Int = 3) throws -> HEVCEncoder {
         var c = config
-        c.bitrate = max(config.bitrate * 10, 400_000_000)
+        if mode != 0 { c.bitrate = max(config.bitrate * 10, 400_000_000) }
         let e = try HEVCEncoder(c)
-        e.debugSet(kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality, kCFBooleanFalse)
-        e.debugSet(kVTCompressionPropertyKey_Quality, NSNumber(value: 1.0))
-        e.debugSet(kVTCompressionPropertyKey_DataRateLimits, [NSNumber(value: 1_000_000_000), NSNumber(value: 1)] as CFArray)
+        if mode == 3 {
+            e.debugSet(kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality, kCFBooleanFalse)
+        }
+        if mode == 3 || mode == 5 {
+            e.debugSet(kVTCompressionPropertyKey_Quality, NSNumber(value: 1.0))
+        }
+        if mode != 0 {
+            e.debugSet(kVTCompressionPropertyKey_DataRateLimits, [NSNumber(value: 1_000_000_000), NSNumber(value: 1)] as CFArray)
+        }
         return e
     }
 

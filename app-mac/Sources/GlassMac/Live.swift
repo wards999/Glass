@@ -1047,10 +1047,12 @@ final class LiveViewer: NSObject, NSWindowDelegate {
     /// thread).
     /// Lowest delay: the newest picture now, or once a refresh has passed
     /// since the last one (main thread).
-    /// Settings -> Display (m5-test168): 0 Standard, 3 Low delay, 2 Lowest
-    /// delay; 166-167's switch was on/off for Lowest delay.
+    /// Settings -> Display: 0 Standard, 2 Lowest delay (m5-test169: Low
+    /// delay, 3, was worst in a 3D game, queueing behind the refresh: a
+    /// test-only mode now, and a saved 3 reads as Standard); 166-167's
+    /// switch was on/off for Lowest delay.
     static func savedDisplayMode() -> UInt8 {
-        if let m = UserDefaults.standard.object(forKey: "displayMode") as? Int, [0, 2, 3].contains(m) { return UInt8(m) }
+        if let m = UserDefaults.standard.object(forKey: "displayMode") as? Int { return m == 2 ? 2 : 0 }
         return UserDefaults.standard.bool(forKey: "lowDelayDisplay") ? 2 : 0
     }
 
@@ -1298,6 +1300,9 @@ final class LiveViewer: NSObject, NSWindowDelegate {
             let s = session
             var out = [banner, systemInfo()]
             out.append("Live: \(client.hostName) \(client.host):\(client.port) (paired, encrypted)  \(streamDesc), \(String(format: "%.1f", secs)) s (\(reason == SessionLog.running ? reason : "ended: \(reason)"))")
+            // Which Display mode this session used (m5-test169: game
+            // sessions couldn't be told apart).
+            out.append("  display mode: " + ["Standard", "no sync (test)", "Lowest delay", "Low delay (test)"][Int(min(presentMode, 3))])
             if let t = test {
                 out.append("  test \(t.id): started from another machine (ADR 0038)\(t.present > 0 ? ", present mode \(t.present)" : "")")
             }

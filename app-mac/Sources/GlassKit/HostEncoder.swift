@@ -193,6 +193,30 @@ public final class HEVCEncoder {
         sample.deallocate()
     }
 
+    /// A session at the quality settings from its first frame (m5-test163):
+    /// 400 Mbps or more, quality over speed, Quality 1.0, no data-rate cap.
+    /// VideoToolbox's 4:4:4 rate control keeps a session's history, so only
+    /// a session made like this gives a still picture the bits (3.4 MB,
+    /// 61 dB on the M4; the same settings mid-session: 1.4 MB, 31.8 dB).
+    /// Its keyframe is the quality frame; then `relax` makes it the
+    /// ordinary session (`macquality=3`).
+    public static func forQuality(_ config: Config) throws -> HEVCEncoder {
+        var c = config
+        c.bitrate = max(config.bitrate * 10, 400_000_000)
+        let e = try HEVCEncoder(c)
+        e.debugSet(kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality, kCFBooleanFalse)
+        e.debugSet(kVTCompressionPropertyKey_Quality, NSNumber(value: 1.0))
+        e.debugSet(kVTCompressionPropertyKey_DataRateLimits, [NSNumber(value: 1_000_000_000), NSNumber(value: 1)] as CFArray)
+        return e
+    }
+
+    /// After `forQuality`'s keyframe: an ordinary session at `bps`.
+    public func relax(to bps: Int) {
+        debugSet(kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality, kCFBooleanTrue)
+        debugSet(kVTCompressionPropertyKey_Quality, NSNumber(value: 0.5))
+        setBitrate(bps)
+    }
+
     /// Sets a session property directly (`EncodeTest`'s variants).
     public func debugSet(_ key: CFString, _ value: CFTypeRef) {
         if let session { VTSessionSetProperty(session, key: key, value: value) }

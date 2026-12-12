@@ -11,12 +11,13 @@ import VideoToolbox
 /// (`--try encodetest=1`) or with `GlassMac encode-test`.
 public enum EncodeTest {
     public static func run(width: Int, height: Int) -> String {
-        var out = ["encoder test (m5-test161): the scorecard's still text, \(width)x\(height), luma PSNR against what was encoded"]
+        var out = ["encoder test (m5-test163): the scorecard's still text, \(width)x\(height), luma PSNR against what was encoded"]
         for c444 in [false, true] {
             out.append(c444 ? "4:4:4:" : "4:2:0:")
             for v in variants {
                 out.append("  " + one(width: width, height: height, chroma444: c444, v))
             }
+            out.append("  " + fresh(width: width, height: height, chroma444: c444))
         }
         return out.joined(separator: "\n") + "\n"
     }
@@ -82,10 +83,49 @@ public enum EncodeTest {
         }
     }
 
+    /// `macquality=3` (m5-test163): a session made at the quality settings
+    /// encodes the still picture as its keyframe, then relaxes to 40 Mbps
+    /// and encodes five scrolled pictures (do they come back to normal size?).
+    private static func fresh(width: Int, height: Int, chroma444: Bool) -> String {
+        let name = "a fresh quality session's keyframe (macquality=3), then 5 scrolled frames at 40 Mbps"
+        guard let still = scenePicture(width: width, height: height, chroma444: chroma444) else { return "\(name): no picture" }
+        do {
+            let enc = try HEVCEncoder.forQuality(.init(width: width, height: height, fps: 60, bitrate: 40_000_000,
+                                                      chroma444: chroma444))
+            let dec = HEVCDecoder(chroma444: chroma444)
+            var source = still
+            var last: (bytes: Int, db: Double?) = (0, nil)
+            func output(_ au: UnsafeRawBufferPointer, _: Bool, _: UInt64) {
+                let pic = try? dec.decode(au)
+                last = (au.count, pic.flatMap { QualityProbe.psnr(source, $0)?.y })
+            }
+            let t0 = GlassClock.nowUs()
+            try enc.encode(still, ptsUs: 1_000, keyframe: true, output: output)
+            let key = last
+            let made = Double(GlassClock.nowUs() - t0) / 1000
+            enc.relax(to: 40_000_000)
+            var sizes: [Int] = []
+            let motion = UInt64(GLASS_WARMUP_US) + UInt64(GLASS_CARDS) * UInt64(GLASS_CARD_US)
+            for k in 0..<5 {
+                guard let pb = scenePicture(width: width, height: height, chroma444: chroma444,
+                                            t: motion + UInt64(k) * 16_667) else { break }
+                source = pb
+                try enc.encode(pb, ptsUs: 17_667 + UInt64(k) * 16_667, keyframe: false, output: output)
+                sizes.append(last.bytes / 1024)
+            }
+            return String(format: "%@: keyframe %ld KB, %@ in %.0f ms | then %@ KB, the last %@",
+                          name, key.bytes / 1024, db(key.db), made,
+                          sizes.map(String.init).joined(separator: ", "), db(last.db))
+        } catch {
+            return "\(name): \(error)"
+        }
+    }
+
     private static func db(_ d: Double?) -> String { d.map { String(format: "%.1f dB", $0) } ?? "not decoded" }
 
     /// The scorecard's first still card, drawn as the host draws it.
-    private static func scenePicture(width: Int, height: Int, chroma444: Bool) -> CVPixelBuffer? {
+    private static func scenePicture(width: Int, height: Int, chroma444: Bool,
+                                     t: UInt64 = UInt64(GLASS_WARMUP_US) + UInt64(GLASS_CARD_US) / 2) -> CVPixelBuffer? {
         guard let scene = glass_scene_new(UInt32(width), UInt32(height)) else { return nil }
         defer { glass_scene_free(scene) }
         let attrs: [CFString: Any] = [kCVPixelBufferIOSurfacePropertiesKey: [CFString: Any]() as CFDictionary]
@@ -94,8 +134,6 @@ public enum EncodeTest {
         guard CVPixelBufferCreate(nil, width, height, format, attrs as CFDictionary, &pb) == kCVReturnSuccess, let pb else { return nil }
         CVPixelBufferLockBaseAddress(pb, [])
         defer { CVPixelBufferUnlockBaseAddress(pb, []) }
-        // The middle of the first still card.
-        let t = UInt64(GLASS_WARMUP_US) + UInt64(GLASS_CARD_US) / 2
         if let y = CVPixelBufferGetBaseAddressOfPlane(pb, 0) {
             glass_scene_fill(scene, t, 60, false, y.assumingMemoryBound(to: UInt8.self), CVPixelBufferGetBytesPerRowOfPlane(pb, 0))
         }

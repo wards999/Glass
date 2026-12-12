@@ -548,7 +548,14 @@ private final class HostSessionRun {
 private final class Pipeline {
     unowned let run: HostSessionRun
     let source: FrameSource
-    let encoder: HEVCEncoder
+    /// Replaced by `spare` after a `macquality=3` quality frame (session
+    /// queue).
+    var encoder: HEVCEncoder
+    /// `macquality=3` (m5-test163): a session made at the quality settings,
+    /// waiting to encode the next still picture's quality frame as its
+    /// keyframe and then take over; made again right after (the screen is
+    /// still then). Session queue.
+    private var spare: HEVCEncoder?
     let converter: Converter?
     var probe: QualityProbe?
     let idle: DispatchSourceTimer
@@ -876,9 +883,20 @@ private final class Pipeline {
                     }
                 }
             }
-            if let qp = qualityQP, !key {
+            let method = s.tuned(GLASS_TUNE_MAC_QUALITY) ?? 0
+            let base = HEVCEncoder.Config(width: encoder.config.width, height: encoder.config.height,
+                                          fps: encoder.config.fps, bitrate: run.runner.options.mbps * 1_000_000,
+                                          chroma444: encoder.config.chroma444)
+            if qualityQP != nil, !key, method == 3,
+               let q = spare ?? (try? HEVCEncoder.forQuality(base)) {
+                spare = nil
+                try q.encode(frame, ptsUs: captureUs, keyframe: true, output: output)
+                q.relax(to: encoder.bitrate)
+                encoder = q
+                spare = try? HEVCEncoder.forQuality(base)
+            } else if let qp = qualityQP, !key {
                 try encoder.encodeQuality(frame, ptsUs: captureUs, maxQP: qp, topQuality: refinePasses > 1,
-                                          method: s.tuned(GLASS_TUNE_MAC_QUALITY) ?? 0, output: output)
+                                          method: method, output: output)
                 t.qpCapTaken = encoder.qpCapTaken
             } else {
                 try encoder.encode(frame, ptsUs: captureUs, keyframe: key, output: output)

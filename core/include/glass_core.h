@@ -748,7 +748,9 @@
  * 0 an ordinary frame with the bitrate raised for it (until 161:
  * VideoToolbox doesn't give it the bits, ~250 KB, so a 4:4:4 scorecard
  * stopped at 40.8 dB); 1 a keyframe at 400 Mbps with quality over speed
- * (the encoder test: 3.4 MB, sharp); 2 three ordinary ones in a row.
+ * (the encoder test: 3.4 MB, sharp); 2 three ordinary ones in a row;
+ * 3 (m5-test163) a second session made at the quality settings encodes it
+ * as its keyframe, then becomes the ordinary session.
  */
 #define GLASS_TUNE_MAC_QUALITY 35
 

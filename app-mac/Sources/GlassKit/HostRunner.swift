@@ -886,9 +886,13 @@ final class Converter {
     init?(width: Int, height: Int) {
         var s: VTPixelTransferSession?
         guard VTPixelTransferSessionCreate(allocator: kCFAllocatorDefault, pixelTransferSessionOut: &s) == noErr, let s else { return nil }
+        // The matrix only: asking for BT.709 primaries and transfer function
+        // too made this a colour conversion from the capture's sRGB (its
+        // tone curve), so no 4:4:4 picture matched the screen: text stopped
+        // at 40.8 dB however sharp the encode (m5-test157). 4:2:0, captured
+        // as YCbCr by ScreenCaptureKit, reached 46.8. The stream's VUI says
+        // BT.709 either way (HostEncoder), as on the PC.
         VTSessionSetProperty(s, key: kVTPixelTransferPropertyKey_DestinationYCbCrMatrix, value: kCVImageBufferYCbCrMatrix_ITU_R_709_2)
-        VTSessionSetProperty(s, key: kVTPixelTransferPropertyKey_DestinationColorPrimaries, value: kCVImageBufferColorPrimaries_ITU_R_709_2)
-        VTSessionSetProperty(s, key: kVTPixelTransferPropertyKey_DestinationTransferFunction, value: kCVImageBufferTransferFunction_ITU_R_709_2)
         let attrs: [CFString: Any] = [
             kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_444YpCbCr8BiPlanarVideoRange,
             kCVPixelBufferWidthKey: width,

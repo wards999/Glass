@@ -354,3 +354,45 @@ final class HostTests: XCTestCase {
         }
     }
 }
+
+/// The 4:4:4 host path's BGRA -> YCbCr step changes the format only, not
+/// the colours: grey levels from the screen (tagged sRGB, as
+/// ScreenCaptureKit's) come out as BT.709 video-range luma, 16 + 219 v/255,
+/// and neutral chroma. m5-test157 converted the tone curve too and no
+/// 4:4:4 picture could be sharp (40.8 dB).
+final class ConverterTests: XCTestCase {
+    func testGreysKeepTheirLevels() throws {
+        let w = 256, h = 16
+        var src: CVPixelBuffer?
+        let attrs: [CFString: Any] = [kCVPixelBufferIOSurfacePropertiesKey: [CFString: Any]() as CFDictionary]
+        XCTAssertEqual(CVPixelBufferCreate(nil, w, h, kCVPixelFormatType_32BGRA, attrs as CFDictionary, &src), kCVReturnSuccess)
+        let pb = try XCTUnwrap(src)
+        CVBufferSetAttachment(pb, kCVImageBufferCGColorSpaceKey, CGColorSpace(name: CGColorSpace.sRGB)!, .shouldPropagate)
+        CVPixelBufferLockBaseAddress(pb, [])
+        let row = CVPixelBufferGetBytesPerRow(pb)
+        let base = try XCTUnwrap(CVPixelBufferGetBaseAddress(pb)).assumingMemoryBound(to: UInt8.self)
+        for y in 0..<h {
+            for x in 0..<w {
+                let p = base + y * row + x * 4
+                p[0] = UInt8(x); p[1] = UInt8(x); p[2] = UInt8(x); p[3] = 255
+            }
+        }
+        CVPixelBufferUnlockBaseAddress(pb, [])
+        let c = try XCTUnwrap(Converter(width: w, height: h))
+        let out = try XCTUnwrap(c.convert(pb))
+        CVPixelBufferLockBaseAddress(out, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(out, .readOnly) }
+        let yp = try XCTUnwrap(CVPixelBufferGetBaseAddressOfPlane(out, 0)).assumingMemoryBound(to: UInt8.self)
+        let cp = try XCTUnwrap(CVPixelBufferGetBaseAddressOfPlane(out, 1)).assumingMemoryBound(to: UInt8.self)
+        let yRow = 4 * CVPixelBufferGetBytesPerRowOfPlane(out, 0)
+        let cRow = 4 * CVPixelBufferGetBytesPerRowOfPlane(out, 1)
+        var worst = 0
+        for x in 0..<w {
+            let want = Int((16 + 219 * Double(x) / 255).rounded())
+            worst = max(worst, abs(Int(yp[yRow + x]) - want))
+            XCTAssertLessThanOrEqual(abs(Int(cp[cRow + 2 * x]) - 128), 1, "Cb at grey \(x)")
+            XCTAssertLessThanOrEqual(abs(Int(cp[cRow + 2 * x + 1]) - 128), 1, "Cr at grey \(x)")
+        }
+        XCTAssertLessThanOrEqual(worst, 1, "luma off by up to \(worst) levels")
+    }
+}

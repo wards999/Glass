@@ -877,7 +877,8 @@ private final class Pipeline {
                 }
             }
             if let qp = qualityQP, !key {
-                try encoder.encodeQuality(frame, ptsUs: captureUs, maxQP: qp, topQuality: refinePasses > 1, output: output)
+                try encoder.encodeQuality(frame, ptsUs: captureUs, maxQP: qp, topQuality: refinePasses > 1,
+                                          method: s.tuned(GLASS_TUNE_MAC_QUALITY) ?? 0, output: output)
                 t.qpCapTaken = encoder.qpCapTaken
             } else {
                 try encoder.encode(frame, ptsUs: captureUs, keyframe: key, output: output)

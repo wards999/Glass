@@ -63,10 +63,31 @@ public final class HEVCEncoder {
     /// one frame the bitrate goes up eightfold (at least 400 Mbps) and, where
     /// the encoder takes it, QP is capped at `maxQP`; then both go back.
     /// The PC host does the same with NVENC's constant QP (ADR 0032).
+    ///
+    /// `method` (`TUNE_MAC_QUALITY`, m5-test162): 0 that; 1 a keyframe at
+    /// 400 Mbps with quality over speed and Quality 1.0, uncapped (mid-
+    /// session the raised rate alone didn't reach the frame); 2 three of
+    /// the ordinary ones in a row, each refining the last.
     public func encodeQuality(_ pb: CVPixelBuffer, ptsUs: UInt64, maxQP: Int, topQuality: Bool = false,
-                              output: Output) throws {
+                              method: Int = 0, output: Output) throws {
         guard let session else { return }
         let normal = bitrate
+        if method == 1 {
+            let top = max(normal * 8, 400_000_000)
+            VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AverageBitRate, value: NSNumber(value: top))
+            VTSessionSetProperty(session, key: kVTCompressionPropertyKey_DataRateLimits,
+                                 value: [NSNumber(value: 1_000_000_000), NSNumber(value: 1)] as CFArray)
+            VTSessionSetProperty(session, key: kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality, value: kCFBooleanFalse)
+            VTSessionSetProperty(session, key: kVTCompressionPropertyKey_Quality, value: NSNumber(value: 1.0))
+            qpCapTaken = nil
+            defer {
+                VTSessionSetProperty(session, key: kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality, value: kCFBooleanTrue)
+                VTSessionSetProperty(session, key: kVTCompressionPropertyKey_Quality, value: NSNumber(value: 0.5))
+                applyRates(normal)
+            }
+            try encode(pb, ptsUs: ptsUs, keyframe: true, output: output)
+            return
+        }
         applyRates(max(normal * 8, 400_000_000))
         let st = VTSessionSetProperty(session, key: kVTCompressionPropertyKey_MaxAllowedFrameQP,
                                       value: NSNumber(value: maxQP))
@@ -85,7 +106,9 @@ public final class HEVCEncoder {
                 VTSessionSetProperty(session, key: kVTCompressionPropertyKey_MaxAllowedFrameQP, value: NSNumber(value: 51))
             }
         }
-        try encode(pb, ptsUs: ptsUs, keyframe: false, output: output)
+        for i in 0..<(method == 2 ? 3 : 1) {
+            try encode(pb, ptsUs: ptsUs + UInt64(i) * 1000, keyframe: false, output: output)
+        }
     }
     private var out: UnsafeMutableRawPointer
     private var outCap: Int

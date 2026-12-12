@@ -208,8 +208,14 @@ pub const TUNE_FILE_FIRST: u8 = 33;
 /// it can try and writes the bytes and sharpness to its results
 /// (`glass results`). Only a scorecard trial sends it.
 pub const TUNE_ENCODE_TEST: u8 = 34;
+/// How a Mac host sends a still picture's quality frame (m5-test162):
+/// 0 an ordinary frame with the bitrate raised for it (until 161:
+/// VideoToolbox doesn't give it the bits, ~250 KB, so a 4:4:4 scorecard
+/// stopped at 40.8 dB); 1 a keyframe at 400 Mbps with quality over speed
+/// (the encoder test: 3.4 MB, sharp); 2 three ordinary ones in a row.
+pub const TUNE_MAC_QUALITY: u8 = 35;
 /// Keys are below this.
-pub const TUNE_KEYS: u8 = 35;
+pub const TUNE_KEYS: u8 = 36;
 
 /// Default TCP control port; the host's UDP media socket uses the same number.
 pub const DEFAULT_PORT: u16 = 47800;

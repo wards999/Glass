@@ -744,9 +744,18 @@
 #define GLASS_TUNE_ENCODE_TEST 34
 
 /**
+ * How a Mac host sends a still picture's quality frame (m5-test162):
+ * 0 an ordinary frame with the bitrate raised for it (until 161:
+ * VideoToolbox doesn't give it the bits, ~250 KB, so a 4:4:4 scorecard
+ * stopped at 40.8 dB); 1 a keyframe at 400 Mbps with quality over speed
+ * (the encoder test: 3.4 MB, sharp); 2 three ordinary ones in a row.
+ */
+#define GLASS_TUNE_MAC_QUALITY 35
+
+/**
  * Keys are below this.
  */
-#define GLASS_TUNE_KEYS 35
+#define GLASS_TUNE_KEYS 36
 
 /**
  * Default TCP control port; the host's UDP media socket uses the same number.

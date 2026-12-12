@@ -28,12 +28,16 @@ public enum EncodeTest {
         var bitrate = 40_000_000
         var props: [(CFString, CFTypeRef)] = []
         var quality: (Int, Bool)?
+        /// `encodeQuality`'s method (`macquality`, m5-test162).
+        var method = 0
     }
 
     private static var variants: [Variant] { [
         Variant(name: "as a session: keyframe at 40 Mbps"),
         Variant(name: "then a quality frame, QP cap 16", quality: (16, false)),
         Variant(name: "then a quality frame, QP cap 16 + Quality 1.0", quality: (16, true)),
+        Variant(name: "then a quality keyframe, 400 Mbps, quality over speed (macquality=1)", quality: (16, false), method: 1),
+        Variant(name: "then three quality frames (macquality=2)", quality: (16, false), method: 2),
         Variant(name: "keyframe at 400 Mbps", bitrate: 400_000_000),
         Variant(name: "keyframe, no data-rate cap, 400 Mbps", bitrate: 400_000_000,
                 props: [(kVTCompressionPropertyKey_DataRateLimits, [NSNumber(value: 1_000_000_000), NSNumber(value: 1)] as CFArray)]),
@@ -53,17 +57,21 @@ public enum EncodeTest {
             for (k, val) in v.props { enc.debugSet(k, val) }
             let dec = HEVCDecoder(chroma444: chroma444)
             var last: (bytes: Int, db: Double?) = (0, nil)
+            var qualityBytes = 0
             func output(_ au: UnsafeRawBufferPointer, _: Bool, _: UInt64) {
                 let pic = try? dec.decode(au)
                 last = (au.count, pic.flatMap { QualityProbe.psnr(pb, $0)?.y })
+                qualityBytes += au.count
             }
             let t0 = GlassClock.nowUs()
             try enc.encode(pb, ptsUs: 1_000, keyframe: true, output: output)
             let first = last
             var line = String(format: "%@: keyframe %ld KB, %@", v.name, first.bytes / 1024, db(first.db))
             if let (qp, top) = v.quality {
-                try enc.encodeQuality(pb, ptsUs: 17_667, maxQP: qp, topQuality: top, output: output)
-                line += String(format: " | quality frame %ld KB, %@ (cap taken: %@)", last.bytes / 1024, db(last.db),
+                qualityBytes = 0
+                try enc.encodeQuality(pb, ptsUs: 17_667, maxQP: qp, topQuality: top, method: v.method, output: output)
+                line += String(format: " | quality frame%@ %ld KB, %@ (cap taken: %@)", v.method == 2 ? "s" : "",
+                               qualityBytes / 1024, db(last.db),
                                enc.qpCapTaken.map { $0 ? "yes" : "no" } ?? "?")
             }
             let chroma = enc.producedChroma.map { $0 == 3 ? "4:4:4" : "4:2:0" } ?? "?"

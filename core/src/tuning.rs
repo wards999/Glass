@@ -42,6 +42,7 @@ pub const NAMES: &[(&str, u8)] = &[
     ("stillarea", TUNE_STILL_AREA),
     ("filefirst", TUNE_FILE_FIRST),
     ("encodetest", TUNE_ENCODE_TEST),
+    ("macquality", TUNE_MAC_QUALITY),
 ];
 
 pub fn key(name: &str) -> Option<u8> {

@@ -428,7 +428,11 @@ impl RateControl {
         } else {
             why
         };
-        let worse = why.iter().any(|&w| w);
+        // Only while a copy moves (m5-test154): the picture slowing with no
+        // copy going (scrolling, a video) isn't the copy's doing, and was
+        // counted as halvings all session (m5-test153's upload to QUIETPC:
+        // 127 "frames slower" with uploads ignoring the picture).
+        let worse = moving && why.iter().any(|&w| w);
         let picture_ignored = self.files_first || self.files_first_up;
         self.last_bad = bad;
         if worse {
@@ -1576,6 +1580,13 @@ mod tests {
         let h = tick(&mut u, 50, 300_000, calm, true);
         assert!(h < FILE_RATE_MAX, "{h}");
         assert_eq!(u.halved, [0, 1, 0, 0]);
+        // Nothing moving: the picture's trouble isn't counted or acted on.
+        let mut q = RateControl::default();
+        tick(&mut q, 1, 3_000, calm, false);
+        let before = tick(&mut q, 1, 3_000, calm, false);
+        let after = tick(&mut q, 5, 300_000, Some((7_000, 40_000, 90_000)), false);
+        assert!(after >= before, "{before} {after}");
+        assert_eq!(q.halved, [0; 4]);
     }
 
     #[test]

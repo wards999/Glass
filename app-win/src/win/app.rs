@@ -104,6 +104,70 @@ fn watch_for_changes(ctx: egui::Context) {
 
 static TRAY_WAKE: OnceLock<Mutex<Option<Wake>>> = OnceLock::new();
 
+/// Asks a running Glass to open its window (`first_instance`).
+const OPEN_EVENT: windows::core::PCWSTR = windows::core::w!("Local\\GlassOpenWindow");
+
+/// One Glass at a time (m5-test154; sign-in now starts one in the tray).
+/// If one is already running: asks it to open its window (unless this one
+/// is the sign-in start) and returns false. `restarted`: the old window is
+/// on its way out ("Restart as administrator"), so wait up to 10 s for it.
+pub fn first_instance(tray: bool, restarted: bool) -> bool {
+    use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
+    use windows::Win32::System::Threading::{CreateEventW, SetEvent};
+    let deadline = Instant::now() + Duration::from_secs(if restarted { 10 } else { 0 });
+    loop {
+        let h = unsafe { CreateEventW(None, false, false, OPEN_EVENT) };
+        let exists = match &h {
+            Ok(_) => (unsafe { GetLastError() }) == ERROR_ALREADY_EXISTS,
+            // Another user's or an elevated Glass's: there is one.
+            Err(_) => true,
+        };
+        if !exists {
+            // Kept for the process's life: it marks this one as running.
+            if let Ok(h) = h {
+                let _ = OPEN_HANDLE.set(h.0 as usize);
+            }
+            return true;
+        }
+        if Instant::now() >= deadline {
+            if let Ok(h) = h {
+                if !tray {
+                    let _ = unsafe { SetEvent(h) };
+                }
+                let _ = unsafe { windows::Win32::Foundation::CloseHandle(h) };
+            }
+            return false;
+        }
+        if let Ok(h) = h {
+            let _ = unsafe { windows::Win32::Foundation::CloseHandle(h) };
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
+static OPEN_HANDLE: OnceLock<usize> = OnceLock::new();
+
+/// `--tray`: frames left to keep the window hidden. eframe shows the
+/// window after its first frame whatever `with_visible` said, so it's
+/// hidden again over the first few.
+static HIDE_FRAMES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Opens the window when another start of Glass asks (`first_instance`).
+fn listen_for_open() {
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::System::Threading::{WaitForSingleObject, INFINITE};
+    let Some(&h) = OPEN_HANDLE.get() else { return };
+    let _ = std::thread::Builder::new()
+        .name("open-window".into())
+        .spawn(move || loop {
+            let r = unsafe { WaitForSingleObject(HANDLE(h as *mut _), INFINITE) };
+            if r.0 != 0 {
+                return;
+            }
+            tray_send(Msg::TrayOpen);
+        });
+}
+
 fn tray_send(m: Msg) {
     if let Some(w) = TRAY_WAKE.get().and_then(|w| w.lock().ok()?.clone()) {
         w.send(m);
@@ -285,7 +349,10 @@ fn icon_rgba(size: u32) -> Vec<u8> {
 
 /// Opens the Glass window and runs it until Quit. `share` starts sharing
 /// straight away (after "Restart as administrator").
-pub fn run(share: bool) -> Res<()> {
+pub fn run(share: bool, tray: bool) -> Res<()> {
+    if tray {
+        HIDE_FRAMES.store(5, Ordering::Relaxed);
+    }
     super::d3d::init_process();
     let device = crate::device()?;
     let settings = Settings::load();
@@ -295,6 +362,9 @@ pub fn run(share: bool) -> Res<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Glass")
+            // `--tray` (sign-in, with the service installed): the tray icon
+            // only, until it's opened.
+            .with_visible(!tray)
             .with_inner_size([460.0, 700.0])
             .with_min_inner_size([400.0, 520.0])
             // COM is already multithreaded here (capture, DNS-SD); winit's
@@ -333,6 +403,7 @@ pub fn run(share: bool) -> Res<()> {
             let wake = Wake { tx, ctx };
             *TRAY_WAKE.get_or_init(|| Mutex::new(None)).lock().unwrap() = Some(wake.clone());
             let tray = make_tray();
+            listen_for_open();
             let _ = browse::start();
             watch_for_changes(wake.ctx.clone());
             let address = glass_core::identity::default_dir()
@@ -985,7 +1056,10 @@ impl GlassApp {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
             }
-            Msg::TrayOpen => show(ctx),
+            Msg::TrayOpen => {
+                HIDE_FRAMES.store(0, Ordering::Relaxed);
+                show(ctx)
+            }
             Msg::TrayShare => self.toggle_share(),
             Msg::TrayQuit => self.quit(ctx),
         }
@@ -1858,6 +1932,11 @@ impl GlassApp {
 
 impl eframe::App for GlassApp {
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        if HIDE_FRAMES.load(Ordering::Relaxed) > 0 {
+            HIDE_FRAMES.fetch_sub(1, Ordering::Relaxed);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            ctx.request_repaint_after(Duration::from_millis(50));
+        }
         while let Ok(m) = self.rx.try_recv() {
             self.handle(ctx, m);
         }
@@ -2685,7 +2764,13 @@ fn restart_elevated(share: bool) -> bool {
             None,
             w!("runas"),
             PCWSTR(e.as_ptr()),
-            if share { w!("--share") } else { w!("") },
+            // `--restarted`: this window is closing, so the new one waits
+            // for it rather than handing over to it (`first_instance`).
+            if share {
+                w!("--share --restarted")
+            } else {
+                w!("--restarted")
+            },
             None,
             SW_SHOWNORMAL,
         )

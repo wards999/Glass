@@ -385,7 +385,7 @@ pub fn cli_main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
         #[cfg(windows)]
-        Some("app") => win::app::run(args.iter().any(|a| a == "--share")),
+        Some("app") => win::app::run(args.iter().any(|a| a == "--share"), false),
         Some("dump") if args.len() == 3 => dump(&args[1], &args[2]),
         Some("pack") => pack(&args[1..]),
         Some("probe") => probe::probe(&args[1..]),
@@ -498,7 +498,12 @@ pub fn gui_main() {
     crash_log();
     win::register_results();
     let share = std::env::args().any(|a| a == "--share");
-    if let Err(e) = win::app::run(share) {
+    let tray = std::env::args().any(|a| a == "--tray");
+    let restarted = std::env::args().any(|a| a == "--restarted");
+    if !win::app::first_instance(tray, restarted) {
+        return; // Glass is already running: its window was asked to open
+    }
+    if let Err(e) = win::app::run(share, tray) {
         win_message(&format!("Glass couldn't start: {e}"));
     }
 }

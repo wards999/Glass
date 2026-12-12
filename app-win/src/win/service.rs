@@ -830,6 +830,9 @@ pub fn run_elevated(verb: &str) -> bool {
 
 // ---------------------------------------------------------------- install
 
+/// Programs every user starts at sign-in.
+const RUN_KEY: &str = r"HKLM\Software\Microsoft\Windows\CurrentVersion\Run";
+
 fn sh(program: &str, args: &[&str]) -> bool {
     std::process::Command::new(program)
         .args(args)
@@ -967,6 +970,18 @@ fn install() -> Res<()> {
     if !ok {
         return Err("couldn't register the service".into());
     }
+    // The Glass window in the tray at every sign-in (m5-test154): with the
+    // service sharing in the background, the tray icon is how you know it's
+    // running, and where you turn it off. All users; removed on uninstall.
+    let gui = format!("\"{}\" --tray", dst.join("Glass.exe").display());
+    if !sh(
+        "reg",
+        &[
+            "add", RUN_KEY, "/v", "Glass", "/t", "REG_SZ", "/d", &gui, "/f",
+        ],
+    ) {
+        println!("  couldn't add Glass to sign-in (the tray icon starts when Glass is opened)");
+    }
     sh(
         "sc.exe",
         &[
@@ -1083,6 +1098,7 @@ fn uninstall(purge: bool) -> Res<()> {
     println!("Removing the Glass service ...");
     stop_service(15);
     sh("sc.exe", &["delete", NAME]);
+    sh("reg", &["delete", RUN_KEY, "/v", "Glass", "/f"]);
     sh(
         "netsh",
         &[

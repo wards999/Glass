@@ -48,6 +48,22 @@ enum Msg {
     Reconnecting,
     TrayShare,
     TrayQuit,
+    /// "Check for updates" in the tray (ADR 0044).
+    TrayCheckUpdates,
+    /// Updates (ADR 0044): what the check or the update is doing now.
+    Update(Upd),
+    /// The new build is installed: start it and quit.
+    UpdateReady(std::path::PathBuf),
+}
+
+/// Updates on request (ADR 0044): the Settings section's state.
+#[derive(Clone)]
+enum Upd {
+    Idle,
+    Busy(String),
+    Newer(glass_core::update::Pick),
+    Newest,
+    Failed(String),
 }
 
 /// Where workers send, and how they wake the UI.
@@ -315,6 +331,7 @@ struct GlassApp {
     svc_status: Option<super::service::Status>,
     /// The service's sharing is switched off (Share switch).
     svc_off: bool,
+    upd: Upd,
     /// The virtual display driver is installed (ADR 0030).
     vdisp: bool,
     /// This window runs in a Remote Desktop session.
@@ -430,6 +447,7 @@ pub fn run(share: bool, tray: bool) -> Res<()> {
                 svc: super::service::state(),
                 svc_status: super::service::Status::read(),
                 svc_off: super::service::sharing_off(),
+                upd: Upd::Idle,
                 vdisp: super::vdisplay::installed(),
                 svc_build: super::service::installed_build(),
                 remote: super::service::in_remote_session(),
@@ -674,13 +692,21 @@ fn make_tray() -> Option<tray_icon::TrayIcon> {
     let menu = Menu::new();
     let open = MenuItem::with_id("open", "Open Glass", true, None);
     let share = MenuItem::with_id("share", "Share this PC / Stop sharing", true, None);
+    let updates = MenuItem::with_id("updates", "Check for updates \u{2026}", true, None);
     let quit = MenuItem::with_id("quit", "Quit Glass", true, None);
-    let _ = menu.append_items(&[&open, &share, &PredefinedMenuItem::separator(), &quit]);
+    let _ = menu.append_items(&[
+        &open,
+        &share,
+        &updates,
+        &PredefinedMenuItem::separator(),
+        &quit,
+    ]);
     MenuEvent::set_event_handler(Some(|e: MenuEvent| {
         tray_send(match e.id.as_ref() {
             "open" => Msg::TrayOpen,
             "share" => Msg::TrayShare,
             "quit" => Msg::TrayQuit,
+            "updates" => Msg::TrayCheckUpdates,
             _ => return,
         })
     }));
@@ -973,6 +999,48 @@ impl GlassApp {
         self.share_status = "Waiting for a viewer \u{2026}".into();
     }
 
+    /// "Check for updates" (ADR 0044): one request to GitHub, off the UI
+    /// thread. Nothing is downloaded until "Update now".
+    fn check_updates(&mut self) {
+        if matches!(self.upd, Upd::Busy(_)) {
+            return;
+        }
+        self.upd = Upd::Busy("Checking GitHub \u{2026}".into());
+        let wake = self.wake.clone();
+        std::thread::spawn(move || {
+            wake.send(Msg::Update(match super::update::check() {
+                Ok(super::update::Check::Newer(p)) => Upd::Newer(p),
+                Ok(super::update::Check::Newest) => Upd::Newest,
+                Err(e) => Upd::Failed(e),
+            }));
+        });
+    }
+
+    /// "Update now": download, check the fingerprint, unpack, install
+    /// (Windows asks for administrator rights when the service is
+    /// installed), then the new Glass starts and this one quits.
+    fn update_now(&mut self) {
+        let Upd::Newer(pick) = self.upd.clone() else {
+            return;
+        };
+        let service = !matches!(self.svc, super::service::State::NotInstalled);
+        self.upd = Upd::Busy(format!("Getting {} \u{2026}", pick.tag));
+        let wake = self.wake.clone();
+        std::thread::spawn(move || {
+            let say = |t: &str| wake.send(Msg::Update(Upd::Busy(t.to_string())));
+            let r = super::update::fetch(&pick, &say).and_then(|folder| {
+                if service {
+                    say("Installing (Windows asks for administrator rights) \u{2026}");
+                }
+                super::update::install(&folder, service)
+            });
+            wake.send(match r {
+                Ok(exe) => Msg::UpdateReady(exe),
+                Err(e) => Msg::Update(Upd::Failed(e)),
+            });
+        });
+    }
+
     fn quit(&mut self, ctx: &egui::Context) {
         self.quitting = true;
         if self.sharing.is_some() {
@@ -1062,6 +1130,21 @@ impl GlassApp {
             }
             Msg::TrayShare => self.toggle_share(),
             Msg::TrayQuit => self.quit(ctx),
+            Msg::TrayCheckUpdates => {
+                HIDE_FRAMES.store(0, Ordering::Relaxed);
+                show(ctx);
+                self.dialog = Dialog::Settings;
+                self.check_updates();
+            }
+            Msg::Update(u) => self.upd = u,
+            Msg::UpdateReady(exe) => match super::update::start(&exe) {
+                Ok(()) => {
+                    // The new one waits for this one (`--restarted`).
+                    self.quitting = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+                Err(e) => self.upd = Upd::Failed(e),
+            },
         }
     }
 
@@ -2327,6 +2410,8 @@ impl GlassApp {
                 let peers: Vec<Peer> = self.device.listed_peers();
                 let mut forget = None;
                 let mut open_results = false;
+                let mut check_updates = false;
+                let mut update_now = false;
                 // A page in place of the main one (Back or Esc returns), not
                 // a panel over it.
                 let page = ctx.content_rect();
@@ -2537,6 +2622,33 @@ impl GlassApp {
                     });
                     ui.add_space(10.0);
 
+                    section(ui, "Updates", p);
+                    let (text, colour) = match &self.upd {
+                        Upd::Idle => (format!("This is {}. Glass never updates by itself: check, then choose.", glass_core::BUILD), p.weak),
+                        Upd::Busy(what) => (what.clone(), p.text),
+                        Upd::Newer(n) => (format!("{} is available (this is {}).", n.tag, glass_core::BUILD), p.text),
+                        Upd::Newest => (format!("{} is the newest build.", glass_core::BUILD), p.weak),
+                        Upd::Failed(e) => (format!("Not updated: {e}"), p.warn),
+                    };
+                    ui.label(RichText::new(text).size(12.5).color(colour));
+                    let busy = matches!(self.upd, Upd::Busy(_));
+                    ui.horizontal(|ui| {
+                        if ui.add_enabled(!busy, plain_button("Check for updates", p)).clicked() {
+                            check_updates = true;
+                        }
+                        if let Upd::Newer(n) = &self.upd {
+                            let label = if matches!(self.svc, super::service::State::NotInstalled) {
+                                format!("Update now to {}", n.tag)
+                            } else {
+                                format!("Update now to {} \u{2026}", n.tag)
+                            };
+                            if ui.add(accent_button(&label, p)).clicked() {
+                                update_now = true;
+                            }
+                        }
+                    });
+                    ui.add_space(10.0);
+
                     section(ui, "Session results", p);
                     ui.label(
                         RichText::new("Numbers from the last session (also saved next to Glass.exe, and by the service in C:\\ProgramData\\Glass\\agent-results.txt).")
@@ -2620,6 +2732,12 @@ impl GlassApp {
                 if open_results {
                     self.dialog = Dialog::Report(self.results_text(), false);
                     return;
+                }
+                if check_updates {
+                    self.check_updates();
+                }
+                if update_now {
+                    self.update_now();
                 }
             }
         }

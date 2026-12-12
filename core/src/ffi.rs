@@ -2229,6 +2229,56 @@ pub unsafe extern "C" fn glass_client_apply_saved_tuning(c: *const Client) {
     crate::tuning::apply(&*c);
 }
 
+/// Updates on request (ADR 0044): GitHub's releases list (`json`, from
+/// `GLASS_RELEASES_URL`) against this build. 1: a newer one, its tag, file
+/// URL and SHA-256 in `buf` as "tag\nurl\nsha256"; 0: nothing newer; -1:
+/// the answer wasn't usable, why in `buf`.
+///
+/// # Safety
+/// `json` a NUL-terminated string; `buf` `len` bytes or null.
+#[no_mangle]
+pub unsafe extern "C" fn glass_update_pick(
+    json: *const c_char,
+    mac: bool,
+    buf: *mut c_char,
+    len: usize,
+) -> i32 {
+    match crate::update::pick(str_arg(json).unwrap_or(""), crate::BUILD, mac) {
+        Ok(Some(p)) => {
+            copy_str(&format!("{}\n{}\n{}", p.tag, p.url, p.sha256), buf, len);
+            1
+        }
+        Ok(None) => {
+            copy_str("", buf, len);
+            0
+        }
+        Err(e) => {
+            copy_str(&e, buf, len);
+            -1
+        }
+    }
+}
+
+/// The SHA-256 of the file at `path` (lowercase hex) in `buf`; -1 if it
+/// couldn't be read.
+///
+/// # Safety
+/// `path` a NUL-terminated string; `buf` `len` bytes or null.
+#[no_mangle]
+pub unsafe extern "C" fn glass_sha256_file(
+    path: *const c_char,
+    buf: *mut c_char,
+    len: usize,
+) -> i32 {
+    match str_arg(path).map(|p| crate::update::sha256_file(std::path::Path::new(p))) {
+        Some(Ok(h)) => {
+            copy_str(&h, buf, len);
+            0
+        }
+        _ => -1,
+    }
+}
+
 /// Builds an Annex-B access unit from VideoToolbox output: the `prefix_count`
 /// (at most 4) raw NALs in `prefix` (VPS/SPS/PPS on keyframes), then the
 /// 4-byte length-prefixed NALs in `sample`. Returns bytes written, or -1 if

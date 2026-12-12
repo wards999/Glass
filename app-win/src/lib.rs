@@ -378,6 +378,23 @@ fn crash_log() {
     }));
 }
 
+/// `glass-cli update`: whether GitHub has a newer build (ADR 0044).
+#[cfg(windows)]
+fn update_check() -> Result<(), Box<dyn std::error::Error>> {
+    match win::update::check()? {
+        win::update::Check::Newer(p) => {
+            println!(
+                "{} is available (this is {}): {}",
+                p.tag,
+                glass_core::BUILD,
+                p.url
+            )
+        }
+        win::update::Check::Newest => println!("{} is the newest build.", glass_core::BUILD),
+    }
+    Ok(())
+}
+
 pub fn cli_main() {
     crash_log();
     #[cfg(windows)]
@@ -386,6 +403,9 @@ pub fn cli_main() {
     let result = match args.first().map(String::as_str) {
         #[cfg(windows)]
         Some("app") => win::app::run(args.iter().any(|a| a == "--share"), false),
+        // Checks only (ADR 0044): installing is the window's "Update now".
+        #[cfg(windows)]
+        Some("update") => update_check(),
         Some("dump") if args.len() == 3 => dump(&args[1], &args[2]),
         Some("pack") => pack(&args[1..]),
         Some("probe") => probe::probe(&args[1..]),

@@ -3210,6 +3210,26 @@ int32_t glass_tune_edit(const char *args, char *buf, size_t len);
 void glass_client_apply_saved_tuning(const GLASS_Client *c);
 
 /**
+ * Updates on request (ADR 0044): GitHub's releases list (`json`, from
+ * `GLASS_RELEASES_URL`) against this build. 1: a newer one, its tag, file
+ * URL and SHA-256 in `buf` as "tag\nurl\nsha256"; 0: nothing newer; -1:
+ * the answer wasn't usable, why in `buf`.
+ *
+ * # Safety
+ * `json` a NUL-terminated string; `buf` `len` bytes or null.
+ */
+int32_t glass_update_pick(const char *json, bool mac, char *buf, size_t len);
+
+/**
+ * The SHA-256 of the file at `path` (lowercase hex) in `buf`; -1 if it
+ * couldn't be read.
+ *
+ * # Safety
+ * `path` a NUL-terminated string; `buf` `len` bytes or null.
+ */
+int32_t glass_sha256_file(const char *path, char *buf, size_t len);
+
+/**
  * Builds an Annex-B access unit from VideoToolbox output: the `prefix_count`
  * (at most 4) raw NALs in `prefix` (VPS/SPS/PPS on keyframes), then the
  * 4-byte length-prefixed NALs in `sample`. Returns bytes written, or -1 if

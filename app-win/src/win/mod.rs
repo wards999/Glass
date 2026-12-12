@@ -46,6 +46,7 @@ pub mod service;
 mod slog;
 mod sound;
 mod stats_box;
+pub mod update;
 pub mod vdisplay;
 mod vfiles;
 pub mod viewer;

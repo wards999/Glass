@@ -902,6 +902,14 @@ fn install() -> Res<()> {
     stop_service(15);
     write_build(); // this build is what's being installed
     std::fs::create_dir_all(&dst)?;
+    // Last time's files that were in use (see below); free by now.
+    if let Ok(rd) = std::fs::read_dir(&dst) {
+        for e in rd.flatten() {
+            if e.file_name().to_string_lossy().ends_with(".old") {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    }
     if here != dst {
         for e in std::fs::read_dir(&here)?.flatten() {
             let p = e.path();
@@ -914,8 +922,17 @@ fn install() -> Res<()> {
                 if name.to_string_lossy().starts_with("results-") {
                     continue;
                 }
-                std::fs::copy(&p, dst.join(name))
-                    .map_err(|e| format!("copying {}: {e}", name.to_string_lossy()))?;
+                let to = dst.join(name);
+                if std::fs::copy(&p, &to).is_err() {
+                    // In use (Glass.exe in the tray, started from here at
+                    // sign-in): Windows lets a running program be renamed,
+                    // not overwritten. Removed on the next install.
+                    let old = dst.join(format!("{}.old", name.to_string_lossy()));
+                    let _ = std::fs::remove_file(&old);
+                    let _ = std::fs::rename(&to, &old);
+                    std::fs::copy(&p, &to)
+                        .map_err(|e| format!("copying {}: {e}", name.to_string_lossy()))?;
+                }
             }
         }
     }

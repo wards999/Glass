@@ -93,7 +93,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             i.target = target
             return i
         }
-        submenu("Glass", [item("Quit Glass", #selector(NSApplication.terminate(_:)), "q")])
+        submenu("Glass", [
+            item("Check for Updates\u{2026}", #selector(checkForUpdates), "", target: self),
+            .separator(),
+            item("Quit Glass", #selector(NSApplication.terminate(_:)), "q"),
+        ])
         // While viewing, every other shortcut goes to the PC, so Glass's own
         // live-view commands use ⌃⌥⌘ (see Live.swift).
         let chord: NSEvent.ModifierFlags = [.control, .option, .command]
@@ -129,6 +133,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     @objc private func showConnectAction() { showConnect() }
+
+    /// Glass > Check for Updates… (ADR 0044): never installs unasked.
+    @objc private func checkForUpdates() { Updater.shared.check() }
 
     /// Edit > Save Copied Files… (⌃⌥⌘V): files copied on the other computer,
     /// saved into a folder chosen here; nothing comes over until then.

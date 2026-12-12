@@ -763,6 +763,15 @@ pub unsafe extern "C" fn glass_client_release_frame(c: *const Client) {
     (*c).release_frame();
 }
 
+/// Sends one setting (`TUNE_*`) to the host, as a `--try` trial does.
+///
+/// # Safety
+/// `c` must come from `glass_client_connect`.
+#[no_mangle]
+pub unsafe extern "C" fn glass_client_send_tune(c: *const Client, key: u8, value: u32) {
+    (*c).send_tune(key, value);
+}
+
 /// Asks the host for an IDR (e.g. after a decode error).
 ///
 /// # Safety
@@ -1789,6 +1798,8 @@ pub struct TestSession {
     pub view: u8,
     /// The Mac viewer's present mode (`TEST_PRESENT_*`, m5-test165).
     pub present: u8,
+    /// Asks the host to send at this viewer's refresh (m5-test171).
+    pub send_refresh: bool,
     /// Who asked, NUL-terminated.
     pub from: [c_char; 64],
 }
@@ -1821,6 +1832,7 @@ pub unsafe extern "C" fn glass_test_take(out: *mut TestSession) -> bool {
         pauses: p.pauses,
         view: p.view.unwrap_or(255),
         present: p.present,
+        send_refresh: p.send_refresh,
         from: [0; 64],
     };
     copy_str(&p.addr.ip().to_string(), plan.host.as_mut_ptr(), 64);

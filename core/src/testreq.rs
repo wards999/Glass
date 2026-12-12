@@ -10,7 +10,7 @@
 
 use crate::protocol::{
     Control, TEST_444, TEST_BUSY, TEST_NOT_ALLOWED, TEST_PRESENT_MASK, TEST_PRESENT_SHIFT,
-    TEST_SCORECARD, TEST_SOUND_STEADY, TEST_STARTED,
+    TEST_SCORECARD, TEST_SEND_REFRESH, TEST_SOUND_STEADY, TEST_STARTED,
 };
 use std::collections::VecDeque;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
@@ -35,6 +35,8 @@ pub struct TestPlan {
     pub view: Option<u8>,
     /// The Mac viewer's present mode (`TEST_PRESENT_*`, m5-test165).
     pub present: u8,
+    /// The viewer asks its host to send at its refresh (m5-test171).
+    pub send_refresh: bool,
 }
 
 impl TestPlan {
@@ -51,7 +53,8 @@ impl TestPlan {
             flags: (self.scorecard as u8 * TEST_SCORECARD)
                 | (self.full_colour as u8 * TEST_444)
                 | (self.sound_steady as u8 * TEST_SOUND_STEADY)
-                | ((self.present.min(3) << TEST_PRESENT_SHIFT) & TEST_PRESENT_MASK),
+                | ((self.present.min(3) << TEST_PRESENT_SHIFT) & TEST_PRESENT_MASK)
+                | (self.send_refresh as u8 * TEST_SEND_REFRESH),
             pauses: self.pauses,
             view: self.view.unwrap_or(255),
         }
@@ -82,6 +85,7 @@ impl TestPlan {
             pauses: pauses.min(2),
             view: (view < crate::protocol::MODE_COUNT).then_some(view),
             present: (flags & TEST_PRESENT_MASK) >> TEST_PRESENT_SHIFT,
+            send_refresh: flags & TEST_SEND_REFRESH != 0,
         })
     }
 
@@ -111,6 +115,10 @@ impl TestPlan {
         }
         if self.sound_steady {
             a.push("--sound-steady".into());
+        }
+        if self.send_refresh {
+            a.push("--try".into());
+            a.push("send1x=1".into());
         }
         if let Some(v) = self.view {
             a.push("--view".into());
@@ -228,12 +236,13 @@ mod tests {
             pauses: 2,
             view: Some(crate::protocol::MODE_FIT),
             present: 2,
+            send_refresh: true,
         };
         assert_eq!(TestPlan::from_control(&p.to_control()), Some(p));
         let a = p.connect_args().join(" ");
         assert_eq!(
             a,
-            "connect 192.168.4.25:47800 --windowed --no-clipboard --test-id 7 --colour 420 --compare-pauses --scorecard --sound-steady --view fit"
+            "connect 192.168.4.25:47800 --windowed --no-clipboard --test-id 7 --colour 420 --compare-pauses --scorecard --sound-steady --try send1x=1 --view fit"
         );
         let v6 = TestPlan {
             addr: "[fe80::1]:47800".parse().unwrap(),
@@ -255,6 +264,7 @@ mod tests {
             pauses: 1,
             view: None,
             present: 0,
+            send_refresh: false,
         };
         let mut h = queue_handler();
         set_allowed(false);

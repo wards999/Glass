@@ -536,6 +536,7 @@ struct HostRun {
     /// often it went down to the viewer's refresh; the video rate (bits/s,
     /// smoothed) and when the last frame went.
     full_hz: u32,
+    send_1x: bool,
     fps_changes: u32,
     fps_lowered: u32,
     avg_bps: f64,
@@ -669,6 +670,7 @@ impl HostRun {
             rate_lo: 0,
             rate_changes: 0,
             full_hz: 0,
+            send_1x: false,
             fps_changes: 0,
             fps_lowered: 0,
             avg_bps: 0.0,
@@ -1906,8 +1908,14 @@ fn run_session<V: ViewerLink>(
     // refresh, without the load of everything (165 fps: m4b-test2's full
     // queue). 90 % of the interval.
     let viewer_hz = session.viewer().refresh_hz as u32;
+    // `send1x` (m5-test171, a trial): at the viewer's refresh, for a
+    // viewer whose send-timing lock keeps the two clocks in step; a Mac
+    // decoded twice the pictures it showed.
+    let send_1x = session.tuned(glass_core::protocol::TUNE_SEND_REFRESH) == Some(1);
     let full_hz = if viewer_hz == 0 {
         fps
+    } else if send_1x {
+        viewer_hz.min(fps.max(1))
     } else {
         (viewer_hz * 2).min(fps.max(1))
     };
@@ -2016,6 +2024,7 @@ fn run_session<V: ViewerLink>(
     let mut last_quality_bytes = 0u64;
     run.send_hz = send_hz;
     run.full_hz = full_hz;
+    run.send_1x = send_1x;
     // 1 ms timer resolution for the session: Windows' default is 15.6 ms,
     // so the cap's "send the held frame in 1 ms" took 16 ms and frames went
     // at 29 fps instead of 60 (m5-test1). Per process on Windows 11.
@@ -2199,6 +2208,11 @@ fn run_session<V: ViewerLink>(
             let want_hz = session
                 .frame_cap()
                 .map_or(want_hz, |c| want_hz.min(c.max(1)));
+            // send1x, also when it arrives after the start (the Mac viewer
+            // sends a test's once connected).
+            let one = session.tuned(glass_core::protocol::TUNE_SEND_REFRESH) == Some(1);
+            run.send_1x |= one;
+            let want_hz = if one { want_hz.min(low_hz) } else { want_hz };
             if want_hz != send_hz {
                 send_hz = want_hz;
                 min_gap = 900_000 / send_hz.max(1) as u64;
@@ -2758,8 +2772,13 @@ fn host_report<V: ViewerLink>(
         if run.send_hz > 0 {
             let _ = writeln!(
                 r,
-                "  frame rate (M5): at most {} fps, twice the viewer's screen | {} frames held back (a newer one went instead) | lowered for the encoder's load {} times{}",
+                "  frame rate (M5): at most {} fps, {} | {} frames held back (a newer one went instead) | lowered for the encoder's load {} times{}",
                 run.full_hz.max(run.send_hz),
+                if run.send_1x {
+                    "the viewer's refresh (send1x=1)"
+                } else {
+                    "twice the viewer's screen"
+                },
                 run.capped,
                 run.load_lowered,
                 if run.load_lowest_hz > 0 {

@@ -223,8 +223,12 @@ pub const TUNE_MAC_QUALITY: u8 = 35;
 /// default 200): shorter pauses (video's late frames, a pause in a scroll)
 /// get the ordinary quality frame, not a 3.4 MB keyframe.
 pub const TUNE_MAC_STILL_MS: u8 = 36;
+/// 1: the host sends at most the viewer's refresh, not twice it
+/// (m5-test171, a trial: a 60 Hz Mac viewer decoded about twice the
+/// pictures it showed, costing its battery).
+pub const TUNE_SEND_REFRESH: u8 = 37;
 /// Keys are below this.
-pub const TUNE_KEYS: u8 = 37;
+pub const TUNE_KEYS: u8 = 38;
 
 /// Default TCP control port; the host's UDP media socket uses the same number.
 pub const DEFAULT_PORT: u16 = 47800;
@@ -533,6 +537,9 @@ pub const TEST_SOUND_STEADY: u8 = 4;
 /// in step with the display's sync (no tearing).
 pub const TEST_PRESENT_SHIFT: u8 = 3;
 pub const TEST_PRESENT_MASK: u8 = 0x18;
+/// The viewer asks its host to send at its refresh (`TUNE_SEND_REFRESH`,
+/// m5-test171).
+pub const TEST_SEND_REFRESH: u8 = 0x20;
 
 /// `TestReply::code`.
 /// Started.

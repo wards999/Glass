@@ -765,9 +765,16 @@
 #define GLASS_TUNE_MAC_STILL_MS 36
 
 /**
+ * 1: the host sends at most the viewer's refresh, not twice it
+ * (m5-test171, a trial: a 60 Hz Mac viewer decoded about twice the
+ * pictures it showed, costing its battery).
+ */
+#define GLASS_TUNE_SEND_REFRESH 37
+
+/**
  * Keys are below this.
  */
-#define GLASS_TUNE_KEYS 37
+#define GLASS_TUNE_KEYS 38
 
 /**
  * Default TCP control port; the host's UDP media socket uses the same number.
@@ -902,6 +909,12 @@
 #define GLASS_TEST_PRESENT_SHIFT 3
 
 #define GLASS_TEST_PRESENT_MASK 24
+
+/**
+ * The viewer asks its host to send at its refresh (`TUNE_SEND_REFRESH`,
+ * m5-test171).
+ */
+#define GLASS_TEST_SEND_REFRESH 32
 
 /**
  * `TestReply::code`.
@@ -1951,6 +1964,10 @@ typedef struct {
    */
   uint8_t present;
   /**
+   * Asks the host to send at this viewer's refresh (m5-test171).
+   */
+  bool send_refresh;
+  /**
    * Who asked, NUL-terminated.
    */
   char from[64];
@@ -2456,6 +2473,14 @@ int32_t glass_client_wait_frame(const GLASS_Client *c,
  * `c` must come from `glass_client_connect`; call from the waiting thread.
  */
 void glass_client_release_frame(const GLASS_Client *c);
+
+/**
+ * Sends one setting (`TUNE_*`) to the host, as a `--try` trial does.
+ *
+ * # Safety
+ * `c` must come from `glass_client_connect`.
+ */
+void glass_client_send_tune(const GLASS_Client *c, uint8_t key, uint32_t value);
 
 /**
  * Asks the host for an IDR (e.g. after a decode error).

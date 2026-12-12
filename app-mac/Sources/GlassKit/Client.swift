@@ -318,6 +318,11 @@ public final class GlassClient {
         with(()) { glass_client_set_sound_mode($0, mode) }
     }
 
+    /// One setting (`GLASS_TUNE_*`) for the host, as a `--try` trial.
+    public func sendTune(_ key: UInt8, _ value: UInt32) {
+        with(()) { glass_client_send_tune($0, key, value) }
+    }
+
     public func requestKeyframe() {
         with(()) { glass_client_request_keyframe($0) }
     }

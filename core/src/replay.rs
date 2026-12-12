@@ -388,6 +388,7 @@ mod tests {
             pauses: 2,
             view: None,
             present: 0,
+            send_refresh: false,
         };
         // No handler: refused as not allowed.
         let (file, _) = recording(10);

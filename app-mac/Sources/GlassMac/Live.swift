@@ -240,12 +240,16 @@ final class LiveViewer: NSObject, NSWindowDelegate {
         /// as each frame is decoded; 3 (m5-test168) as soon as decoded but
         /// in step with the display (no tearing).
         var present: UInt8 = 0
+        /// Ask the host to send at this Mac's refresh (m5-test171, a trial).
+        var sendRefresh = false
     }
     var test: TestSpec?
     private var presentMode: UInt8 = 0
     /// Keeps this Mac's screen on while viewing (m5-test170: a test session
     /// with the screen asleep showed nothing, as a video player would).
     private var awake: NSObjectProtocol?
+    /// This Mac's power draw while viewing (m5-test171).
+    private let power = PowerMeter()
     /// Lowest delay (mode 2): when the last picture went, and whether the
     /// next is already waiting for its turn (main thread). At most one new
     /// picture a refresh (m5-test167: every frame as it came, ~100 a second
@@ -311,6 +315,7 @@ final class LiveViewer: NSObject, NSWindowDelegate {
         // A test uses the asker's mode; otherwise Settings -> Display
         // (m5-test166, a trial: "Lowest delay" is mode 2).
         presentMode = test.map { $0.present } ?? Self.savedDisplayMode()
+        if test?.sendRefresh == true { client.sendTune(UInt8(GLASS_TUNE_SEND_REFRESH), 1) }
         awake = ProcessInfo.processInfo.beginActivity(options: [.idleDisplaySleepDisabled, .userInitiated],
                                                       reason: "Viewing another computer")
         layer.displaySyncEnabled = presentMode == 0 || presentMode == 3
@@ -1245,6 +1250,7 @@ final class LiveViewer: NSObject, NSWindowDelegate {
     private func completed(_ reason: String) {
         guard !finished else { return }
         finished = true
+        power.stop()
         if let awake { ProcessInfo.processInfo.endActivity(awake) }
         awake = nil
         updateRelative() // give the pointer back
@@ -1310,6 +1316,7 @@ final class LiveViewer: NSObject, NSWindowDelegate {
             // Which Display mode this session used (m5-test169: game
             // sessions couldn't be told apart).
             out.append("  display mode: " + ["Standard", "no sync (test)", "Lowest delay", "Low delay (test)"][Int(min(presentMode, 3))])
+            out.append(power.summary())
             if let t = test {
                 out.append("  test \(t.id): started from another machine (ADR 0038)\(t.present > 0 ? ", present mode \(t.present)" : "")")
             }

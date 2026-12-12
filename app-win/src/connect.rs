@@ -498,6 +498,8 @@ pub fn suite(args: &[String]) -> Res<()> {
     let (mut spec, mut colour, mut only) = (String::new(), "444".to_string(), String::new());
     // The other way's present modes (m5-test165: the Mac viewer's, a trial).
     let mut presents = vec!["0".to_string()];
+    // ... and whether this PC sends at the viewer's refresh (m5-test171).
+    let mut send1x = vec!["0".to_string()];
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let mut val = || {
@@ -510,12 +512,13 @@ pub fn suite(args: &[String]) -> Res<()> {
             "--colour" | "--color" => colour = val()?,
             "--only" => only = val()?,
             "--present" => presents = val()?.split(',').map(|p| p.trim().to_string()).collect(),
+            "--send1x" => send1x = val()?.split(',').map(|p| p.trim().to_string()).collect(),
             s if host.is_none() && !s.starts_with("--") => host = Some(s.to_string()),
             s => return Err(format!("unknown argument {s}").into()),
         }
     }
     let host = host.ok_or(
-        "usage: glass-cli suite HOST [--try \"k=v1,v2 ...\"] [--colour 444|420] [--only scorecard,back,photos,browser] [--present 0,1,2]",
+        "usage: glass-cli suite HOST [--try \"k=v1,v2 ...\"] [--colour 444|420] [--only scorecard,back,photos,browser] [--present 0,1,2] [--send1x 0,1]",
     )?;
     // One lookup for both ways (m5-test160): this PC connects to its
     // address, `glass test` asks it by name; a name or an address works.
@@ -605,14 +608,22 @@ pub fn suite(args: &[String]) -> Res<()> {
     // The other way (m5-test159): HOST views this PC, started from here
     // (`glass test`, ADR 0038; HOST must allow test sessions). With its
     // own saved tuning: --try values are this viewer's.
-    for present in presents.iter().filter(|_| wants("back")) {
-        let tag = if presents.len() > 1 {
+    let backs: Vec<(&String, &String)> = presents
+        .iter()
+        .flat_map(|p| send1x.iter().map(move |s| (p, s)))
+        .filter(|_| wants("back"))
+        .collect();
+    for (present, one) in backs {
+        let mut tag = if presents.len() > 1 {
             format!(", present={present}")
         } else {
             String::new()
         };
+        if send1x.len() > 1 {
+            tag += &format!(", send1x={one}");
+        }
         println!("  scorecard, {host} views this PC{tag} ...");
-        let a = [
+        let mut a = vec![
             "test".to_string(),
             host.clone(),
             "here".into(),
@@ -622,6 +633,9 @@ pub fn suite(args: &[String]) -> Res<()> {
             "--present".into(),
             present.clone(),
         ];
+        if one == "1" {
+            a.push("--send1x".into());
+        }
         let out = std::process::Command::new(&exe)
             .args(&a)
             .output()

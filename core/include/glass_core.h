@@ -896,7 +896,8 @@
  * viewers ignore it): 0 as before (presented a few ms before the refresh
  * it's for, shown a refresh later); 1 without waiting for the display's
  * sync (may tear); 2 as 1, presented as soon as it's decoded (from
- * m5-test167 at most one new picture a refresh).
+ * m5-test167 at most one new picture a refresh); 3 (m5-test168) as 2 but
+ * in step with the display's sync (no tearing).
  */
 #define GLASS_TEST_PRESENT_SHIFT 3
 

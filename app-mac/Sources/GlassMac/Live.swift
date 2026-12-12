@@ -237,7 +237,8 @@ final class LiveViewer: NSObject, NSWindowDelegate {
         var scorecard = false
         /// Present mode (`TEST_PRESENT_*`, m5-test165, a trial): 0 as
         /// always; 1 without waiting for the display's sync; 2 as 1, as soon
-        /// as each frame is decoded.
+        /// as each frame is decoded; 3 (m5-test168) as soon as decoded but
+        /// in step with the display (no tearing).
         var present: UInt8 = 0
     }
     var test: TestSpec?
@@ -306,8 +307,8 @@ final class LiveViewer: NSObject, NSWindowDelegate {
         layer.framebufferOnly = true
         // A test uses the asker's mode; otherwise Settings -> Display
         // (m5-test166, a trial: "Lowest delay" is mode 2).
-        presentMode = test.map { $0.present } ?? (UserDefaults.standard.bool(forKey: "lowDelayDisplay") ? 2 : 0)
-        layer.displaySyncEnabled = presentMode == 0
+        presentMode = test.map { $0.present } ?? Self.savedDisplayMode()
+        layer.displaySyncEnabled = presentMode == 0 || presentMode == 3
         // Settings -> Colour matching (a trial): the picture is sRGB (BT.709
         // primaries), so labelling it lets macOS show it as the PC does on a
         // wide-gamut (P3) screen. Unlabelled, it goes to the screen as is:
@@ -802,7 +803,7 @@ final class LiveViewer: NSObject, NSWindowDelegate {
                                               decodeEnd: t1, inputSeq: meta.input_seq,
                                               bytes: bytes.count, idr: meta.flags & UInt8(GLASS_FLAG_IDR) != 0,
                                               network: UInt64(net)))
-                    if presentMode == 2 {
+                    if presentMode >= 2 {
                         DispatchQueue.main.async { [weak self] in self?.presentQuick() }
                     }
                 }
@@ -955,8 +956,8 @@ final class LiveViewer: NSObject, NSWindowDelegate {
         refreshPeriod = link.targetTimestamp - link.timestamp
         adaptLead()
         let wait = target - CACurrentMediaTime() - presentLead
-        if presentMode == 2 {
-            // Lowest delay: pictures go as they're decoded (`presentQuick`).
+        if presentMode >= 2 {
+            // (Lowest) low delay: pictures go as they're decoded (`presentQuick`).
         } else if wait > 0.0005 {
             DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in self?.presentNow(for: target) }
         } else {
@@ -1046,6 +1047,13 @@ final class LiveViewer: NSObject, NSWindowDelegate {
     /// thread).
     /// Lowest delay: the newest picture now, or once a refresh has passed
     /// since the last one (main thread).
+    /// Settings -> Display (m5-test168): 0 Standard, 3 Low delay, 2 Lowest
+    /// delay; 166-167's switch was on/off for Lowest delay.
+    static func savedDisplayMode() -> UInt8 {
+        if let m = UserDefaults.standard.object(forKey: "displayMode") as? Int, [0, 2, 3].contains(m) { return UInt8(m) }
+        return UserDefaults.standard.bool(forKey: "lowDelayDisplay") ? 2 : 0
+    }
+
     private func presentQuick() {
         let now = CACurrentMediaTime()
         let next = lastQuickPresent + refreshPeriod * 0.9

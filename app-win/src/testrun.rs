@@ -30,15 +30,17 @@ type Res<T> = Result<T, Box<dyn Error>>;
 
 /// A machine on the network: its name and where it listens.
 #[derive(Clone)]
-struct Machine {
-    name: String,
-    addr: SocketAddr,
-    here: bool,
+pub(crate) struct Machine {
+    pub name: String,
+    pub addr: SocketAddr,
+    pub here: bool,
+    /// A Mac (m5-test160: the suite's other direction runs for these).
+    pub mac: bool,
 }
 
 /// Every Glass machine the network shows (this one included), after
 /// browsing for a few seconds.
-fn machines(own_fp: &str) -> Res<Vec<Machine>> {
+pub(crate) fn machines(own_fp: &str) -> Res<Vec<Machine>> {
     browse::start()?;
     std::thread::sleep(Duration::from_secs(3));
     let list = browse::list();
@@ -53,6 +55,7 @@ fn machines(own_fp: &str) -> Res<Vec<Machine>> {
                 .fp
                 .as_deref()
                 .is_some_and(|fp| own_fp.starts_with(&fp.to_ascii_lowercase())),
+            mac: f.os.as_deref() == Some("mac"),
             name: f.name,
             addr: SocketAddr::new(ip, f.port),
         });
@@ -60,14 +63,26 @@ fn machines(own_fp: &str) -> Res<Vec<Machine>> {
     Ok(out)
 }
 
-fn pick<'a>(all: &'a [Machine], want: &str) -> Res<&'a Machine> {
+pub(crate) fn pick<'a>(all: &'a [Machine], want: &str) -> Res<&'a Machine> {
+    // An address alone: the machine at it, whatever its port (m5-test160:
+    // `suite 192.168.4.32` asked for that machine by name and failed).
+    if let Ok(ip) = want.parse::<std::net::IpAddr>() {
+        if let Some(m) = all.iter().find(|m| m.addr.ip() == ip) {
+            return Ok(m);
+        }
+    }
     // An address (a test host on this PC, say) works as a name.
-    if let Ok(addr) = want.parse::<SocketAddr>() {
+    let want_addr = want
+        .parse::<std::net::IpAddr>()
+        .map(|ip| SocketAddr::new(ip, glass_core::protocol::DEFAULT_PORT))
+        .or_else(|_| want.parse::<SocketAddr>());
+    if let Ok(addr) = want_addr {
         return Ok(all.iter().find(|m| m.addr == addr).unwrap_or_else(|| {
             Box::leak(Box::new(Machine {
                 name: want.to_string(),
                 addr,
                 here: false,
+                mac: false,
             }))
         }));
     }
@@ -375,6 +390,7 @@ mod tests {
             name: name.into(),
             addr: "10.0.0.1:47800".parse().unwrap(),
             here,
+            mac: false,
         };
         let all = vec![
             m("QUIETPC", false),

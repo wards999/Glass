@@ -56,4 +56,6 @@ in every direction.
   scorecard (`glass test HOST here --scorecard`), as one more column, "HOST
   views this PC" (part `back` of `--only`). HOST must allow test sessions;
   it uses its own saved tuning (`--try` values are this viewer's only).
+- m5-test160: the other direction runs by default only when HOST is a Mac
+  (QUIETPC runs headless, so it never views); `--only back` asks any.
 

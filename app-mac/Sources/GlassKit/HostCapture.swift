@@ -230,8 +230,14 @@ public final class SceneSource: FrameSource {
     private var drawn: UInt64 = .max - 1
     private var seenSeq: UInt32 = 0
     private var marker = false
+    /// Drawn straight in 4:4:4 for a 4:4:4 session (m5-test160): converted
+    /// from 4:2:0 it never matched the scene, so a Mac host's 4:4:4
+    /// scorecard stopped at 40.8 dB however sharp the encode.
+    private let chroma444: Bool
 
-    public init(width: Int, height: Int, fps: Int, queue: DispatchQueue, inputSeq: @escaping () -> UInt32) {
+    public init(width: Int, height: Int, fps: Int, queue: DispatchQueue, chroma444: Bool = false,
+                inputSeq: @escaping () -> UInt32) {
+        self.chroma444 = chroma444
         self.queue = queue
         self.width = width
         self.height = height
@@ -244,7 +250,8 @@ public final class SceneSource: FrameSource {
 
     public func start(_ onFrame: @escaping (CVPixelBuffer, UInt64) -> Void, _ done: @escaping (Error?) -> Void) {
         let attrs: [CFString: Any] = [
-            kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+            kCVPixelBufferPixelFormatTypeKey: chroma444 ? kCVPixelFormatType_444YpCbCr8BiPlanarVideoRange
+                : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
             kCVPixelBufferWidthKey: width,
             kCVPixelBufferHeightKey: height,
             kCVPixelBufferIOSurfacePropertiesKey: [CFString: Any]() as CFDictionary,

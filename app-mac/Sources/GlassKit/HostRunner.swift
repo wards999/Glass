@@ -600,7 +600,7 @@ private final class Pipeline {
         let s = run.s
         if run.scorecard {
             source = SceneSource(width: display.width, height: display.height, fps: display.fps, queue: captureQ,
-                                 inputSeq: { s.inputSeq })
+                                 chroma444: chroma444, inputSeq: { s.inputSeq })
         } else if o.testPattern {
             source = TestPatternSource(width: display.width, height: display.height, fps: display.fps, queue: captureQ)
         } else {
@@ -815,7 +815,8 @@ private final class Pipeline {
         forceKey = false
         let inputSeq = s.inputSeq
         var frame = pb
-        if let converter {
+        // Already 4:4:4 (the scorecard's scene, m5-test160): as it is.
+        if let converter, CVPixelBufferGetPixelFormatType(pb) != kCVPixelFormatType_444YpCbCr8BiPlanarVideoRange {
             guard let c = converter.convert(pb) else {
                 run.fail("4:4:4 conversion failed")
                 return

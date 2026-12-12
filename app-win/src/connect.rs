@@ -514,7 +514,29 @@ pub fn suite(args: &[String]) -> Res<()> {
     let host = host.ok_or(
         "usage: glass-cli suite HOST [--try \"k=v1,v2 ...\"] [--colour 444|420] [--only scorecard,back,photos,browser]",
     )?;
-    let wants = |p: &str| only.is_empty() || only.split(',').any(|o| o.trim() == p);
+    // One lookup for both ways (m5-test160): this PC connects to its
+    // address, `glass test` asks it by name; a name or an address works.
+    let (addr, name, is_mac) = {
+        let device = crate::device()?;
+        let own = glass_core::identity::fingerprint_hex(&device.fingerprint());
+        let all = crate::testrun::machines(&own)?;
+        match crate::testrun::pick(&all, &host) {
+            Ok(m) => (m.addr.to_string(), m.name.clone(), m.mac),
+            // Not seen on the network: as given (an address still works).
+            Err(_) => (host.clone(), host.clone(), false),
+        }
+    };
+    let explicit = |p: &str| only.split(',').any(|o| o.trim() == p);
+    // The other way only where it's a real viewer by default: the Mac
+    // (QUIETPC runs headless); `--only back` asks any machine.
+    let wants = |p: &str| {
+        if p == "back" {
+            explicit(p) || (only.is_empty() && is_mac)
+        } else {
+            only.is_empty() || explicit(p)
+        }
+    };
+    let host = name;
     let trials = if spec.is_empty() {
         vec![Vec::new()]
     } else {
@@ -549,7 +571,7 @@ pub fn suite(args: &[String]) -> Res<()> {
         println!("  {what} ...");
         let mut a = vec![
             "connect".to_string(),
-            host.clone(),
+            addr.clone(),
             "--colour".into(),
             colour.clone(),
         ];

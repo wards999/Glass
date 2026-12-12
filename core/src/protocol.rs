@@ -528,7 +528,8 @@ pub const TEST_SOUND_STEADY: u8 = 4;
 /// The Mac viewer's present mode, bits 3-4 (m5-test165, a trial; other
 /// viewers ignore it): 0 as before (presented a few ms before the refresh
 /// it's for, shown a refresh later); 1 without waiting for the display's
-/// sync (may tear); 2 as 1, presented as soon as it's decoded.
+/// sync (may tear); 2 as 1, presented as soon as it's decoded (from
+/// m5-test167 at most one new picture a refresh).
 pub const TEST_PRESENT_SHIFT: u8 = 3;
 pub const TEST_PRESENT_MASK: u8 = 0x18;
 

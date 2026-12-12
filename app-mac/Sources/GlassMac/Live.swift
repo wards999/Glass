@@ -242,6 +242,12 @@ final class LiveViewer: NSObject, NSWindowDelegate {
     }
     var test: TestSpec?
     private var presentMode: UInt8 = 0
+    /// Lowest delay (mode 2): when the last picture went, and whether the
+    /// next is already waiting for its turn (main thread). At most one new
+    /// picture a refresh (m5-test167: every frame as it came, ~100 a second
+    /// on a 60 Hz screen, made a burst after a Wi-Fi hold look like jumps).
+    private var lastQuickPresent: CFTimeInterval = 0
+    private var quickWaiting = false
     /// The scorecard's scoring (a test session with `scorecard`): set up in
     /// `open`, fed by the decode loop, the present handler and `tick`.
     private var card: ScorecardRun?
@@ -797,7 +803,7 @@ final class LiveViewer: NSObject, NSWindowDelegate {
                                               bytes: bytes.count, idr: meta.flags & UInt8(GLASS_FLAG_IDR) != 0,
                                               network: UInt64(net)))
                     if presentMode == 2 {
-                        DispatchQueue.main.async { [weak self] in self?.presentNow(for: CACurrentMediaTime()) }
+                        DispatchQueue.main.async { [weak self] in self?.presentQuick() }
                     }
                 }
             }
@@ -949,7 +955,9 @@ final class LiveViewer: NSObject, NSWindowDelegate {
         refreshPeriod = link.targetTimestamp - link.timestamp
         adaptLead()
         let wait = target - CACurrentMediaTime() - presentLead
-        if wait > 0.0005 {
+        if presentMode == 2 {
+            // Lowest delay: pictures go as they're decoded (`presentQuick`).
+        } else if wait > 0.0005 {
             DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in self?.presentNow(for: target) }
         } else {
             presentNow(for: target)
@@ -1036,6 +1044,25 @@ final class LiveViewer: NSObject, NSWindowDelegate {
 
     /// Presents the newest decoded frame, if there's a new one (main
     /// thread).
+    /// Lowest delay: the newest picture now, or once a refresh has passed
+    /// since the last one (main thread).
+    private func presentQuick() {
+        let now = CACurrentMediaTime()
+        let next = lastQuickPresent + refreshPeriod * 0.9
+        if now >= next {
+            lastQuickPresent = now
+            presentNow(for: now)
+        } else if !quickWaiting {
+            quickWaiting = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + (next - now)) { [weak self] in
+                guard let self else { return }
+                self.quickWaiting = false
+                self.lastQuickPresent = CACurrentMediaTime()
+                self.presentNow(for: self.lastQuickPresent)
+            }
+        }
+    }
+
     private func presentNow(for target: CFTimeInterval) {
         guard !finished else { return }
         let item: (CVPixelBuffer, FrameTiming)? = lock.withLock {

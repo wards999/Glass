@@ -477,38 +477,83 @@ final class AudioTap {
 
 /// Mutes the Mac's default output while the Mac is viewed (M4b: the sound
 /// plays only on the viewer), and puts it back as it was.
-final class OutputMute {
-    private var device = AudioObjectID(kAudioObjectUnknown)
-    private var was: UInt32 = 0
+/// This Mac's speakers muted while it's viewed. Shared by every host
+/// session (m5-test167): the first mutes and remembers whether they were
+/// on, the last puts that back. Until 166 each session kept its own "was":
+/// one that started before the last one's restore saw "muted" and put that
+/// back, leaving the Mac silent (12 Dec, after back-to-back test sessions:
+/// no sound when this Mac viewed the PC either). A marker in the defaults
+/// lets `recover()` unmute after a crash.
+public final class OutputMute {
+    private static let lock = NSLock()
+    private static var holders = 0
+    private static var device = AudioObjectID(kAudioObjectUnknown)
+    /// Glass muted them (they were on before the first session).
+    private static var ours = false
+    private static let marker = "glassMutedOutputDevice"
+    private static var muteAddr = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyMute,
+                                                             mScope: kAudioDevicePropertyScopeOutput,
+                                                             mElement: kAudioObjectPropertyElementMain)
     private var done = false
     private(set) var mutedOnce = false
     /// Muted now (not yet restored).
     var active: Bool { done }
 
     init() {
-        var addr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultOutputDevice,
-                                              mScope: kAudioObjectPropertyScopeGlobal,
-                                              mElement: kAudioObjectPropertyElementMain)
-        var size = UInt32(MemoryLayout<AudioObjectID>.size)
-        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size, &device) == noErr else { return }
-        var mute = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyMute,
-                                              mScope: kAudioDevicePropertyScopeOutput,
-                                              mElement: kAudioObjectPropertyElementMain)
-        guard AudioObjectHasProperty(device, &mute) else { return }
-        size = UInt32(MemoryLayout<UInt32>.size)
-        guard AudioObjectGetPropertyData(device, &mute, 0, nil, &size, &was) == noErr else { return }
-        var on: UInt32 = 1
-        done = AudioObjectSetPropertyData(device, &mute, 0, nil, size, &on) == noErr
-        mutedOnce = done
+        Self.lock.withLock {
+            if Self.holders == 0 {
+                Self.ours = false
+                var addr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+                                                      mScope: kAudioObjectPropertyScopeGlobal,
+                                                      mElement: kAudioObjectPropertyElementMain)
+                var size = UInt32(MemoryLayout<AudioObjectID>.size)
+                var dev = AudioObjectID(kAudioObjectUnknown)
+                guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size, &dev) == noErr,
+                      AudioObjectHasProperty(dev, &Self.muteAddr) else { return }
+                Self.device = dev
+                var was: UInt32 = 0
+                size = UInt32(MemoryLayout<UInt32>.size)
+                guard AudioObjectGetPropertyData(dev, &Self.muteAddr, 0, nil, &size, &was) == noErr else { return }
+                if was == 0 {
+                    var on: UInt32 = 1
+                    guard AudioObjectSetPropertyData(dev, &Self.muteAddr, 0, nil, size, &on) == noErr else { return }
+                    Self.ours = true
+                    UserDefaults.standard.set(Int(dev), forKey: Self.marker)
+                }
+            }
+            Self.holders += 1
+            done = true
+            mutedOnce = true
+        }
     }
 
     func restore() {
-        guard done else { return }
-        var mute = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyMute,
-                                              mScope: kAudioDevicePropertyScopeOutput,
-                                              mElement: kAudioObjectPropertyElementMain)
-        var v = was
-        _ = AudioObjectSetPropertyData(device, &mute, 0, nil, UInt32(MemoryLayout<UInt32>.size), &v)
-        done = false
+        Self.lock.withLock {
+            guard done else { return }
+            done = false
+            Self.holders -= 1
+            if Self.holders == 0 { Self.unmuteIfOurs() }
+        }
+    }
+
+    /// Under `lock`, no holders left.
+    private static func unmuteIfOurs() {
+        if ours {
+            var off: UInt32 = 0
+            _ = AudioObjectSetPropertyData(device, &muteAddr, 0, nil, UInt32(MemoryLayout<UInt32>.size), &off)
+            ours = false
+        }
+        UserDefaults.standard.removeObject(forKey: marker)
+    }
+
+    /// At launch: speakers Glass muted and never put back (it quit or
+    /// crashed while viewed) are turned on again.
+    public static func recover() {
+        lock.withLock {
+            guard holders == 0, let id = UserDefaults.standard.object(forKey: marker) as? Int else { return }
+            device = AudioObjectID(id)
+            ours = true
+            unmuteIfOurs()
+        }
     }
 }

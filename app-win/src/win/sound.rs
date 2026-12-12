@@ -572,4 +572,71 @@ mod tests {
             println!("loopback while muted: {n} samples, RMS {rms:.4} (the tone is 0.0354)");
         }
     }
+
+    /// How loud this PC's default output is for 5 s, as Glass's capture
+    /// hears it (loopback): play something first. By hand:
+    /// `cargo test -p glass-win loopback_level -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn loopback_level() {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let en: IMMDeviceEnumerator =
+                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).unwrap();
+            let dev = en.GetDefaultAudioEndpoint(eRender, eConsole).unwrap();
+            let fmt = WAVEFORMATEX {
+                wFormatTag: 3,
+                nChannels: 2,
+                nSamplesPerSec: 48_000,
+                nAvgBytesPerSec: 48_000 * 8,
+                nBlockAlign: 8,
+                wBitsPerSample: 32,
+                cbSize: 0,
+            };
+            let flags =
+                AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+            let rec: IAudioClient = dev.Activate(CLSCTX_ALL, None).unwrap();
+            rec.Initialize(
+                AUDCLNT_SHAREMODE_SHARED,
+                flags | AUDCLNT_STREAMFLAGS_LOOPBACK,
+                200_000,
+                0,
+                &fmt,
+                None,
+            )
+            .unwrap();
+            let cap: IAudioCaptureClient = rec.GetService().unwrap();
+            rec.Start().unwrap();
+            let (mut sum, mut n, mut peak, mut silent, mut packets) =
+                (0f64, 0u64, 0f32, 0u32, 0u32);
+            let start = std::time::Instant::now();
+            while start.elapsed().as_millis() < 5_000 {
+                while cap.GetNextPacketSize().unwrap() > 0 {
+                    let mut data = std::ptr::null_mut();
+                    let (mut frames, mut fl) = (0u32, 0u32);
+                    cap.GetBuffer(&mut data, &mut frames, &mut fl, None, None)
+                        .unwrap();
+                    packets += 1;
+                    if fl & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 || data.is_null() {
+                        silent += 1;
+                    } else {
+                        for v in std::slice::from_raw_parts(data.cast::<f32>(), frames as usize * 2)
+                        {
+                            sum += (*v as f64) * (*v as f64);
+                            n += 1;
+                            peak = peak.max(v.abs());
+                        }
+                    }
+                    cap.ReleaseBuffer(frames).unwrap();
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            let _ = rec.Stop();
+            let rms = (sum / n.max(1) as f64).sqrt();
+            println!(
+                "loopback of \"{}\": {packets} packets ({silent} flagged silent), RMS {rms:.4}, peak {peak:.4}",
+                device_name(&dev)
+            );
+        }
+    }
 }

@@ -216,8 +216,12 @@ pub const TUNE_ENCODE_TEST: u8 = 34;
 /// 3 (m5-test163) a second session made at the quality settings encodes it
 /// as its keyframe, then becomes the ordinary session.
 pub const TUNE_MAC_QUALITY: u8 = 35;
+/// `TUNE_MAC_QUALITY` 3 only for a picture still this long, ms (m5-test164;
+/// default 200): shorter pauses (video's late frames, a pause in a scroll)
+/// get the ordinary quality frame, not a 3.4 MB keyframe.
+pub const TUNE_MAC_STILL_MS: u8 = 36;
 /// Keys are below this.
-pub const TUNE_KEYS: u8 = 36;
+pub const TUNE_KEYS: u8 = 37;
 
 /// Default TCP control port; the host's UDP media socket uses the same number.
 pub const DEFAULT_PORT: u16 = 47800;

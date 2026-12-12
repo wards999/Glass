@@ -556,6 +556,10 @@ private final class Pipeline {
     /// keyframe and then take over; made again right after (the screen is
     /// still then). Session queue.
     private var spare: HEVCEncoder?
+    /// The spare is made here, off the session queue (m5-test164: made on
+    /// it, it held frames back: scrolling 194 late per 1000).
+    private let spareQ = DispatchQueue(label: "glass.spare", qos: .utility)
+    private var spareMaking = false
     let converter: Converter?
     var probe: QualityProbe?
     let idle: DispatchSourceTimer
@@ -694,7 +698,12 @@ private final class Pipeline {
                 // The viewer's values, every session (m5-test155; scorecard
                 // sessions only before): its saved tuning tunes this Mac.
                 func tuned(_ key: Int32, _ d: Int) -> Int { self.run.s.tuned(key) ?? d }
-                let afterUs = UInt64(tuned(GLASS_TUNE_REFINE_AFTER_MS, 60) * 1000)
+                var afterUs = UInt64(tuned(GLASS_TUNE_REFINE_AFTER_MS, 60) * 1000)
+                // `macquality=3`: its big keyframe waits for a picture that
+                // stays (`macstill`); the ordinary one doesn't sharpen 4:4:4.
+                if tuned(GLASS_TUNE_MAC_QUALITY, 0) == 3 {
+                    afterUs = max(afterUs, UInt64(tuned(GLASS_TUNE_MAC_STILL_MS, 200) * 1000))
+                }
                 let afterInputUs = UInt64(tuned(GLASS_TUNE_REFINE_AFTER_INPUT_MS, 300) * 1000)
                 let quietInput = lastKey == 0 || now &- lastKey >= afterInputUs
                 let go: Bool = self.lock.withLock {
@@ -707,7 +716,7 @@ private final class Pipeline {
                     t.refines += 1
                     let qp = self.qualityQP()
                     let b0 = t.refineBytes
-                    self.encodeAndSend(pb, now, force: false, qualityQP: qp)
+                    self.encodeAndSend(pb, now, force: false, qualityQP: qp, stillUs: now &- last)
                     self.lastQualityBytes = t.refineBytes - b0
                 }
             }
@@ -821,7 +830,9 @@ private final class Pipeline {
     }
 
     /// `qualityQP`: a still picture's quality frame (see `encodeQuality`).
-    private func encodeAndSend(_ pb: CVPixelBuffer, _ captureUs: UInt64, force: Bool, qualityQP: Int? = nil) {
+    /// `stillUs`: how long the picture has been still (a refinement's).
+    private func encodeAndSend(_ pb: CVPixelBuffer, _ captureUs: UInt64, force: Bool, qualityQP: Int? = nil,
+                               stillUs: UInt64 = 0) {
         let t = run.totals
         let s = run.s
         let arrival = GlassClock.nowUs()
@@ -887,13 +898,22 @@ private final class Pipeline {
             let base = HEVCEncoder.Config(width: encoder.config.width, height: encoder.config.height,
                                           fps: encoder.config.fps, bitrate: run.runner.options.mbps * 1_000_000,
                                           chroma444: encoder.config.chroma444)
-            if qualityQP != nil, !key, method == 3,
-               let q = spare ?? (try? HEVCEncoder.forQuality(base)) {
+            if method == 3, spare == nil, !spareMaking {
+                spareMaking = true
+                spareQ.async { [self] in
+                    let made = try? HEVCEncoder.forQuality(base)
+                    run.q.async { [self] in
+                        spareMaking = false
+                        if spare == nil { spare = made }
+                    }
+                }
+            }
+            let stillEnough = stillUs >= UInt64(s.tuned(GLASS_TUNE_MAC_STILL_MS) ?? 200) * 1000
+            if qualityQP != nil, !key, method == 3, stillEnough, let q = spare {
                 spare = nil
                 try q.encode(frame, ptsUs: captureUs, keyframe: true, output: output)
                 q.relax(to: encoder.bitrate)
                 encoder = q
-                spare = try? HEVCEncoder.forQuality(base)
             } else if let qp = qualityQP, !key {
                 try encoder.encodeQuality(frame, ptsUs: captureUs, maxQP: qp, topQuality: refinePasses > 1,
                                           method: method, output: output)

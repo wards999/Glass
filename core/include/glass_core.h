@@ -755,9 +755,16 @@
 #define GLASS_TUNE_MAC_QUALITY 35
 
 /**
+ * `TUNE_MAC_QUALITY` 3 only for a picture still this long, ms (m5-test164;
+ * default 200): shorter pauses (video's late frames, a pause in a scroll)
+ * get the ordinary quality frame, not a 3.4 MB keyframe.
+ */
+#define GLASS_TUNE_MAC_STILL_MS 36
+
+/**
  * Keys are below this.
  */
-#define GLASS_TUNE_KEYS 36
+#define GLASS_TUNE_KEYS 37
 
 /**
  * Default TCP control port; the host's UDP media socket uses the same number.

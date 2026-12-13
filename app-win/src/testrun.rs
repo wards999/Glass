@@ -126,7 +126,12 @@ fn newest_host(text: &str) -> Option<&str> {
 
 /// The lines worth seeing from a viewer's or host's log.
 fn key_lines(log: &str) -> String {
-    const KEEP: [&str; 20] = [
+    const KEEP: [&str; 25] = [
+        "late scrolling pictures",
+        "power (this Mac",
+        "display mode:",
+        "heat (macOS",
+        "frame rate (M5)",
         "video:",
         "delay while copying:",
         "file transfer:",

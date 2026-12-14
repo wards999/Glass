@@ -20,6 +20,33 @@ fn updates_dir() -> PathBuf {
         .join("updates")
 }
 
+/// Removes earlier updates' unpacked builds (`updates\Glass-win-*`), all
+/// but the one this Glass runs from (2026-12-14: each update left one
+/// behind). After 30 s, on its own thread: an updated Glass starts while the
+/// one it replaces is still quitting.
+pub fn tidy() {
+    let _ = std::thread::Builder::new()
+        .name("update-tidy".into())
+        .spawn(|| {
+            std::thread::sleep(std::time::Duration::from_secs(30));
+            let here = std::env::current_exe()
+                .ok()
+                .and_then(|e| e.parent().map(Path::to_path_buf));
+            let Ok(entries) = std::fs::read_dir(updates_dir()) else {
+                return;
+            };
+            for e in entries.flatten() {
+                let p = e.path();
+                let old = p.is_dir()
+                    && e.file_name().to_string_lossy().starts_with("Glass-win-")
+                    && here.as_deref().is_none_or(|h| !h.starts_with(&p));
+                if old {
+                    let _ = std::fs::remove_dir_all(&p);
+                }
+            }
+        });
+}
+
 /// Windows' own tools (System32), not whatever is first on the PATH.
 fn system_tool(name: &str) -> PathBuf {
     std::env::var_os("SystemRoot")

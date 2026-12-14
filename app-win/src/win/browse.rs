@@ -74,6 +74,13 @@ fn instance_label(full: &str) -> String {
         .to_string()
 }
 
+/// Only Glass's own records: Windows' browse also reports other services'
+/// (2026-12-14, QUIETPC22: Delivery Optimization's `_dosvc._tcp` listed as
+/// Glass machines, each resolved again every minute).
+fn is_glass(full: &str) -> bool {
+    full.to_ascii_lowercase().ends_with("._glass._tcp.local")
+}
+
 unsafe extern "system" fn resolved(
     status: u32,
     _ctx: *const c_void,
@@ -83,6 +90,10 @@ unsafe extern "system" fn resolved(
         return;
     }
     let i = &*inst;
+    if !is_glass(&wstr(i.pszInstanceName)) {
+        DnsServiceFreeInstance(inst);
+        return;
+    }
     let mut f = Found {
         name: instance_label(&wstr(i.pszInstanceName)),
         address: String::new(),
@@ -123,8 +134,12 @@ unsafe extern "system" fn browsed(status: u32, _ctx: *const c_void, rec: *const 
     let mut r = rec;
     while !r.is_null() {
         let d = &*r;
-        if d.wType == DNS_TYPE_PTR {
-            let name = wstr(d.Data.PTR.pNameHost);
+        let name = if d.wType == DNS_TYPE_PTR {
+            wstr(d.Data.PTR.pNameHost)
+        } else {
+            String::new()
+        };
+        if is_glass(&name) {
             if d.dwTtl == 0 {
                 // Goodbye: the host stopped sharing.
                 let label = instance_label(&name);
@@ -193,4 +208,15 @@ pub fn list() -> Vec<Found> {
     let mut v = s.found.clone();
     v.sort_by_key(|f| f.name.to_lowercase());
     v
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn only_glass_records() {
+        assert!(super::is_glass("Simon's MacBook Air._glass._tcp.local"));
+        assert!(super::is_glass("QUIETPC._GLASS._tcp.local"));
+        assert!(!super::is_glass("QuietPC._dosvc._tcp.local"));
+        assert!(!super::is_glass("x._glass._tcp.local.evil"));
+    }
 }

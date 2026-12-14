@@ -505,6 +505,7 @@ pub fn gui_main() {
     if !win::app::first_instance(tray, restarted) {
         return; // Glass is already running: its window was asked to open
     }
+    win::update::tidy();
     if let Err(e) = win::app::run(share, tray) {
         win_message(&format!("Glass couldn't start: {e}"));
     }

@@ -8,6 +8,20 @@ import Foundation
 /// Glass.app and relaunches. Nothing is fetched or installed on its own.
 @MainActor
 final class Updater {
+    /// Removes what an update that failed part-way left beside Glass.app:
+    /// the hidden `.Glass-old.app` (if deleting it failed) and a staged
+    /// `.Glass-<tag>.app` (if its check failed) (m5-test173).
+    static func tidy() {
+        let app = Bundle.main.bundleURL
+        guard app.pathExtension == "app" else { return }
+        let parent = app.deletingLastPathComponent()
+        let fm = FileManager.default
+        guard let names = try? fm.contentsOfDirectory(atPath: parent.path) else { return }
+        for n in names where n.hasPrefix(".Glass-") && n.hasSuffix(".app") {
+            try? fm.removeItem(at: parent.appendingPathComponent(n))
+        }
+    }
+
     static let shared = Updater()
     private var busy = false
 

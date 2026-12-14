@@ -89,8 +89,22 @@ fn watch_for_changes(ctx: egui::Context) {
         .spawn(move || {
             let mut last = None;
             let mut painted = Instant::now();
+            let mut looking = true;
             loop {
                 std::thread::sleep(Duration::from_millis(1500));
+                let shown = SHOWN.load(Ordering::Relaxed);
+                if !shown {
+                    if looking {
+                        browse::stop();
+                        looking = false;
+                    }
+                    continue;
+                }
+                if !looking {
+                    let _ = browse::start();
+                    looking = true;
+                    last = None;
+                }
                 let svc = super::service::state();
                 // Who is on the network, not when each last announced itself
                 // (`seen`): every announcement repainted (m5-test146, QUIETPC:
@@ -166,6 +180,11 @@ static OPEN_HANDLE: OnceLock<usize> = OnceLock::new();
 /// `--tray`: frames left to keep the window hidden. eframe shows the
 /// window after its first frame whatever `with_visible` said, so it's
 /// hidden again over the first few.
+/// Whether the window is on screen (m5-test173): hidden in the tray, Glass
+/// looks for nothing (no network browse, no checks) and so uses no CPU;
+/// QUIETPC, 14 Dec: the hidden window used 3.8 % with nobody connected.
+static SHOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
 static HIDE_FRAMES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 /// Opens the window when another start of Glass asks (`first_instance`).
@@ -725,6 +744,7 @@ fn make_tray() -> Option<tray_icon::TrayIcon> {
 }
 
 fn show(ctx: &egui::Context) {
+    SHOWN.store(true, Ordering::Relaxed);
     ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
     ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
     ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
@@ -2017,6 +2037,7 @@ impl eframe::App for GlassApp {
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         if HIDE_FRAMES.load(Ordering::Relaxed) > 0 {
             HIDE_FRAMES.fetch_sub(1, Ordering::Relaxed);
+            SHOWN.store(false, Ordering::Relaxed);
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
             ctx.request_repaint_after(Duration::from_millis(50));
         }
@@ -2054,6 +2075,7 @@ impl eframe::App for GlassApp {
                 && !self.svc_off);
         if ctx.input(|i| i.viewport().close_requested()) && shared && !self.quitting {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            SHOWN.store(false, Ordering::Relaxed);
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
         }
         if self.last_scan.elapsed() > Duration::from_millis(1000) {

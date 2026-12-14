@@ -53,6 +53,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     func applicationDidFinishLaunching(_ note: Notification) {
         // Speakers left muted by a host session that never ended (m5-test167).
         OutputMute.recover()
+        Updater.tidy()
         // "Files copied on …" with Save… (9 Dec: the Edit menu was too hidden).
         copiedFiles.save = { [weak self] in self?.saveCopiedFiles() }
         copiedFiles.install()

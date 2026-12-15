@@ -664,6 +664,7 @@ pub fn run(
             "  rejected UDP datagrams (failed decryption or replays): {}",
             c.rejected_datagrams
         );
+        let _ = writeln!(r, "  network listing (m5-test174): {}", mdns::summary());
         let clip_line = lock(&screen.clip_line).clone();
         let _ = writeln!(
             r,

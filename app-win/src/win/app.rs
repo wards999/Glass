@@ -48,6 +48,8 @@ enum Msg {
     Reconnecting,
     TrayShare,
     TrayQuit,
+    /// Quit whatever the service does (the debug shot).
+    Exit,
     /// "Check for updates" in the tray (ADR 0044).
     TrayCheckUpdates,
     /// Updates (ADR 0044): what the check or the update is doing now.
@@ -373,6 +375,10 @@ struct GlassApp {
     gear_rect: Option<Rect>,
     demo: Option<String>,
     _tray: Option<tray_icon::TrayIcon>,
+    /// The tray's Quit: off while the Glass service shares this PC, so the
+    /// tray icon stays while it does (m5-test174).
+    tray_quit: Option<tray_icon::menu::MenuItem>,
+    tray_quit_off: bool,
     shot_at: Option<Instant>,
 }
 
@@ -438,7 +444,10 @@ pub fn run(share: bool, tray: bool) -> Res<()> {
             let (tx, rx) = channel();
             let wake = Wake { tx, ctx };
             *TRAY_WAKE.get_or_init(|| Mutex::new(None)).lock().unwrap() = Some(wake.clone());
-            let tray = make_tray();
+            let (tray, tray_quit) = match make_tray() {
+                Some((t, q)) => (Some(t), Some(q)),
+                None => (None, None),
+            };
             listen_for_open();
             let _ = browse::start();
             watch_for_changes(wake.ctx.clone());
@@ -483,6 +492,8 @@ pub fn run(share: bool, tray: bool) -> Res<()> {
                 share_h: 0.0,
                 gear_rect: None,
                 _tray: tray,
+                tray_quit,
+                tray_quit_off: false,
                 shot_at: std::env::var_os("GLASS_DEBUG_SHOT").map(|_| Instant::now()),
                 demo,
             };
@@ -706,7 +717,7 @@ fn style(ctx: &egui::Context) {
     }
 }
 
-fn make_tray() -> Option<tray_icon::TrayIcon> {
+fn make_tray() -> Option<(tray_icon::TrayIcon, tray_icon::menu::MenuItem)> {
     use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
     let menu = Menu::new();
     let open = MenuItem::with_id("open", "Open Glass", true, None);
@@ -741,6 +752,7 @@ fn make_tray() -> Option<tray_icon::TrayIcon> {
         .with_icon(icon)
         .build()
         .ok()
+        .map(|t| (t, quit))
 }
 
 fn show(ctx: &egui::Context) {
@@ -1149,7 +1161,9 @@ impl GlassApp {
                 show(ctx)
             }
             Msg::TrayShare => self.toggle_share(),
-            Msg::TrayQuit => self.quit(ctx),
+            Msg::TrayQuit if !self.tray_quit_off => self.quit(ctx),
+            Msg::TrayQuit => {}
+            Msg::Exit => self.quit(ctx),
             Msg::TrayCheckUpdates => {
                 HIDE_FRAMES.store(0, Ordering::Relaxed);
                 show(ctx);
@@ -2073,6 +2087,20 @@ impl eframe::App for GlassApp {
             || (self.demo.is_none()
                 && matches!(self.svc, super::service::State::Running)
                 && !self.svc_off);
+        let svc_shares = self.demo.is_none()
+            && matches!(self.svc, super::service::State::Running)
+            && !self.svc_off;
+        if svc_shares != self.tray_quit_off {
+            self.tray_quit_off = svc_shares;
+            if let Some(q) = &self.tray_quit {
+                q.set_enabled(!svc_shares);
+                q.set_text(if svc_shares {
+                    "Quit Glass (turn off Allow connections first)"
+                } else {
+                    "Quit Glass"
+                });
+            }
+        }
         if ctx.input(|i| i.viewport().close_requested()) && shared && !self.quitting {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             SHOWN.store(false, Ordering::Relaxed);
@@ -2275,7 +2303,7 @@ impl eframe::App for GlassApp {
                             b.extend_from_slice(&[p.b(), p.g(), p.r(), 255]);
                         }
                         let _ = std::fs::write(&path, b);
-                        tray_send(Msg::TrayQuit);
+                        tray_send(Msg::Exit);
                     }),
                 ));
             } else {

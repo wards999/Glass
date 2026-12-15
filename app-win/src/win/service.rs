@@ -330,6 +330,27 @@ impl Agent {
     }
 }
 
+/// Whether the Glass window app runs in `session`: its one-at-a-time mark
+/// (`app::first_instance`) is there. Only "not found" counts as absent.
+fn glass_running(session: u32) -> bool {
+    event_in(session, "GlassOpenWindow")
+}
+
+fn event_in(session: u32, name: &str) -> bool {
+    use windows::Win32::Foundation::ERROR_FILE_NOT_FOUND;
+    use windows::Win32::System::Threading::{OpenEventW, SYNCHRONIZATION_SYNCHRONIZE};
+    let name = HSTRING::from(format!("Session\\{session}\\{name}"));
+    match unsafe { OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, false, &name) } {
+        Ok(h) => {
+            unsafe {
+                let _ = CloseHandle(h);
+            }
+            true
+        }
+        Err(e) => e.code() != ERROR_FILE_NOT_FOUND.to_hresult(),
+    }
+}
+
 /// The signed-in user's token in `session` (none at the sign-in screen).
 fn user_token(session: u32) -> Option<HANDLE> {
     let mut t = HANDLE::default();
@@ -351,6 +372,11 @@ fn session_user_sid(session: u32) -> Option<String> {
 /// station, so it can reach that session's desktops): as SYSTEM, or as the
 /// user signed in there (`as_user`; fails if nobody is).
 fn launch(session: u32, args: &str, as_user: bool) -> Res<Agent> {
+    launch_exe(&std::env::current_exe()?, session, args, as_user)
+}
+
+/// `launch` for another program beside it (Glass.exe for the tray).
+fn launch_exe(exe: &Path, session: u32, args: &str, as_user: bool) -> Res<Agent> {
     unsafe {
         let token = if as_user {
             user_token(session).ok_or("nobody is signed in there")?
@@ -378,7 +404,6 @@ fn launch(session: u32, args: &str, as_user: bool) -> Res<Agent> {
         // The user's own environment (their TEMP for the clipboard's files).
         let mut env: *mut core::ffi::c_void = std::ptr::null_mut();
         let have_env = as_user && CreateEnvironmentBlock(&mut env, Some(token), false).is_ok();
-        let exe = std::env::current_exe()?;
         let app = HSTRING::from(exe.as_os_str());
         let mut cmd = wide(&format!("\"{}\" {args}", exe.display()));
         let mut desk = wide("winsta0\\default");
@@ -540,6 +565,17 @@ unsafe extern "system" fn service_main(_argc: u32, _argv: *mut PWSTR) {
     set_state(SERVICE_RUNNING, 0);
     log("service started");
     write_build();
+    // Glass in the tray at sign-in: put back if an older install never
+    // added it (m5-test174; added at install since m5-test154).
+    if let Ok(exe) = std::env::current_exe() {
+        let gui = format!("\"{}\" --tray", exe.with_file_name("Glass.exe").display());
+        sh(
+            "reg",
+            &[
+                "add", RUN_KEY, "/v", "Glass", "/t", "REG_SZ", "/d", &gui, "/f",
+            ],
+        );
+    }
     // This PC's identity, for the broker.
     agent_env();
     let mut broker: Option<BrokerRun> = None;
@@ -547,6 +583,11 @@ unsafe extern "system" fn service_main(_argc: u32, _argv: *mut PWSTR) {
     let mut clip: Option<Agent> = None;
     let (mut screen_fails, mut clip_fails) = (0u32, 0u32);
     let mut clip_waiting_since = None;
+    // The tray icon while sharing (m5-test174): Glass is started in the tray
+    // when it's been gone 30 s (an update's restart takes a few), the wait
+    // doubling up to 16 min if it keeps not staying.
+    let mut tray_gone_since: Option<std::time::Instant> = None;
+    let mut tray_starts = 0u32;
     loop {
         // Every second, or at once after a session change.
         let waited = WaitForSingleObject(
@@ -643,6 +684,29 @@ unsafe extern "system" fn service_main(_argc: u32, _argv: *mut PWSTR) {
             }
         } else if clip.is_some() {
             clip_fails = 0;
+        }
+        if glass_running(session) {
+            tray_gone_since = None;
+            tray_starts = 0;
+        } else if user_token(session).map(|t| CloseHandle(t)).is_some() {
+            let since = *tray_gone_since.get_or_insert_with(std::time::Instant::now);
+            let wait = std::time::Duration::from_secs(30u64 << tray_starts.min(5));
+            if since.elapsed() >= wait {
+                let exe = std::env::current_exe()
+                    .map(|e| e.with_file_name("Glass.exe"))
+                    .unwrap_or_default();
+                match launch_exe(&exe, session, "--tray", true) {
+                    Ok(a) => {
+                        log(&format!("Glass started in the tray in session {session}"));
+                        let _ = CloseHandle(a.process);
+                    }
+                    Err(e) => log(&format!("couldn't start Glass in the tray: {e}")),
+                }
+                tray_starts += 1;
+                tray_gone_since = Some(std::time::Instant::now());
+            }
+        } else {
+            tray_gone_since = None; // nobody signed in: nothing to show it to
         }
     }
     for a in [screen.take(), clip.take()].into_iter().flatten() {
@@ -1188,4 +1252,24 @@ pub fn command(args: &[String]) -> Res<()> {
         let _ = std::io::stdin().read_line(&mut s);
     }
     r
+}
+
+#[cfg(test)]
+mod tray_tests {
+    /// The service finds a Glass window app in a session by its event.
+    #[test]
+    fn finds_an_event_in_a_session() {
+        use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
+        use windows::Win32::System::Threading::{CreateEventW, GetCurrentProcessId};
+        let mut session = 0;
+        unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut session) }.unwrap();
+        let name = format!("GlassTrayTest{}", std::process::id());
+        assert!(!super::event_in(session, &name));
+        let local = windows::core::HSTRING::from(format!("Local\\{name}"));
+        let h = unsafe { CreateEventW(None, false, false, &local) }.unwrap();
+        assert!(super::event_in(session, &name));
+        unsafe {
+            let _ = windows::Win32::Foundation::CloseHandle(h);
+        }
+    }
 }

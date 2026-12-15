@@ -115,13 +115,21 @@ pub fn summary(p: &glass_core::clipboard::ClipProgress, other: &str) -> String {
         )
     };
     let data = p.data_line().unwrap_or_default();
+    let put = match PUT_FAILS.load(Ordering::Relaxed) {
+        0 => String::new(),
+        n => format!(
+            " | couldn't put the other side's copy on this PC's clipboard {n} times, after 5 s of tries (last: {})",
+            LAST_PUT_FAIL.lock().unwrap_or_else(|e| e.into_inner())
+        ),
+    };
     format!(
-        "text and pictures: {} sent to the {other}, {} received | files: {} copies offered, {} pasted on the {other}, {} pasted here | not offered: {}{why} | changes seen here: {}{data}{fails}",
+        "text and pictures: {} sent to the {other}, {} received | files: {} copies offered, {} pasted on the {other}, {} pasted here, {} arrived from the {other} | not offered: {}{why} | changes seen here: {}{data}{fails}{put}",
         p.items_sent,
         p.items_received,
         p.files_offered,
         p.files_sent,
         p.files_received,
+        OFFERS_IN.load(Ordering::Relaxed),
         p.not_sent,
         CHANGES.load(Ordering::Relaxed)
     )
@@ -159,6 +167,33 @@ static CHANGES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new
 static READ_FAILS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 static LAST_FAIL: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 
+/// For the results (m5-test174): file copies the other side offered here,
+/// and copies that couldn't go on this PC's clipboard even after retrying
+/// for 5 s (they were dropped silently before).
+static OFFERS_IN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static PUT_FAILS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static LAST_PUT_FAIL: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+/// Tries (one per 100 ms tick) before a copy from the other side is given up.
+const PUT_TRIES: u32 = 50;
+
+fn note_put_fail(what: String) {
+    PUT_FAILS.fetch_add(1, Ordering::Relaxed);
+    *LAST_PUT_FAIL.lock().unwrap_or_else(|e| e.into_inner()) = what;
+}
+
+/// Why the clipboard refused: which app had it open, if any.
+fn holder() -> String {
+    use windows::Win32::System::DataExchange::GetOpenClipboardWindow;
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+    let w = unsafe { GetOpenClipboardWindow() }.unwrap_or_default();
+    if w.0.is_null() {
+        return "no app had it open".into();
+    }
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(w, Some(&mut pid)) };
+    format!("another app had it open (process {pid})")
+}
+
 fn note_fail(what: String) {
     READ_FAILS.fetch_add(1, Ordering::Relaxed);
     *LAST_FAIL.lock().unwrap_or_else(|e| e.into_inner()) = what;
@@ -177,6 +212,10 @@ struct State {
     /// and what a paste fetched for it.
     offer: Option<Offer>,
     got: Option<Fetched>,
+    /// What arrived but couldn't go on the clipboard yet, with tries so far
+    /// (m5-test174: one refusal used to drop it).
+    put_item: Option<(ClipItem, u32)>,
+    put_offer: Option<(Offer, u32)>,
     /// The virtual files on the clipboard (kept alive here too).
     vfiles: Option<windows::Win32::System::Com::IDataObject>,
     vfm: super::vfiles::Formats,
@@ -246,6 +285,8 @@ fn run(link: Arc<ClipLink>, send_current: bool, stop: Arc<AtomicBool>) {
                 last: 0,
                 offer: None,
                 got: None,
+                put_item: None,
+                put_offer: None,
             })
         });
         SetTimer(Some(hwnd), 1, 100, None);
@@ -299,8 +340,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
 /// goes (or is offered) to the other side. The state isn't borrowed while
 /// the clipboard is used: Windows may call back into this window.
 fn tick(hwnd: HWND) {
-    let Some((link, stop, fm, vfm, mut seen, mut last)) = ST.with(|s| {
-        s.borrow().as_ref().map(|st| {
+    let Some((link, stop, fm, vfm, mut seen, mut last, put_item, put_offer)) = ST.with(|s| {
+        s.borrow_mut().as_mut().map(|st| {
             (
                 st.link.clone(),
                 st.stop.clone(),
@@ -308,6 +349,8 @@ fn tick(hwnd: HWND) {
                 st.vfm,
                 st.seen,
                 st.last,
+                st.put_item.take(),
+                st.put_offer.take(),
             )
         })
     }) else {
@@ -321,22 +364,60 @@ fn tick(hwnd: HWND) {
     }
     let mut promised = None;
     let mut vfiles = None;
-    if let Some(item) = link.take_item() {
+    // Something newer replaces what's still waiting to go on.
+    let mut retry_item = None;
+    let item = match link.take_item() {
+        Some(i) => Some((i, 0)),
+        None => put_item,
+    };
+    if let Some((item, tries)) = item {
         if set_text(hwnd, &item) {
             last = hash(&item);
             seen = seq();
+        } else if item.kind == CLIP_TEXT && tries + 1 < PUT_TRIES {
+            retry_item = Some((item, tries + 1));
+        } else if item.kind == CLIP_TEXT {
+            note_put_fail(format!("text from the other side: {}", holder()));
         }
     }
-    if let Some(offer) = link.take_offer() {
+    let mut retry_offer = None;
+    let offer = match link.take_offer() {
+        Some(o) => {
+            if o.kind == CLIP_FILES {
+                OFFERS_IN.fetch_add(1, Ordering::Relaxed);
+            }
+            Some((o, 0))
+        }
+        None => put_offer,
+    };
+    if let Some((offer, tries)) = offer {
+        let what = if offer.kind == CLIP_FILES {
+            "files"
+        } else {
+            "a picture"
+        };
+        let mut why = String::new();
         if offer.kind == CLIP_FILES {
-            let obj = super::vfiles::VirtualFiles::object(link.clone(), offer, vfm);
-            if unsafe { windows::Win32::System::Ole::OleSetClipboard(&obj) }.is_ok() {
-                seen = seq();
-                vfiles = Some(obj);
+            let obj = super::vfiles::VirtualFiles::object(link.clone(), offer.clone(), vfm);
+            match unsafe { windows::Win32::System::Ole::OleSetClipboard(&obj) } {
+                Ok(()) => {
+                    seen = seq();
+                    vfiles = Some(obj);
+                }
+                Err(e) => why = format!("{} ({})", e.message(), holder()),
             }
         } else if promise(hwnd, &offer, &fm) {
             seen = seq();
-            promised = Some(offer);
+            promised = Some(offer.clone());
+        } else {
+            why = holder();
+        }
+        if vfiles.is_none() && promised.is_none() {
+            if tries + 1 < PUT_TRIES {
+                retry_offer = Some((offer, tries + 1));
+            } else {
+                note_put_fail(format!("{what} from the other side: {why}"));
+            }
         }
     }
     let now = seq();
@@ -374,6 +455,8 @@ fn tick(hwnd: HWND) {
         if let Some(st) = s.borrow_mut().as_mut() {
             st.seen = seen;
             st.last = last;
+            st.put_item = retry_item;
+            st.put_offer = retry_offer;
             if let Some(o) = promised {
                 st.offer = Some(o);
                 st.got = None;

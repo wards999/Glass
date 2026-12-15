@@ -19,13 +19,23 @@ const DNS_REQUEST_PENDING: u32 = 9506;
 
 /// Last registration status (0 = registered, u32::MAX = pending).
 static STATUS: AtomicU32 = AtomicU32::new(u32::MAX);
+/// Which registration is current: each one's callback carries its number,
+/// so a late answer for an earlier one (or for taking it down) is ignored
+/// (m5-test174: such an answer could read as "failed" and start the loop
+/// of re-making it every 5 s).
+static GEN: AtomicU32 = AtomicU32::new(0);
+/// For the results (m5-test174): times the record was made again, and why.
+static REMADE: AtomicU32 = AtomicU32::new(0);
+static LAST_WHY: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 
 unsafe extern "system" fn done(
     status: u32,
-    _ctx: *const core::ffi::c_void,
+    ctx: *const core::ffi::c_void,
     _inst: *const windows::Win32::NetworkManagement::Dns::DNS_SERVICE_INSTANCE,
 ) {
-    STATUS.store(status, Ordering::Relaxed);
+    if ctx as usize as u32 == GEN.load(Ordering::Relaxed) {
+        STATUS.store(status, Ordering::Relaxed);
+    }
 }
 
 /// Instance labels can't contain dots.
@@ -75,12 +85,15 @@ pub fn advertise(
         if inst.is_null() {
             return Err("DnsServiceConstructInstance failed".into());
         }
+        let gen = GEN.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+        STATUS.store(u32::MAX, Ordering::Relaxed);
         // Must stay valid while registered (and for DnsServiceDeRegister).
         let req = Box::leak(Box::new(DNS_SERVICE_REGISTER_REQUEST {
             Version: DNS_QUERY_REQUEST_VERSION1,
             InterfaceIndex: 0,
             pServiceInstance: inst,
             pRegisterCompletionCallback: Some(done),
+            pQueryContext: gen as usize as *mut core::ffi::c_void,
             ..Default::default()
         }));
         match DnsServiceRegister(req, None) {
@@ -119,24 +132,78 @@ pub fn advertise_kept(name: &str, port: u16, fp_short: &str) -> Result<(), Strin
     if first {
         let _ = std::thread::Builder::new()
             .name("glass-mdns-keep".into())
-            .spawn(|| loop {
-                std::thread::sleep(std::time::Duration::from_secs(5));
-                let kept = KEPT.lock().unwrap_or_else(|e| e.into_inner()).clone();
-                let Some((name, port, fp)) = kept else {
-                    continue; // not sharing now
-                };
-                let ip = super::netif::lan_ipv4();
-                let same = *KEPT_IP.lock().unwrap_or_else(|e| e.into_inner()) == ip;
-                if same && registered() != Some(false) {
-                    continue;
+            .spawn(|| {
+                // Tries since it last worked: the wait before the next one
+                // doubles from 5 s to 5 min (m5-test174: QUIETPC's "Network
+                // Service" stayed busy with nobody connected).
+                let mut tries = 0u32;
+                let mut waited = 0u64;
+                loop {
+                    std::thread::sleep(std::time::Duration::from_secs(5));
+                    waited += 5;
+                    let kept = KEPT.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                    let Some((name, port, fp)) = kept else {
+                        tries = 0;
+                        continue; // not sharing now
+                    };
+                    let ip = super::netif::lan_ipv4();
+                    let was = *KEPT_IP.lock().unwrap_or_else(|e| e.into_inner());
+                    let state = registered();
+                    // Listed and steady for 5 min: back to quick retries (an
+                    // address that flips between adapters keeps backing off).
+                    if state == Some(true) && waited >= 300 {
+                        tries = 0;
+                    }
+                    if was == ip && state != Some(false) {
+                        continue;
+                    }
+                    if waited < 5u64 << tries.min(6) {
+                        continue;
+                    }
+                    let why = if was != ip {
+                        format!("this PC's address changed ({} -> {})", show(was), show(ip))
+                    } else {
+                        format!(
+                            "Windows said it failed (error {})",
+                            STATUS.load(Ordering::Relaxed)
+                        )
+                    };
+                    REMADE.fetch_add(1, Ordering::Relaxed);
+                    *LAST_WHY.lock().unwrap_or_else(|e| e.into_inner()) = why;
+                    tries += 1;
+                    waited = 0;
+                    unadvertise_record();
+                    glass_core::wake::set_own(&super::netif::wake_addrs());
+                    *KEPT_IP.lock().unwrap_or_else(|e| e.into_inner()) = ip;
+                    let _ = advertise(&name, port, ip, &fp);
                 }
-                unadvertise_record();
-                glass_core::wake::set_own(&super::netif::wake_addrs());
-                *KEPT_IP.lock().unwrap_or_else(|e| e.into_inner()) = ip;
-                let _ = advertise(&name, port, ip, &fp);
             });
     }
     r
+}
+
+fn show(ip: Option<Ipv4Addr>) -> String {
+    ip.map_or("none".into(), |a| a.to_string())
+}
+
+/// For the results: whether this PC is listed, and how often it was made
+/// again (m5-test174).
+pub fn summary() -> String {
+    let now = match registered() {
+        Some(true) => "listed".to_string(),
+        None => "not listed yet (Windows hasn't answered)".to_string(),
+        Some(false) => format!(
+            "not listed (Windows said error {})",
+            STATUS.load(Ordering::Relaxed)
+        ),
+    };
+    match REMADE.load(Ordering::Relaxed) {
+        0 => format!("{now} | made once"),
+        n => format!(
+            "{now} | made again {n} times, last because {}",
+            LAST_WHY.lock().unwrap_or_else(|e| e.into_inner())
+        ),
+    }
 }
 
 static WATCHING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -158,6 +225,7 @@ pub fn unadvertise() {
 }
 
 fn unadvertise_record() {
+    GEN.fetch_add(1, Ordering::Relaxed);
     if let Some(Req(req)) = REGISTERED.lock().unwrap_or_else(|e| e.into_inner()).take() {
         unsafe {
             let _ = windows::Win32::NetworkManagement::Dns::DnsServiceDeRegister(req, None);

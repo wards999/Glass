@@ -1736,6 +1736,11 @@ pub(crate) fn media_session<V: ViewerLink>(
             "  rejected UDP datagrams (failed decryption or replays): {}",
             counters.rejected_datagrams
         );
+        let _ = writeln!(
+            report,
+            "  network listing (m5-test174): {}",
+            mdns::summary()
+        );
     }
     let _ = writeln!(
         report,
